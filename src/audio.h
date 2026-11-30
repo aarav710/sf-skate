@@ -7,6 +7,8 @@ struct Sfx {
     Sound pop{}, land{}, bail{}, splash{}, honk{}, token{}, clack{}, gull{}, flutter{}, bell{}, coo{};
     AudioStream loop{};
     void init();
+    void startAsyncInit();
+    void finishInit();
     void shutdown();
     // continuous sound levels, 0..1
     void setLevels(float roll, float grind, float wind);

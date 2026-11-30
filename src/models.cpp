@@ -1,11 +1,11 @@
 #include "models.h"
 #include "instance.h"
 
-static const Color GLASS = col(38, 46, 58);
+static const Color GLASS = col(32, 42, 56, M_CARGLASS);
 static const Color TIRE = col(22, 22, 24);
 static const Color HEAD = col(255, 248, 225, M_EMISSIVE);
 static const Color TAIL = col(200, 25, 20, M_EMISSIVE);
-static const Color BUMP = col(70, 72, 76);
+static const Color BUMP = col(74, 78, 84, M_METAL);
 
 static void addWheels(std::vector<LBox>& b, float hx, float hz, float r) {
     for (int i = 0; i < 4; i++) {
@@ -16,11 +16,12 @@ static void addWheels(std::vector<LBox>& b, float hx, float hz, float r) {
 
 static std::vector<CarModel> buildModels() {
     std::vector<CarModel> m(CT_COUNT);
+    const Color PAINT = col(255, 255, 255, M_CARPAINT);
     {   // sedan
         auto& b = m[CT_SEDAN].boxes;
-        b.push_back({{0, 0.62f, 0}, {4.4f, 0.62f, 1.8f}, col(255, 255, 255), 1});
+        b.push_back({{0, 0.62f, 0}, {4.4f, 0.62f, 1.8f}, PAINT, 1});
         b.push_back({{-0.25f, 1.17f, 0}, {2.3f, 0.5f, 1.62f}, GLASS, 0});
-        b.push_back({{-0.25f, 1.44f, 0}, {2.1f, 0.07f, 1.55f}, col(255, 255, 255), 1});
+        b.push_back({{-0.25f, 1.44f, 0}, {2.1f, 0.07f, 1.55f}, PAINT, 1});
         b.push_back({{2.21f, 0.5f, 0}, {0.1f, 0.22f, 1.8f}, BUMP, 0});
         b.push_back({{-2.21f, 0.5f, 0}, {0.1f, 0.22f, 1.8f}, BUMP, 0});
         b.push_back({{2.22f, 0.72f, 0.6f}, {0.06f, 0.14f, 0.38f}, HEAD, 0});
@@ -32,9 +33,9 @@ static std::vector<CarModel> buildModels() {
     }
     {   // SUV
         auto& b = m[CT_SUV].boxes;
-        b.push_back({{0, 0.78f, 0}, {4.7f, 0.85f, 1.92f}, col(255, 255, 255), 1});
+        b.push_back({{0, 0.78f, 0}, {4.7f, 0.85f, 1.92f}, PAINT, 1});
         b.push_back({{-0.3f, 1.48f, 0}, {3.0f, 0.58f, 1.8f}, GLASS, 0});
-        b.push_back({{-0.3f, 1.8f, 0}, {2.9f, 0.08f, 1.75f}, col(255, 255, 255), 1});
+        b.push_back({{-0.3f, 1.8f, 0}, {2.9f, 0.08f, 1.75f}, PAINT, 1});
         b.push_back({{2.36f, 0.82f, 0.62f}, {0.06f, 0.16f, 0.4f}, HEAD, 0});
         b.push_back({{2.36f, 0.82f, -0.62f}, {0.06f, 0.16f, 0.4f}, HEAD, 0});
         b.push_back({{-2.36f, 0.9f, 0.7f}, {0.06f, 0.2f, 0.3f}, TAIL, 0});
@@ -44,8 +45,8 @@ static std::vector<CarModel> buildModels() {
     }
     {   // delivery van
         auto& b = m[CT_VAN].boxes;
-        b.push_back({{-0.3f, 1.25f, 0}, {4.4f, 2.0f, 2.0f}, col(255, 255, 255), 1});
-        b.push_back({{2.3f, 0.85f, 0}, {1.0f, 1.1f, 1.95f}, col(255, 255, 255), 1});
+        b.push_back({{-0.3f, 1.25f, 0}, {4.4f, 2.0f, 2.0f}, PAINT, 1});
+        b.push_back({{2.3f, 0.85f, 0}, {1.0f, 1.1f, 1.95f}, PAINT, 1});
         b.push_back({{2.1f, 1.55f, 0}, {0.6f, 0.55f, 1.9f}, GLASS, 0});
         b.push_back({{2.82f, 0.8f, 0.65f}, {0.06f, 0.16f, 0.36f}, HEAD, 0});
         b.push_back({{2.82f, 0.8f, -0.65f}, {0.06f, 0.16f, 0.36f}, HEAD, 0});
@@ -60,10 +61,10 @@ static std::vector<CarModel> buildModels() {
     }
     {   // Muni bus (white with red stripe)
         auto& b = m[CT_BUS].boxes;
-        b.push_back({{0, 1.75f, 0}, {12.0f, 2.7f, 2.55f}, col(236, 236, 232), 0});
+        b.push_back({{0, 1.75f, 0}, {12.0f, 2.7f, 2.55f}, col(236, 236, 232, M_CARPAINT), 0});
         b.push_back({{0, 2.2f, 0}, {11.6f, 0.9f, 2.6f}, GLASS, 0});
-        b.push_back({{0, 0.75f, 0}, {12.02f, 0.35f, 2.57f}, col(190, 30, 40), 0});
-        b.push_back({{0, 3.15f, 0}, {10.0f, 0.12f, 2.4f}, col(200, 200, 200), 0});
+        b.push_back({{0, 0.75f, 0}, {12.02f, 0.35f, 2.57f}, col(190, 30, 40, M_CARPAINT), 0});
+        b.push_back({{0, 3.15f, 0}, {10.0f, 0.12f, 2.4f}, col(200, 200, 200, M_METAL), 0});
         b.push_back({{6.02f, 1.0f, 0.9f}, {0.06f, 0.2f, 0.4f}, HEAD, 0});
         b.push_back({{6.02f, 1.0f, -0.9f}, {0.06f, 0.2f, 0.4f}, HEAD, 0});
         b.push_back({{6.02f, 3.0f, 0}, {0.06f, 0.25f, 1.6f}, col(255, 160, 40, M_EMISSIVE), 0});
@@ -74,13 +75,13 @@ static std::vector<CarModel> buildModels() {
     }
     {   // cable car: maroon/cream with open ends
         auto& b = m[CT_CABLECAR].boxes;
-        b.push_back({{0, 0.75f, 0}, {8.4f, 0.5f, 2.4f}, col(120, 30, 35), 0});
-        b.push_back({{0, 1.0f, 0}, {8.6f, 0.08f, 2.5f}, col(60, 40, 30), 0});
+        b.push_back({{0, 0.75f, 0}, {8.4f, 0.5f, 2.4f}, col(120, 30, 35, M_CARPAINT), 0});
+        b.push_back({{0, 1.0f, 0}, {8.6f, 0.08f, 2.5f}, col(60, 40, 30, M_WOOD), 0});
         // closed cabin in the middle, with open windows so the riders inside show
-        Color cream = col(230, 215, 170), wood = col(105, 70, 45);
+        Color cream = col(230, 215, 170, M_CARPAINT), wood = col(105, 70, 45, M_WOOD);
         b.push_back({{0, 1.35f, 0}, {4.2f, 0.6f, 2.3f}, cream, 0});
         b.push_back({{0, 2.69f, 0}, {4.2f, 0.28f, 2.3f}, cream, 0});
-        b.push_back({{0, 1.65f, 0}, {4.26f, 0.3f, 2.33f}, col(120, 30, 35), 0});
+        b.push_back({{0, 1.65f, 0}, {4.26f, 0.3f, 2.33f}, col(120, 30, 35, M_CARPAINT), 0});
         for (int e = -1; e <= 1; e += 2) b.push_back({{e * 2.08f, 2.12f, 0}, {0.06f, 0.95f, 2.3f}, GLASS, 0});
         for (int k = -3; k <= 3; k++)
             for (int s = -1; s <= 1; s += 2) b.push_back({{k * 0.69f, 2.12f, s * 1.13f}, {0.08f, 0.95f, 0.06f}, cream, 0});
@@ -91,10 +92,10 @@ static std::vector<CarModel> buildModels() {
             b.push_back({{e * 3.5f, 1.82f, 0}, {1.3f, 0.6f, 0.07f}, wood, 0});
         }
         for (int s = -1; s <= 1; s += 2) b.push_back({{0, 0.62f, s * 1.42f}, {8.0f, 0.07f, 0.4f}, wood, 0});
-        b.push_back({{0, 2.95f, 0}, {8.8f, 0.25f, 2.6f}, col(110, 30, 32), 0});
+        b.push_back({{0, 2.95f, 0}, {8.8f, 0.25f, 2.6f}, col(110, 30, 32, M_CARPAINT), 0});
         for (int i = -1; i <= 1; i += 2)
             for (int s = -1; s <= 1; s += 2)
-                for (float x : {2.6f, 3.4f}) b.push_back({{i * x, 1.95f, s * 1.1f}, {0.1f, 1.9f, 0.1f}, col(200, 170, 80), 0});
+                for (float x : {2.6f, 3.4f}) b.push_back({{i * x, 1.95f, s * 1.1f}, {0.1f, 1.9f, 0.1f}, col(200, 170, 80, M_METAL), 0});
         b.push_back({{4.25f, 1.4f, 0}, {0.06f, 0.25f, 0.25f}, HEAD, 0});
         b.push_back({{-4.25f, 1.4f, 0}, {0.06f, 0.25f, 0.25f}, HEAD, 0});
         addWheels(b, 2.6f, 0.8f, 0.4f);
@@ -102,11 +103,11 @@ static std::vector<CarModel> buildModels() {
     }
     {   // F-line historic streetcar (body color varies)
         auto& b = m[CT_STREETCAR].boxes;
-        b.push_back({{0, 1.6f, 0}, {14.0f, 2.4f, 2.6f}, col(255, 255, 255), 1});
-        b.push_back({{0, 2.1f, 0}, {13.6f, 0.85f, 2.65f}, col(250, 240, 210), 0});
+        b.push_back({{0, 1.6f, 0}, {14.0f, 2.4f, 2.6f}, PAINT, 1});
+        b.push_back({{0, 2.1f, 0}, {13.6f, 0.85f, 2.65f}, col(250, 240, 210, M_CARPAINT), 0});
         b.push_back({{0, 2.12f, 0}, {13.0f, 0.65f, 2.67f}, GLASS, 0});
-        b.push_back({{0, 3.0f, 0}, {13.0f, 0.35f, 2.3f}, col(255, 255, 255), 2});
-        b.push_back({{0, 3.9f, 0}, {0.1f, 1.6f, 0.1f}, col(40, 40, 40), 0}); // trolley pole
+        b.push_back({{0, 3.0f, 0}, {13.0f, 0.35f, 2.3f}, PAINT, 2});
+        b.push_back({{0, 3.9f, 0}, {0.1f, 1.6f, 0.1f}, col(48, 50, 54, M_METAL), 0}); // trolley pole
         b.push_back({{7.02f, 1.2f, 0}, {0.06f, 0.3f, 0.3f}, HEAD, 0});
         b.push_back({{-7.02f, 1.2f, 0}, {0.06f, 0.3f, 0.3f}, HEAD, 0});
         addWheels(b, 4.5f, 0.9f, 0.45f);
@@ -114,14 +115,14 @@ static std::vector<CarModel> buildModels() {
     }
     {   // Muni Metro light rail vehicle: silver with a red stripe and a pantograph
         auto& b = m[CT_LRV].boxes;
-        Color silver = col(205, 207, 212), red = col(196, 30, 40);
+        Color silver = col(205, 207, 212, M_METAL), red = col(196, 30, 40, M_CARPAINT);
         b.push_back({{0, 1.95f, 0}, {22.0f, 2.8f, 2.65f}, silver, 0});
         b.push_back({{0, 2.4f, 0}, {21.4f, 1.0f, 2.7f}, GLASS, 0});
         b.push_back({{0, 1.05f, 0}, {22.04f, 0.42f, 2.68f}, red, 0});
         b.push_back({{0, 1.95f, 0}, {0.7f, 2.7f, 2.66f}, col(40, 40, 44), 0}); // articulation
-        b.push_back({{0, 3.45f, 0}, {9.0f, 0.3f, 1.8f}, col(120, 120, 125), 0});
-        b.push_back({{0, 3.95f, 0}, {0.12f, 0.9f, 0.12f}, col(40, 40, 40), 0});
-        b.push_back({{0, 4.4f, 0}, {1.4f, 0.08f, 1.8f}, col(40, 40, 40), 0});
+        b.push_back({{0, 3.45f, 0}, {9.0f, 0.3f, 1.8f}, col(128, 130, 136, M_METAL), 0});
+        b.push_back({{0, 3.95f, 0}, {0.12f, 0.9f, 0.12f}, col(50, 52, 56, M_METAL), 0});
+        b.push_back({{0, 4.4f, 0}, {1.4f, 0.08f, 1.8f}, col(50, 52, 56, M_METAL), 0});
         for (int e = -1; e <= 1; e += 2) {
             b.push_back({{e * 11.03f, 1.3f, 0.8f}, {0.06f, 0.2f, 0.4f}, HEAD, 0});
             b.push_back({{e * 11.03f, 1.3f, -0.8f}, {0.06f, 0.2f, 0.4f}, HEAD, 0});
@@ -134,13 +135,13 @@ static std::vector<CarModel> buildModels() {
     }
     {   // airliner (local x = nose direction); body color is the livery
         auto& b = m[CT_PLANE].boxes;
-        Color w = col(240, 240, 238), g = col(185, 188, 194), dark = col(70, 72, 78);
+        Color w = col(240, 240, 238, M_CARPAINT), g = col(185, 188, 194, M_METAL), dark = col(70, 72, 78, M_METAL);
         b.push_back({{0, 3.5f, 0}, {36.0f, 4.0f, 4.0f}, w, 0});
         b.push_back({{18.6f, 3.3f, 0}, {1.6f, 3.0f, 3.2f}, w, 0});
         b.push_back({{19.6f, 3.1f, 0}, {0.8f, 2.0f, 2.2f}, w, 0});
         b.push_back({{18.7f, 4.35f, 0}, {1.0f, 0.55f, 3.0f}, GLASS, 0});
         b.push_back({{-0.5f, 4.35f, 0}, {32.0f, 0.4f, 4.04f}, GLASS, 0});
-        b.push_back({{0, 2.3f, 0}, {35.0f, 0.7f, 4.04f}, w, 1});
+        b.push_back({{0, 2.3f, 0}, {35.0f, 0.7f, 4.04f}, PAINT, 1});
         b.push_back({{-19.0f, 3.9f, 0}, {3.0f, 2.6f, 2.6f}, w, 0});
         b.push_back({{0, 2.5f, 0}, {7.0f, 0.5f, 34.0f}, g, 0});
         for (int s = -1; s <= 1; s += 2) {
@@ -148,7 +149,7 @@ static std::vector<CarModel> buildModels() {
             b.push_back({{3.65f, 1.55f, s * 7.0f}, {0.1f, 1.5f, 1.5f}, dark, 0});
             b.push_back({{-1.5f, 2.62f, s * 16.6f}, {1.5f, 0.12f, 0.3f}, s > 0 ? col(40, 220, 60, M_EMISSIVE) : col(230, 30, 30, M_EMISSIVE), 0});
         }
-        b.push_back({{-17.0f, 8.0f, 0}, {5.0f, 7.5f, 0.45f}, w, 1});
+        b.push_back({{-17.0f, 8.0f, 0}, {5.0f, 7.5f, 0.45f}, PAINT, 1});
         b.push_back({{-17.5f, 4.4f, 0}, {3.4f, 0.3f, 12.0f}, g, 0});
         b.push_back({{14.0f, 0.75f, 0}, {0.4f, 1.5f, 0.4f}, dark, 0});
         b.push_back({{-1.0f, 0.75f, 2.5f}, {0.5f, 1.5f, 0.5f}, dark, 0});
@@ -158,9 +159,9 @@ static std::vector<CarModel> buildModels() {
     {   // SFO AirTrain: three white cars with a blue window band
         auto& b = m[CT_AIRTRAIN].boxes;
         for (int k = -1; k <= 1; k++) {
-            b.push_back({{k * 12.0f, 1.7f, 0}, {11.4f, 3.0f, 2.8f}, col(240, 240, 240), 0});
+            b.push_back({{k * 12.0f, 1.7f, 0}, {11.4f, 3.0f, 2.8f}, col(240, 240, 240, M_CARPAINT), 0});
             b.push_back({{k * 12.0f, 2.1f, 0}, {11.0f, 1.2f, 2.85f}, GLASS, 0});
-            b.push_back({{k * 12.0f, 1.0f, 0}, {11.42f, 0.3f, 2.82f}, col(30, 80, 170), 0});
+            b.push_back({{k * 12.0f, 1.0f, 0}, {11.42f, 0.3f, 2.82f}, col(30, 80, 170, M_CARPAINT), 0});
         }
         b.push_back({{18.0f, 2.0f, 0}, {0.1f, 0.3f, 1.6f}, HEAD, 0});
         b.push_back({{-18.0f, 2.0f, 0}, {0.1f, 0.3f, 1.6f}, HEAD, 0});
@@ -168,16 +169,16 @@ static std::vector<CarModel> buildModels() {
     }
     {   // Caltrain electric bilevel car (white/grey with a red stripe); the cab car adds a driver's end at +x
         auto& b = m[CT_CALTRAIN].boxes;
-        Color body = col(226, 227, 229), red = col(200, 30, 40), dark = col(60, 62, 66);
+        Color body = col(226, 227, 229, M_METAL), red = col(200, 30, 40, M_CARPAINT), dark = col(60, 62, 66, M_METAL);
         b.push_back({{0, 2.85f, 0}, {25.4f, 4.3f, 3.1f}, body, 0});
         b.push_back({{0, 2.3f, 0}, {24.4f, 0.95f, 3.14f}, GLASS, 0});
         b.push_back({{0, 3.85f, 0}, {24.4f, 0.95f, 3.14f}, GLASS, 0});
         b.push_back({{0, 1.2f, 0}, {25.42f, 0.45f, 3.12f}, red, 0});
-        b.push_back({{0, 5.05f, 0}, {24.0f, 0.2f, 2.8f}, col(150, 150, 155), 0});
+        b.push_back({{0, 5.05f, 0}, {24.0f, 0.2f, 2.8f}, col(150, 150, 155, M_METAL), 0});
         b.push_back({{0, 0.85f, 0}, {25.0f, 0.5f, 2.9f}, dark, 0});
         for (int e = -1; e <= 1; e += 2) {
             b.push_back({{e * 9.0f, 0.5f, 0}, {3.2f, 0.8f, 2.6f}, dark, 0});
-            b.push_back({{e * 12.75f, 2.8f, 0}, {0.1f, 2.4f, 1.0f}, col(90, 92, 96), 0}); // end doors
+            b.push_back({{e * 12.75f, 2.8f, 0}, {0.1f, 2.4f, 1.0f}, col(90, 92, 96, M_METAL), 0}); // end doors
         }
         m[CT_CALTRAIN_CAB] = m[CT_CALTRAIN];
         auto& c = m[CT_CALTRAIN_CAB].boxes;
@@ -192,9 +193,9 @@ static std::vector<CarModel> buildModels() {
     {   // pedal bus ("pedal pub"): an open frame under a canopy, stools round a central bar, a driver up front.
         // The riders and their pedalling legs are drawn by Traffic, since they move.
         auto& b = m[CT_PEDALBUS].boxes;
-        Color frame = col(42, 42, 46), wood = col(150, 98, 54), seat = col(30, 30, 32);
+        Color frame = col(46, 48, 52, M_METAL), wood = col(150, 98, 54, M_WOOD), seat = col(30, 30, 32);
         b.push_back({{0, 0.55f, 0}, {6.2f, 0.16f, 2.0f}, frame, 0});                       // chassis
-        b.push_back({{-0.2f, 0.88f, 0}, {4.0f, 0.62f, 0.42f}, col(255, 255, 255), 1});    // bar base
+        b.push_back({{-0.2f, 0.88f, 0}, {4.0f, 0.62f, 0.42f}, PAINT, 1});                  // bar base
         b.push_back({{-0.2f, 1.22f, 0}, {4.3f, 0.1f, 0.78f}, wood, 0});                    // bar top
         for (int k = 0; k < 5; k++)
             for (int sd = -1; sd <= 1; sd += 2) {
@@ -210,7 +211,7 @@ static std::vector<CarModel> buildModels() {
         b.push_back({{0, 2.66f, 0}, {6.5f, 0.1f, 2.36f}, col(255, 255, 255), 1});          // canopy
         b.push_back({{0, 2.5f, 1.17f}, {6.5f, 0.22f, 0.04f}, col(255, 255, 255), 2});      // valance
         b.push_back({{0, 2.5f, -1.17f}, {6.5f, 0.22f, 0.04f}, col(255, 255, 255), 2});
-        b.push_back({{3.12f, 0.92f, 0}, {0.14f, 0.6f, 1.9f}, col(255, 255, 255), 2});      // front panel
+        b.push_back({{3.12f, 0.92f, 0}, {0.14f, 0.6f, 1.9f}, PAINT, 2});                   // front panel
         b.push_back({{2.55f, 1.0f, 0}, {0.4f, 0.1f, 0.4f}, seat, 0});                      // driver's seat
         b.push_back({{2.95f, 1.3f, 0}, {0.06f, 0.06f, 0.7f}, frame, 0});                   // handlebar
         b.push_back({{2.95f, 1.0f, 0}, {0.06f, 0.6f, 0.06f}, frame, 0});
@@ -232,9 +233,9 @@ const CarModel& carModel(int type) {
 }
 
 Color randomCarColor(RNG& r) {
-    static const Color pal[] = {col(235, 235, 235), col(25, 25, 28), col(150, 152, 158), col(120, 20, 25),
-                                col(30, 60, 120), col(200, 200, 205), col(60, 70, 60), col(90, 30, 40),
-                                col(210, 120, 30), col(40, 110, 140), col(240, 240, 240), col(70, 70, 75)};
+    static const Color pal[] = {col(235, 235, 235, M_CARPAINT), col(25, 25, 28, M_CARPAINT), col(150, 152, 158, M_CARPAINT), col(120, 20, 25, M_CARPAINT),
+                                col(30, 60, 120, M_CARPAINT), col(200, 200, 205, M_CARPAINT), col(60, 70, 60, M_CARPAINT), col(90, 30, 40, M_CARPAINT),
+                                col(210, 120, 30, M_CARPAINT), col(40, 110, 140, M_CARPAINT), col(240, 240, 240, M_CARPAINT), col(70, 70, 75, M_CARPAINT)};
     return pal[r.irange(0, 11)];
 }
 

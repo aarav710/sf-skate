@@ -39,13 +39,16 @@ inline Vector3 rotY(Vector3 l, float yaw) {
     return {l.x * c - l.z * s, l.y, l.x * s + l.z * c};
 }
 
-inline float distToSeg2D(float px, float pz, float ax, float az, float bx, float bz, float* tOut = nullptr) {
+inline float distToSeg2DSq(float px, float pz, float ax, float az, float bx, float bz, float* tOut = nullptr) {
     float ex = bx - ax, ez = bz - az;
     float len2 = ex * ex + ez * ez;
     float t = len2 > 0 ? clampf(((px - ax) * ex + (pz - az) * ez) / len2, 0.f, 1.f) : 0.f;
     if (tOut) *tOut = t;
     float dx = px - (ax + ex * t), dz = pz - (az + ez * t);
-    return sqrtf(dx * dx + dz * dz);
+    return dx * dx + dz * dz;
+}
+inline float distToSeg2D(float px, float pz, float ax, float az, float bx, float bz, float* tOut = nullptr) {
+    return sqrtf(distToSeg2DSq(px, pz, ax, az, bx, bz, tOut));
 }
 
 struct RNG {
@@ -81,6 +84,12 @@ enum : unsigned char {
     M_HOUSE3 = 120,
     M_INTERIOR = 105, // inside a house: lit by lamps and window light, not by the sun
     M_SEA = 90,       // the bay: water whose vertex red channel is the depth of the seabed below it (see World::buildTerrainMesh)
+    M_CARPAINT = 75,  // glossy automotive/vessel paint with clearcoat specular & sky reflection
+    M_METAL = 60,     // painted/anodized steel, bridge towers, rails, poles, aircraft aluminum
+    M_CARGLASS = 45,  // dark tinted vehicle/vessel glass with crisp Fresnel reflection
+    M_FOLIAGE = 30,   // tree leaves, palm fronds, shrubs: gentle wind sway & backlit translucency
+    M_ROOF = 15,      // building roofs: gravel/tar/shingle procedural relief
+    M_WOOD = 0,       // timber piers, benches, decks, warm brick/wood accents
 };
 
 inline Color col(int r, int g, int b, unsigned char m = M_PLAIN) {

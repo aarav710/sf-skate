@@ -6,8 +6,8 @@
 void World::buildCaltrain() {
     layMenloGrid();
     const float L = railLen();
-    Color ballast = col(120, 112, 102, M_GROUND), steel = col(150, 150, 156), tie = col(96, 84, 72);
-    Color pole = col(160, 162, 166), wire = col(40, 40, 44);
+    Color ballast = col(120, 112, 102, M_GROUND), steel = col(150, 150, 156, M_METAL), tie = col(96, 84, 72, M_WOOD);
+    Color pole = col(160, 162, 166, M_METAL), wire = col(40, 40, 44, M_METAL);
     const float tracks[2] = {-2.4f, 2.4f};
     for (float s = 0; s < L; s += 5) {
         float s1 = std::min(s + 5, L);
@@ -53,7 +53,7 @@ void World::buildCaltrain() {
     St list[] = {{"4th & King", {1210, 950}, col(214, 200, 170)},  {"Millbrae", {1300, 2640}, col(205, 205, 210)},
                  {"San Mateo", {1900, 5000}, col(226, 206, 160)},  {"Redwood City", {2330, 7470}, col(205, 192, 176)},
                  {"Menlo Park", {2428, 9400}, col(238, 204, 92)}};
-    Color plat = col(176, 174, 168, M_GROUND), edge = col(236, 200, 50, M_GROUND), canopy = col(200, 202, 206);
+    Color plat = col(176, 174, 168, M_GROUND), edge = col(236, 200, 50, M_GROUND), canopy = col(200, 202, 206, M_METAL);
     // Is (x, z) on a street of the grids that meet the line (plus a margin)? The platforms stop at the streets, as the
     // track itself crosses them at grade, so cars and skaters on the street never run into a platform.
     auto onStreet = [&](float x, float z) {
@@ -168,7 +168,8 @@ Vector3 World::caltrainDropoff(int station, float* yaw) const {
 // ---------------------------------------------------------------- Menlo Park homes
 static const Color WALLS[] = {col(242, 240, 232), col(236, 226, 202), col(176, 190, 200), col(186, 196, 176),
                               col(210, 194, 168), col(170, 104, 84),  col(225, 222, 214), col(150, 160, 150)};
-static const Color ROOFS[] = {col(72, 72, 78), col(92, 78, 68), col(112, 82, 62), col(84, 92, 96), col(128, 64, 50)};
+static const Color ROOFS[] = {col(72, 72, 78, M_ROOF), col(92, 78, 68, M_ROOF), col(112, 82, 62, M_ROOF),
+                              col(84, 92, 96, M_ROOF), col(128, 64, 50, M_ROOF)};
 
 void World::addEstate(float x0, float z0, float x1, float z1, int facing, RNG& r) {
     auto ok = [&](float x, float z) {
@@ -384,7 +385,7 @@ void World::buildMenlo() {
         float px1 = c.x - 8.5f, px0 = mp.node(7, 0).x + 5;
         groundPad(*this, px0, c.z - 45, px1, SCA - mp.roadHalf - 0.3f, 0.12f, C_PLAZA);
         groundPad(*this, px0, SCA + mp.roadHalf + 0.3f, px1, c.z + 45, 0.12f, C_PLAZA);
-        Color yel = col(238, 204, 92, M_HOUSE), trim = col(250, 248, 240), brown = col(120, 72, 52);
+        Color yel = col(238, 204, 92, M_HOUSE), trim = col(250, 248, 240), brown = col(120, 72, 52, M_ROOF);
         addBox(x0, dz0, x1, dz1, y - 1, y + 5.2f, PK_BUILDING, yel, yel);
         MeshBuilder& m = mb(c.x, c.z);
         m.gable(x0 - 0.8f, x1 + 0.8f, dz0 - 1, dz1 + 1, y + 5.2f, 3.4f, 1, brown, yel);
@@ -395,7 +396,7 @@ void World::buildMenlo() {
             if (!onSCA(c.z - 36 + k * 24, c.z - 36 + k * 24)) addTree(c.x - 34, c.z - 36 + k * 24, 4, 1.15f, r, true);
         for (float z = c.z - 30; z < c.z + 30; z += 12) {   // benches
             if (onSCA(z, z + 5)) continue;
-            addLedge(c.x - 31, z, c.x - 29.5f, z + 5, 0.48f, col(140, 110, 80));
+            addLedge(c.x - 31, z, c.x - 29.5f, z + 5, 0.48f, col(140, 110, 80, M_WOOD));
             float y = terrain(c.x - 30.25f, z + 2.5f) + 0.48f;
             for (float u : {1.2f, 3.7f}) seats.push_back({{c.x - 30.45f, y, z + u}, 0.f, false});
         }
@@ -414,7 +415,7 @@ void World::buildMenlo() {
             m.prism({tx, ty + 2.0f, tz}, 6, 0.4f, 2.2f, 1.4f, col(72, 124, 58), col(72, 124, 58), r.f(), false);
             m.prism({tx, ty + 3.4f, tz}, 6, 2.2f, 0.3f, 1.8f, col(80, 132, 62), col(72, 124, 58), r.f(), true);
         }
-        for (float x = 3320; x < 3580; x += 10) m.box({x, y + 13, 9278}, {x + 0.2f, y + 14.2f, 9502}, col(200, 200, 200)); // roof railings
+        for (float x = 3320; x < 3580; x += 10) m.box({x, y + 13, 9278}, {x + 0.2f, y + 14.2f, 9502}, col(200, 200, 200, M_METAL)); // roof railings
         static const Color POND[] = {col(170, 96, 84, M_WATER), col(118, 140, 96, M_WATER), col(196, 160, 120, M_WATER), col(92, 132, 150, M_WATER)};
         // each pond sits in a basin dug into the marsh (rawHeight), so the whole rectangle is below its water surface;
         // the sheet reaches over the bank, where its edge is hidden
@@ -430,7 +431,7 @@ void World::buildMenlo() {
     {
         float tx = 2150, tz = 10950, y = terrain(tx, tz);
         MeshBuilder& m = mbKey(900031);
-        Color sand = col(216, 192, 152, M_HOUSE), tile = col(186, 82, 60);
+        Color sand = col(216, 192, 152, M_HOUSE), tile = col(186, 82, 60, M_ROOF);
         m.box({tx - 7, y - 1, tz - 7}, {tx + 7, y + 66, tz + 7}, sand, sand, 0.85f);
         m.box({tx - 6.4f, y + 66, tz - 6.4f}, {tx + 6.4f, y + 76, tz + 6.4f}, col(200, 178, 140), col(200, 178, 140), 1.f);
         m.box({tx - 6.5f, y + 68, tz - 3}, {tx + 6.5f, y + 74, tz + 3}, col(50, 44, 40));
@@ -458,7 +459,7 @@ void World::buildMenlo() {
         float w = commercial ? r.range(20, 45) : r.range(12, 18), d = commercial ? r.range(16, 30) : r.range(10, 14);
         float hh = commercial ? r.range(6, 16) : r.range(5, 7);
         MeshBuilder& m = mb(x, z);
-        m.box({x, h - 2, z}, {x + w, h + hh, z + d}, withMat(c, commercial ? M_OFFICE : M_HOUSE), col(140, 140, 138), 0.85f);
+        m.box({x, h - 2, z}, {x + w, h + hh, z + d}, withMat(c, commercial ? M_OFFICE : M_HOUSE), col(140, 140, 138, M_ROOF), 0.85f);
         if (!commercial) m.hip(x - 0.5f, x + w + 0.5f, z - 0.5f, z + d + 0.5f, h + hh, 2.6f, ROOFS[r.irange(0, 4)]);
     }
     // oak savanna and big houses up in the Woodside hills (scenery)

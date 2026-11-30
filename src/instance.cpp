@@ -1,6 +1,12 @@
 #include "instance.h"
+#ifdef __APPLE__
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
+#else
+#define GL_GLEXT_PROTOTYPES
+#include <GL/gl.h>
+#include <GL/glext.h>
+#endif
 #include <functional>
 
 namespace inst {
@@ -30,11 +36,10 @@ static int top = 0;
 static rlRenderBatch* frameBatch = nullptr;   // the batch the game draws with (nullptr = raylib's default)
 void setFrameBatch(rlRenderBatch* b) { frameBatch = b; }
 
-// Run a raylib draw call into a private render batch and read back the triangles it made, in its own local space.
-static std::vector<float> capture(const std::function<void()>& draw) {
-    rlDrawRenderBatchActive();
-    rlRenderBatch cap = rlLoadRenderBatch(1, 4096);
-    rlSetRenderBatchActive(&cap);
+static rlRenderBatch* captureBatch = nullptr; // non-null during init() to reuse a single batch
+
+// Run a raylib draw call into an already-active capture batch and read back the triangles it made, in local space.
+static std::vector<float> captureInto(rlRenderBatch& cap, const std::function<void()>& draw) {
     rlMatrixMode(RL_MODELVIEW);
     rlPushMatrix();
     rlLoadIdentity();
@@ -52,8 +57,21 @@ static std::vector<float> capture(const std::function<void()>& draw) {
             for (int i = 0; i + 3 < dc.vertexCount; i += 4)
                 for (int j : {0, 1, 2, 0, 2, 3}) put(i + j);
         base += dc.vertexCount + dc.vertexAlignment;
-        dc.vertexCount = 0;   // nothing to draw when the batch is flushed below
+        dc.vertexCount = 0;
+        dc.vertexAlignment = 0;
     }
+    cap.drawCounter = 0;         // nothing to draw when the batch is flushed below
+    rlDrawRenderBatchActive();   // resets internal vertexCounter & drawCounter without issuing any GL draw
+    return out;
+}
+
+// Run a raylib draw call into a private render batch and read back the triangles it made, in its own local space.
+static std::vector<float> capture(const std::function<void()>& draw) {
+    if (captureBatch) return captureInto(*captureBatch, draw);
+    rlDrawRenderBatchActive();
+    rlRenderBatch cap = rlLoadRenderBatch(1, 4096);
+    rlSetRenderBatchActive(&cap);
+    std::vector<float> out = captureInto(cap, draw);
     rlSetRenderBatchActive(frameBatch);   // meshes can be built on first use mid-frame: go back to the game's batch
     rlUnloadRenderBatch(cap);
     return out;
@@ -99,6 +117,10 @@ static Kind& kind(int type, int a, int b, float k, float y = 0) {
 
 void init() {
     kinds.reserve(32);
+    rlDrawRenderBatchActive();
+    rlRenderBatch cap = rlLoadRenderBatch(1, 4096);
+    rlSetRenderBatchActive(&cap);
+    captureBatch = &cap;
     // every shape the movers use, built up front (anything else is built on first use)
     kind(0, 0, 0, 0);
     for (auto rs : {std::pair{5, 8}, {4, 8}, {4, 6}, {5, 6}}) kind(1, rs.first, rs.second, 0);
@@ -106,6 +128,9 @@ void init() {
     kind(2, 5, 0, taper(1, 0.85f));             // pedal bus riders' limbs
     kind(2, 4, 0, taper(0.035f, 0.02f));        // dog's tail
     kind(2, 4, 0, taper(0.022f, 0.016f));       // cat's tail
+    captureBatch = nullptr;
+    rlSetRenderBatchActive(frameBatch);
+    rlUnloadRenderBatch(cap);
 }
 
 void push() { stack[top + 1] = stack[top]; top++; }

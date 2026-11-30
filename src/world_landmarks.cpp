@@ -87,6 +87,7 @@ void World::deckSegments(int axis, float center, float halfW, const std::vector<
                     m.beam(base, {base.x, base.y + 5.5f, base.z}, 0.15f, 0.15f, railCol);
                     m.box({base.x - 0.3f, base.y + 5.3f, base.z - 0.3f}, {base.x + 0.3f, base.y + 5.7f, base.z + 0.3f},
                           col(255, 215, 150, M_EMISSIVE));
+                    lamps.push_back({base.x, base.y + 5.1f, base.z});
                 }
         }
     }
@@ -138,7 +139,7 @@ void World::addBridgePier(MeshBuilder& m, float x0, float z0, float x1, float z1
 
 void World::buildGoldenGate() {
     const float X = -1100, HW = 14;
-    Color orange = col(192, 58, 40), conc = col(160, 158, 152);
+    Color orange = col(192, 58, 40, M_METAL), conc = col(160, 158, 152);
     // approach road through the Presidio, as wide as the deck it runs onto: its 22 m roadway and lane dashes, and its
     // sidewalks (raised as on the deck) from just north of the street it leaves. It lies on the ground, which is graded
     // level from side to side over its last stretch (rawHeight), so every lane and both sidewalks meet the deck's end
@@ -271,11 +272,11 @@ void World::buildGoldenGate() {
 
 void World::buildBayBridge() {
     const float Z = 335, HW = 15;
-    Color steel = col(172, 178, 184), conc = col(150, 150, 146), white = col(236, 236, 232);
+    Color steel = col(172, 178, 184, M_METAL), conc = col(150, 150, 146), white = col(236, 236, 232, M_METAL);
     Color lights = col(214, 220, 232, M_EMISSIVE);
     gBB = {{1265, terrain(1265, Z) + 0.1f}, {1460, 35}, {1925, 40}, {2450, 36}, {2800, 36}, {3050, 38}, {3600, 22},
            {4080, terrain(4080, Z) + 0.1f}};
-    deckSegments(0, Z, HW, gBB, scaleC(steel, 0.8f), conc, "Bay Bridge Railing", 900011);
+    deckSegments(0, Z, HW, gBB, scaleC(steel, 0.8f), withMat(conc, M_METAL), "Bay Bridge Railing", 900011);
     MeshBuilder& m = mbKey(900012);
     MeshBuilder& cm = mbKey(900013);
     // western suspension spans
@@ -381,7 +382,7 @@ void World::buildLandmarks() {
             float off = b * (1 - 95 / H);
             m.box({cx + sd * off - (sd > 0 ? 0 : 5), wy0, cz - 4}, {cx + sd * off + (sd > 0 ? 5 : 0), wy1, cz + 4}, wc, col(220, 218, 210), 1.f);
         }
-        m.beam({cx, y + H - 5, cz}, {cx, y + H + 35, cz}, 0.8f, 0.8f, col(236, 233, 226));
+        m.beam({cx, y + H - 5, cz}, {cx, y + H + 35, cz}, 0.8f, 0.8f, col(236, 233, 226, M_METAL));
         addAerial({cx, y + H - 5, cz}, {cx, y + H + 37, cz}, 0.5f);
         m.box({cx - 0.5f, y + H + 35, cz - 0.5f}, {cx + 0.5f, y + H + 37, cz + 0.5f}, col(255, 40, 30, M_EMISSIVE));
         // collision steps up the taper: each box is as wide as the glass at its own top, so it sits just inside the
@@ -402,7 +403,7 @@ void World::buildLandmarks() {
         MeshBuilder& m = mb(cx, cz);
         Color g = col(178, 190, 198, M_GLASS);
         m.prism({cx, y, cz}, 16, 23, 18, 200, g, g, 0.2f, false);
-        m.prism({cx, y + 200, cz}, 16, 18, 15, 20, col(220, 225, 235, M_EMISSIVE), col(90, 90, 95), 0.2f, true);
+        m.prism({cx, y + 200, cz}, 16, 18, 15, 20, col(220, 225, 235, M_EMISSIVE), col(90, 90, 95, M_ROOF), 0.2f, true);
         // collision for the round, tapering shaft: at each step a stack of centred boxes whose corners sit on the
         // glass radius at that step's top. At the deepest (45 deg) notches the skater's centre stops about 0.6 m
         // inside the glass's flat face, against 4.6 m inside the 23 m base with the old +-18 square (#65)
@@ -424,7 +425,7 @@ void World::buildLandmarks() {
         Color w = col(226, 220, 204, M_HOUSE);
         m.box({cx - 14, y - 2, cz - 14}, {cx + 14, y + 5, cz + 14}, col(212, 204, 186), col(150, 140, 120), 0.8f);
         m.prism({cx, y + 5, cz}, 16, 6, 5.4f, 52, w, w, 0, false);
-        m.prism({cx, y + 57, cz}, 16, 6.2f, 6.2f, 3, col(220, 214, 196), col(200, 195, 180), 0, true);
+        m.prism({cx, y + 57, cz}, 16, 6.2f, 6.2f, 3, col(220, 214, 196), col(200, 195, 180, M_ROOF), 0, true);
         addPlat({cx - 14, cx + 14, cz - 14, cz + 14, y + 5, y + 5, y - 2, 0, PK_BUILDING});
         addPlat({cx - 5, cx + 5, cz - 5, cz + 5, y + 60, y + 60, y, 0, PK_BUILDING});
         groundPad(*this, cx - 30, cz + 14, cx + 30, cz + 40, 0.07f, C_PLAZA);
@@ -433,7 +434,7 @@ void World::buildLandmarks() {
     {
         float cx = (gx(14) + gx(15)) / 2, cz = (gz(13) + gz(14)) / 2, y = terrain(cx, cz) - 1;
         MeshBuilder& m = mb(cx, cz);
-        Color w = col(216, 212, 202, M_HOUSE), roof = col(170, 168, 160);
+        Color w = col(216, 212, 202, M_HOUSE), roof = col(170, 168, 160, M_ROOF);
         addBox(cx - 45, cz - 32, cx + 45, cz + 32, y - 1, y + 24, PK_BUILDING, w, roof);
         m.box({cx - 20, y + 0.5f, cz - 38}, {cx + 20, y + 20, cz - 32}, col(225, 220, 210), roof, 0.9f); // portico
         addPlat({cx - 20, cx + 20, cz - 38, cz - 32, y + 20, y + 20, y - 1, 0, PK_BUILDING});
@@ -443,7 +444,7 @@ void World::buildLandmarks() {
             addPlat({px - 0.8f, px + 0.8f, pz - 0.8f, pz + 0.8f, y + 19.5f, y + 19.5f, y - 1, 0, PK_POLE});
         }
         m.prism({cx, y + 24, cz}, 16, 15, 15, 14, w, w);
-        Color gold = col(212, 172, 72);
+        Color gold = col(212, 172, 72, M_METAL);
         m.sphere({cx, y + 38, cz}, 15, 12, 18, gold, true);
         m.prism({cx, y + 52, cz}, 8, 2.5f, 2.5f, 6, gold, gold);
         m.prism({cx, y + 58, cz}, 8, 2.5f, 0.1f, 5, gold, gold);
@@ -452,7 +453,7 @@ void World::buildLandmarks() {
     {
         float cx = -830, cz = -1010, y = terrain(cx, cz);
         MeshBuilder& m = mb(cx, cz);
-        Color peach = col(222, 182, 150), dome = col(196, 130, 100);
+        Color peach = col(222, 182, 150), dome = col(196, 130, 100, M_ROOF);
         for (int k = 0; k < 8; k++) {
             float a = TAU_F * k / 8;
             float px = cx + cosf(a) * 15, pz = cz + sinf(a) * 15;
@@ -479,7 +480,7 @@ void World::buildLandmarks() {
     {
         float cx = -470, cz = 770, y = terrain(cx, cz);
         MeshBuilder& m = mb(cx, cz);
-        Color red = col(196, 52, 42), wht = col(232, 230, 226);
+        Color red = col(196, 52, 42, M_METAL), wht = col(232, 230, 226, M_METAL);
         Vector3 top = {cx, y + 140, cz};
         for (int k = 0; k < 3; k++) {
             float a = TAU_F * k / 3 + 0.4f;
@@ -525,11 +526,11 @@ void World::buildLandmarks() {
         MeshBuilder& m = mb(cx, cz);
         Color w = col(236, 230, 214);
         m.prism({cx, y - 1, cz}, 8, 6, 4, 22, w, w, 0, false);
-        m.prism({cx, y + 21, cz}, 8, 4.5f, 0.5f, 5, col(90, 80, 70), col(90, 80, 70));
+        m.prism({cx, y + 21, cz}, 8, 4.5f, 0.5f, 5, col(90, 80, 70, M_ROOF), col(90, 80, 70, M_ROOF));
         Vector3 hub = {cx + 5, y + 21, cz};
         for (int k = 0; k < 4; k++) {
             float a = PI / 4 + k * PI / 2;
-            m.beam(hub, {hub.x + 0.3f, hub.y + sinf(a) * 14, hub.z + cosf(a) * 14}, 2.2f, 0.25f, col(130, 110, 90));
+            m.beam(hub, {hub.x + 0.3f, hub.y + sinf(a) * 14, hub.z + cosf(a) * 14}, 2.2f, 0.25f, col(130, 110, 90, M_WOOD));
         }
         addPlat({cx - 5, cx + 5, cz - 5, cz + 5, y + 22, y + 22, y - 1, 0, PK_BUILDING});
         // conservatory
@@ -542,7 +543,7 @@ void World::buildLandmarks() {
         float dx = -760, dz = 300;
         y = terrain(dx, dz);
         Color cu = col(150, 100, 66, M_OFFICE);
-        addBox(dx - 50, dz - 20, dx + 20, dz + 20, y - 1, y + 12, PK_BUILDING, cu, col(120, 85, 60));
+        addBox(dx - 50, dz - 20, dx + 20, dz + 20, y - 1, y + 12, PK_BUILDING, cu, col(120, 85, 60, M_ROOF));
         mb(dx, dz).obox({dx - 30, y + 24, dz}, {9, 24, 9}, 0.25f, 0, cu);
     }
     // --- Oracle Park
@@ -554,10 +555,10 @@ void World::buildLandmarks() {
         Vector3 hp = {1190, y + 0.08f, 838};
         m.quad(hp, {hp.x + 19, hp.y, hp.z - 6}, {hp.x + 25, hp.y, hp.z - 25}, {hp.x + 6, hp.y, hp.z - 19}, dirt);
         // the west wall stands east of the x 1155 street's sidewalk (road edge 1162, sidewalk to ~1166), not on it
-        addBox(1167, 684, 1175, 868, y - 1, y + 22, PK_BUILDING, brick, col(60, 90, 70));
-        addBox(1175, 852, 1300, 868, y - 1, y + 22, PK_BUILDING, brick, col(60, 90, 70));
-        addBox(1175, 684, 1225, 698, y - 1, y + 18, PK_BUILDING, brick, col(60, 90, 70));
-        addBox(1245, 684, 1300, 698, y - 1, y + 18, PK_BUILDING, brick, col(60, 90, 70));
+        addBox(1167, 684, 1175, 868, y - 1, y + 22, PK_BUILDING, brick, col(60, 90, 70, M_ROOF));
+        addBox(1175, 852, 1300, 868, y - 1, y + 22, PK_BUILDING, brick, col(60, 90, 70, M_ROOF));
+        addBox(1175, 684, 1225, 698, y - 1, y + 18, PK_BUILDING, brick, col(60, 90, 70, M_ROOF));
+        addBox(1245, 684, 1300, 698, y - 1, y + 18, PK_BUILDING, brick, col(60, 90, 70, M_ROOF));
         addBox(1300, 690, 1312, 868, y - 1, y + 3, PK_PROP, col(40, 80, 60), col(40, 80, 60));
         // grandstand: a seating bank rising from a 2 m front wall at x 1195 up to the back wall at x 1175
         m.slab(1175, 1195, 698, 852, y + 18, y + 2, 0, y, col(40, 90, 70), brick);
@@ -578,7 +579,7 @@ void World::buildLandmarks() {
         addPlat({1287.5f, 1292.5f, 732.5f, 737.5f, y + 7, y + 7, y - 1, 0, PK_PROP});      // pedestal
         addPlat({1285.8f, 1294.2f, 730.8f, 739.2f, y + 16, y + 16, y + 8, 0, PK_PROP});    // glove
         for (Vector2 t : {Vector2{1171, 690}, Vector2{1171, 862}, Vector2{1295, 860}}) {     // light towers
-            m.box({t.x - 0.7f, y, t.y - 0.7f}, {t.x + 0.7f, y + 40, t.y + 0.7f}, col(80, 80, 85));
+            m.box({t.x - 0.7f, y, t.y - 0.7f}, {t.x + 0.7f, y + 40, t.y + 0.7f}, col(80, 80, 85, M_METAL));
             m.box({t.x - 3, y + 38, t.y - 3}, {t.x + 3, y + 42, t.y + 3}, col(255, 250, 220, M_EMISSIVE));
             addPlat({t.x - 0.7f, t.x + 0.7f, t.y - 0.7f, t.y + 0.7f, y + 40, y + 40, y - 1, 0, PK_POLE});
         }
@@ -587,15 +588,15 @@ void World::buildLandmarks() {
     // --- Treasure Island hangars
     for (int k = 0; k < 3; k++) {
         float cx = 2550 + k * 100, cz = -480, y = terrain(cx, cz);
-        addBox(cx - 40, cz - 30, cx + 40, cz + 30, y - 1, y + 24, PK_BUILDING, col(170, 172, 168), col(140, 140, 138));
+        addBox(cx - 40, cz - 30, cx + 40, cz + 30, y - 1, y + 24, PK_BUILDING, col(170, 172, 168), col(140, 140, 138, M_ROOF));
     }
     {
         float cx = 2620, cz = -40, y = terrain(cx, cz);
-        addBox(cx - 50, cz - 12, cx + 50, cz + 12, y - 1, y + 14, PK_BUILDING, col(232, 222, 196, M_HOUSE), col(150, 140, 120));
+        addBox(cx - 50, cz - 12, cx + 50, cz + 12, y - 1, y + 14, PK_BUILDING, col(232, 222, 196, M_HOUSE), col(150, 140, 120, M_ROOF));
     }
     // --- Port of Oakland cranes and containers
     {
-        Color cw = col(230, 230, 226), cr = col(200, 50, 40), cb = col(60, 90, 160);
+        Color cw = col(230, 230, 226, M_METAL), cr = col(200, 50, 40, M_METAL), cb = col(60, 90, 160, M_METAL);
         static const Color CONT[] = {col(180, 50, 40), col(40, 90, 150), col(50, 120, 70), col(200, 140, 40), col(130, 130, 135), col(150, 70, 110)};
         for (float z = 500; z <= 1300; z += 130) {
             float y = terrain(4005, z);
@@ -634,7 +635,7 @@ void World::buildLandmarks() {
 // ---------------------------------------------------------------- waterfront
 void World::buildWaterfront() {
     RNG r(3939);
-    Color wood = col(140, 112, 82, M_GROUND), pale = col(222, 216, 200, M_HOUSE), roof = col(120, 120, 118);
+    Color wood = col(140, 112, 82, M_WOOD), pale = col(222, 216, 200, M_HOUSE), roof = col(120, 120, 118, M_ROOF);
     // Ferry Building with its clock tower
     {
         float y = terrain(1290, -200);
@@ -673,9 +674,9 @@ void World::buildWaterfront() {
         m.box({x0, -3, zc - 15}, {x1, y, zc + 15}, col(110, 100, 90), wood, 0.7f);
         addPlat({x0, x1, zc - 15, zc + 15, y, y, -4, 0, PK_PIER});
         for (float x = root + 10; x < x1; x += 15)
-            for (int sd = -1; sd <= 1; sd += 2) m.beam({x, -4, zc + sd * 14}, {x, y - 0.5f, zc + sd * 14}, 0.6f, 0.6f, col(80, 70, 60));
+            for (int sd = -1; sd <= 1; sd += 2) m.beam({x, -4, zc + sd * 14}, {x, y - 0.5f, zc + sd * 14}, 0.6f, 0.6f, col(80, 70, 60, M_WOOD));
         addBox(root + 12, zc - 11, x1 - 8, zc + 11, y - 0.5f, y + 11, PK_BUILDING, pale, roof);
-        addBox(root + 4, zc - 13, root + 12, zc + 13, y - 0.5f, y + 14, PK_BUILDING, col(236, 230, 214, M_HOUSE), col(200, 195, 185));
+        addBox(root + 4, zc - 13, root + 12, zc + 13, y - 0.5f, y + 14, PK_BUILDING, col(236, 230, 214, M_HOUSE), col(200, 195, 185, M_ROOF));
         m.gable(root + 12, x1 - 8, zc - 11, zc + 11, y + 11, 3.5f, 0, roof, pale);
     }
     // Pier 39
@@ -689,14 +690,14 @@ void World::buildWaterfront() {
             for (int sd = -1; sd <= 1; sd += 2) {
                 float sx0 = sd < 0 ? x0 + 2 : x1 - 16, sx1 = sx0 + 14;
                 Color c = withMat(jitterC(col(150, 110, 80), r, 0.15f), M_HOUSE);
-                addBox(sx0, z, sx1, z + 15, y, y + r.range(6, 9), PK_BUILDING, c, col(100, 70, 50));
+                addBox(sx0, z, sx1, z + 15, y, y + r.range(6, 9), PK_BUILDING, c, col(100, 70, 50, M_ROOF));
             }
         m.prism({1025, y, z0 + 15}, 12, 7, 7, 4, col(240, 220, 200), col(200, 60, 60));
-        m.prism({1025, y + 4, z0 + 15}, 12, 8, 0.3f, 4, col(200, 60, 60), col(200, 60, 60));
+        m.prism({1025, y + 4, z0 + 15}, 12, 8, 0.3f, 4, col(200, 60, 60, M_ROOF), col(200, 60, 60, M_ROOF));
         addPlat({1018, 1032, z0 + 8, z0 + 22, y + 8, y + 8, y, 0, PK_BUILDING});
         for (int k = 0; k < 6; k++) { // sea lion docks
             float dx = x0 - 30 + (k % 3) * 9, dz = z0 + 30 + (k / 3) * 12;
-            m.box({dx, -0.2f, dz}, {dx + 7, 0.4f, dz + 9}, col(120, 105, 85));
+            m.box({dx, -0.2f, dz}, {dx + 7, 0.4f, dz + 9}, col(120, 105, 85, M_WOOD));
             for (int s = 0; s < 4; s++) {
                 float sx = dx + r.range(1, 6), sz = dz + r.range(1, 8);
                 m.obox({sx, 0.6f, sz}, {0.9f, 0.25f, 0.35f}, r.range(0, 6), 0, col(70, 55, 45));
@@ -709,19 +710,19 @@ void World::buildWaterfront() {
         addBox(462, -1270, 476, -1125, -3, y, PK_PIER, col(110, 100, 90), wood);
         MeshBuilder& m = mb(495, -1200);
         m.obox({495, 1.5f, -1200}, {35, 3.5f, 5.5f}, -PI / 2, 0, col(28, 28, 30));
-        m.obox({495, 5.1f, -1200}, {34, 0.2f, 5.2f}, -PI / 2, 0, col(150, 120, 90));
+        m.obox({495, 5.1f, -1200}, {34, 0.2f, 5.2f}, -PI / 2, 0, col(150, 120, 90, M_WOOD));
         // the hull is solid (it ran 489.5..500.5 x -1235..-1165, keel underwater, deck at 5.3): boats bump it (#63)
         addPlat({489.5f, 500.5f, -1235, -1165, 5.3f, 5.3f, -2, 0, PK_BUILDING});
         for (int k = -1; k <= 1; k++) {
             float mz = -1200 + k * 18;
-            m.beam({495, 5, mz}, {495, 40, mz}, 0.6f, 0.6f, col(110, 85, 60));
-            for (float yy : {16.f, 25.f, 33.f}) m.beam({488, yy, mz}, {502, yy, mz}, 0.35f, 0.35f, col(110, 85, 60));
+            m.beam({495, 5, mz}, {495, 40, mz}, 0.6f, 0.6f, col(110, 85, 60, M_WOOD));
+            for (float yy : {16.f, 25.f, 33.f}) m.beam({488, yy, mz}, {502, yy, mz}, 0.35f, 0.35f, col(110, 85, 60, M_WOOD));
         }
     }
     // Ghirardelli Square sign building
     {
         float x = 300, z = -1060, y = terrain(x, z);
-        addBox(x - 20, z - 12, x + 20, z + 12, y - 1, y + 14, PK_BUILDING, col(170, 80, 60, M_HOUSE), col(110, 60, 50));
+        addBox(x - 20, z - 12, x + 20, z + 12, y - 1, y + 14, PK_BUILDING, col(170, 80, 60, M_HOUSE), col(110, 60, 50, M_ROOF));
         mb(x, z).box({x - 14, y + 14, z - 1}, {x + 14, y + 18, z + 1}, col(255, 240, 200, M_EMISSIVE));
     }
 }
@@ -951,7 +952,7 @@ void World::buildSkateSpots() {
         float y = terrain(1282.75f, z + 0.4f) + 0.5f;
         // the north end of the row runs out past the seawall, under the bay, or onto a pier deck: no bench there
         if (y < 1.3f || overPier(1282.75f, z + 0.4f)) continue;
-        addLedge(1281, z, 1284.5f, z + 0.8f, 0.5f, col(120, 90, 60));
+        addLedge(1281, z, 1284.5f, z + 0.8f, 0.5f, col(120, 90, 60, M_WOOD));
         bool north = ((int)(z / 45.f)) & 1;   // alternate benches face up and down the promenade
         for (float x : {1282.f, 1283.6f}) seats.push_back({{x, y, north ? z + 0.32f : z + 0.48f}, north ? -PI / 2 : PI / 2, false});
     }
@@ -964,7 +965,7 @@ void World::buildSkateSpots() {
 // the smokestack.
 void World::buildAlcatraz() {
     const float Y = AZ_TOP;
-    Color wall = col(206, 200, 186, M_HOUSE), plain = col(206, 200, 186), roofC = col(122, 120, 114);
+    Color wall = col(206, 200, 186, M_HOUSE), plain = col(206, 200, 186), roofC = col(122, 120, 114, M_ROOF);
     Color inside = col(188, 182, 168, M_INTERIOR), cellDark = col(40, 40, 44, M_INTERIOR), steel = col(78, 82, 86, M_INTERIOR);
     auto solid = [&](float x0, float z0, float x1, float z1, float base, float top, Color side, Color topC) {
         addBox(x0, z0, x1, z1, base, top, PK_BUILDING, side, topC, 0.85f);
@@ -1062,7 +1063,7 @@ void World::buildAlcatraz() {
     for (float z = DZ0 - 1.1f; z < DZ1 + 1.1f; z += 0.42f) m.box({CX1 + 9.12f, Y + 5.05f, z}, {CX1 + 9.15f, Y + 5.55f, z + 0.26f}, col(220, 214, 196));   // the lettering
     {   // flagpole on the plaza
         float fx = 362, fz = -1890, fy = terrain(fx, fz);
-        m.beam({fx, fy, fz}, {fx, fy + 14, fz}, 0.12f, 0.12f, col(200, 200, 205));
+        m.beam({fx, fy, fz}, {fx, fy + 14, fz}, 0.12f, 0.12f, col(200, 200, 205, M_METAL));
         pole(fx, fz, 0.15f, fy + 14);
         for (int s = 0; s < 7; s++) m.box({fx + 0.1f, fy + 12.6f - s * 0.2f, fz - 0.02f}, {fx + 3.2f, fy + 12.8f - s * 0.2f, fz + 0.02f}, s & 1 ? col(240, 240, 240) : col(190, 40, 46));
         m.box({fx + 0.1f, fy + 12.0f, fz - 0.03f}, {fx + 1.4f, fy + 12.8f, fz + 0.03f}, col(40, 54, 120));
@@ -1073,11 +1074,11 @@ void World::buildAlcatraz() {
     solid(245, -1885, CX0, -1884, Y - 1, Y + 6, plain, roofC);
     solid(245, -1916, 246, -1884, Y - 1, Y + 6, plain, roofC);
     for (int s = 0; s < 4; s++) solid(251, -1915, 275, -1915 + (4 - s) * 0.9f, Y - 1, Y + (s + 1) * 0.45f, col(196, 190, 178), col(184, 178, 166));
-    for (float x : {255.f, 268.f}) m.box({x - 0.1f, Y, -1886}, {x + 0.1f, Y + 3.2f, -1885.8f}, col(90, 92, 96)),   // a pair of backboards
+    for (float x : {255.f, 268.f}) m.box({x - 0.1f, Y, -1886}, {x + 0.1f, Y + 3.2f, -1885.8f}, col(90, 92, 96, M_METAL)),   // a pair of backboards
                                     m.box({x - 0.9f, Y + 3.0f, -1886.1f}, {x + 0.9f, Y + 4.1f, -1885.95f}, col(236, 236, 230));
     {   // guard tower at the yard's corner
         MeshBuilder& g = mb(246, -1915);
-        for (int k = 0; k < 4; k++) g.beam({245.f + (k & 1) * 2.4f, Y, -1917.f + (k >> 1) * 2.4f}, {245.f + (k & 1) * 2.4f, Y + 9, -1917.f + (k >> 1) * 2.4f}, 0.2f, 0.2f, col(90, 92, 96));
+        for (int k = 0; k < 4; k++) g.beam({245.f + (k & 1) * 2.4f, Y, -1917.f + (k >> 1) * 2.4f}, {245.f + (k & 1) * 2.4f, Y + 9, -1917.f + (k >> 1) * 2.4f}, 0.2f, 0.2f, col(90, 92, 96, M_METAL));
         g.box({244.6f, Y + 9, -1917.4f}, {247.8f, Y + 11.4f, -1914.2f}, col(180, 176, 166), roofC, 0.9f);
         g.box({244.5f, Y + 10.0f, -1917.5f}, {247.9f, Y + 11.0f, -1914.1f}, col(50, 60, 66));   // windows all round
         g.box({244.3f, Y + 11.4f, -1917.7f}, {248.1f, Y + 11.6f, -1913.9f}, roofC);
@@ -1090,9 +1091,9 @@ void World::buildAlcatraz() {
         float lx = 366, lz = -1884, ly = terrain(lx, lz) - 0.5f, top = Y + 22;
         MeshBuilder& l = mb(lx, lz);
         l.prism({lx, ly, lz}, 8, 1.9f, 1.5f, top - ly, col(242, 240, 232), col(242, 240, 232), 0.39f);
-        l.prism({lx, top, lz}, 8, 2.5f, 2.5f, 0.3f, col(60, 62, 64), col(60, 62, 64), 0.39f);   // gallery
+        l.prism({lx, top, lz}, 8, 2.5f, 2.5f, 0.3f, col(60, 62, 64, M_METAL), col(60, 62, 64, M_METAL), 0.39f);   // gallery
         l.prism({lx, top + 0.3f, lz}, 8, 1.3f, 1.3f, 2.2f, col(255, 244, 205, M_EMISSIVE), col(255, 244, 205, M_EMISSIVE), 0.39f);
-        l.prism({lx, top + 2.5f, lz}, 8, 1.6f, 0.2f, 1.3f, col(52, 54, 56), col(52, 54, 56), 0.39f);
+        l.prism({lx, top + 2.5f, lz}, 8, 1.6f, 0.2f, 1.3f, col(52, 54, 56, M_METAL), col(52, 54, 56, M_METAL), 0.39f);
         pole(lx, lz, 1.9f, top + 3.8f);
         // capsules reach their radius past each end: the tower (tapering 1.9 to 1.5), then the lamp room and its roof
         addAerial({lx, ly + 1.8f, lz}, {lx, top - 1.8f, lz}, 1.8f);
@@ -1126,7 +1127,7 @@ void World::buildAlcatraz() {
     {
         float wx = 380, wz = -1928, wy = terrain(wx, wz), ty = wy + 15;
         MeshBuilder& w = mb(wx, wz);
-        Color legC = col(150, 146, 138), tank = col(214, 206, 190);
+        Color legC = col(150, 146, 138, M_METAL), tank = col(214, 206, 190, M_METAL);
         for (int k = 0; k < 4; k++) {
             float lx = wx + (k & 1 ? 3.5f : -3.5f), lz = wz + (k & 2 ? 3.5f : -3.5f);
             w.beam({lx, terrain(lx, lz) - 0.5f, lz}, {lx, ty, lz}, 0.35f, 0.35f, legC);
@@ -1142,7 +1143,7 @@ void World::buildAlcatraz() {
         }
         w.prism({wx, ty, wz}, 14, 4.4f, 4.4f, 6.5f, tank, tank, 0.f, true, 0.9f);
         w.prism({wx, ty + 2.2f, wz}, 14, 4.45f, 4.45f, 1.1f, col(176, 70, 56), col(176, 70, 56), 0.f, false);   // faded red lettering band
-        w.prism({wx, ty + 6.5f, wz}, 14, 4.6f, 0.4f, 2.f, col(150, 140, 128), col(150, 140, 128), 0.f, true);
+        w.prism({wx, ty + 6.5f, wz}, 14, 4.6f, 0.4f, 2.f, col(150, 140, 128, M_ROOF), col(150, 140, 128, M_ROOF), 0.f, true);
         addPlat({wx - 4.4f, wx + 4.4f, wz - 4.4f, wz + 4.4f, ty + 6.5f, ty + 6.5f, ty, 0, PK_BUILDING});
     }
     {
@@ -1162,20 +1163,20 @@ void World::buildAlcatraz() {
         for (float z = Z0 + 3.6f; z < Z1 - 3.6f; z += 0.55f)
             if (hashu((int)(z * 10), 64, 1) % 5) b.box({X1 + 0.0f, top + 0.7f, z}, {X1 + 0.04f, top + 1.6f, z + 0.35f}, col(36, 36, 40));
         float px0 = 426, px1 = 455, pz0 = -1892, pz1 = -1880, py = 3.f;
-        b.box({px0, py - 0.4f, pz0}, {px1, py, pz1}, col(122, 104, 84), col(134, 116, 94), 0.9f, true);
+        b.box({px0, py - 0.4f, pz0}, {px1, py, pz1}, col(122, 104, 84), col(134, 116, 94, M_WOOD), 0.9f, true);
         addPlat({px0, px1, pz0, pz1, py, py, py - 0.4f, 0, PK_PIER});
         for (float x = px0 + 2; x < px1; x += 4)
-            for (float z : {pz0 + 0.4f, pz1 - 0.4f}) b.beam({x, -4, z}, {x, py - 0.4f, z}, 0.4f, 0.4f, col(84, 70, 58));
-        for (float x = px0 + 4; x < px1; x += 8) b.prism({x, py, pz1 - 0.5f}, 6, 0.25f, 0.22f, 0.6f, col(40, 40, 42), col(40, 40, 42));   // bollards
+            for (float z : {pz0 + 0.4f, pz1 - 0.4f}) b.beam({x, -4, z}, {x, py - 0.4f, z}, 0.4f, 0.4f, col(84, 70, 58, M_WOOD));
+        for (float x = px0 + 4; x < px1; x += 8) b.prism({x, py, pz1 - 0.5f}, 6, 0.25f, 0.22f, 0.6f, col(40, 40, 42, M_METAL), col(40, 40, 42, M_METAL));   // bollards
         MeshBuilder& g = mb(450, -1897);   // guard tower standing in the water off the pier
-        for (int k = 0; k < 4; k++) g.beam({448.f + (k & 1) * 3, -3, -1899.f + (k >> 1) * 3}, {448.f + (k & 1) * 3, 9, -1899.f + (k >> 1) * 3}, 0.3f, 0.3f, col(110, 108, 104));
+        for (int k = 0; k < 4; k++) g.beam({448.f + (k & 1) * 3, -3, -1899.f + (k >> 1) * 3}, {448.f + (k & 1) * 3, 9, -1899.f + (k >> 1) * 3}, 0.3f, 0.3f, col(110, 108, 104, M_METAL));
         g.box({447.6f, 9, -1899.4f}, {451.4f, 11.6f, -1895.6f}, col(196, 190, 176), roofC, 0.9f);
         g.box({447.5f, 10.2f, -1899.5f}, {451.5f, 11.2f, -1895.5f}, col(50, 60, 66));
         g.box({447.2f, 11.6f, -1899.8f}, {451.8f, 11.8f, -1895.2f}, roofC);
         addAerial({449.5f, -0.8f, -1897.5f}, {449.5f, 9.5f, -1897.5f}, 2.2f);   // no plat at all: legs in the water, a cabin on top
         // the ferry tied up along the pier's south side
         MeshBuilder& f = mb(440, -1874);
-        f.box({429, -1.f, -1878.8f}, {452, 2.2f, -1870.4f}, col(232, 234, 236), col(160, 120, 90), 0.85f);
+        f.box({429, -1.f, -1878.8f}, {452, 2.2f, -1870.4f}, col(232, 234, 236), col(160, 120, 90, M_WOOD), 0.85f);
         f.box({429, 0.2f, -1878.85f}, {452, 0.6f, -1870.35f}, col(40, 70, 130));   // stripe at the waterline
         f.box({433, 2.2f, -1878.f}, {447, 4.8f, -1871.2f}, col(240, 240, 240), col(210, 210, 214), 0.9f);
         f.box({432.9f, 3.2f, -1878.1f}, {447.1f, 4.2f, -1871.1f}, col(50, 64, 76));   // cabin windows
@@ -1209,6 +1210,7 @@ void World::buildAlcatraz() {
 }
 
 // ---------------------------------------------------------------- meta: teleports, tokens, labels, paths, people
+// Writes zero geometry to builders (safe to run concurrently with stage-3 baking).
 void World::buildMeta() {
     auto G = [&](float x, float z) { return ground(x, z, 200); };
     auto spot = [&](const char* n, float x, float z, float yaw) { spots.push_back({n, {x, G(x, z), z}, yaw}); };
@@ -1275,21 +1277,6 @@ void World::buildMeta() {
               {"LINFIELD OAKS", 2850, 9700, 0}, {"BAYFRONT", 3450, 9200, 1}, {"STANFORD", 2300, 10900, 1},
               {"WOODSIDE HILLS", 1150, 10200, 0}, {"SALT PONDS", 3760, 10000, 0}};
 
-    // cable car lines (Powell-Hyde and California)
-    auto cablePath = [&](Vector2 a, Vector2 b) {
-        Path P;
-        P.p = {a, b};
-        P.finish();
-        cablePaths.push_back(P);
-        Vector2 d = Vector2Normalize(Vector2Subtract(b, a)), r = {-d.y, d.x};
-        Color steel = col(120, 122, 128, M_GROUND), slot = col(30, 30, 32, M_GROUND);
-        roadStrip(*this, Vector2Add(a, Vector2Scale(r, 0.75f)), Vector2Add(b, Vector2Scale(r, 0.75f)), 0.06f, 0.06f, 0, 0.11f, steel, 6.f);
-        roadStrip(*this, Vector2Subtract(a, Vector2Scale(r, 0.75f)), Vector2Subtract(b, Vector2Scale(r, 0.75f)), 0.06f, 0.06f, 0, 0.11f, steel, 6.f);
-        roadStrip(*this, a, b, 0.03f, 0.03f, 0, 0.11f, slot, 6.f);
-    };
-    cablePath({gx(19), gz(8)}, {gx(19), gz(1)});
-    cablePath({gx(23), gz(6)}, {gx(14), gz(6)});
-
     RNG r(606);
     struct TS { float x, z, rad; int n; };
     TS ts[] = {{-1150, -2415, 22, 14}, {-285, 885, 20, 12}, {-330, 175, 30, 14}, {1250, -224, 6, 8},
@@ -1308,23 +1295,35 @@ void World::buildMeta() {
                 if (distToSeg2D(x, z, P.p[s].x, P.p[s].y, P.p[s + 1].x, P.p[s + 1].y) < carPathLanes[k] * 4.f) return true;
         }
         if (deck) return false;
-        for (const Grid* g : {&sf, &oak, &mp})
-            for (int j = 0; j < g->nj; j++)
-                for (int i = 0; i < g->ni; i++)
-                    for (int d : {0, 2}) {
-                        if (!g->edge(i, j, d)) continue;
-                        Vector2 m = g->node(i, j), e = g->node(i + DI[d], j + DJ[d]);
-                        if (distToSeg2D(x, z, m.x, m.y, e.x, e.y) < g->roadHalf) return true;
-                    }
+        // fast O(1) check against the nearest grid street edges (same logic as nearGridStreet, using exact roadHalf)
+        for (const Grid* g : {&sf, &oak, &mp}) {
+            float rad = g->roadHalf;
+            float ui = (x - g->x0) / g->sp, uj = (z - g->z0) / g->sp;
+            int ri = (int)lroundf(ui), rj = (int)lroundf(uj);
+            if (fabsf(ui - ri) * g->sp < rad)
+                for (int j = (int)floorf(uj) - 1; j <= (int)floorf(uj) + 1; j++)
+                    if (g->in(ri, j) && g->edge(ri, j, 2) &&
+                        distToSeg2D(x, z, g->node(ri, j).x, g->node(ri, j).y, g->node(ri, j + 1).x, g->node(ri, j + 1).y) < rad)
+                        return true;
+            if (fabsf(uj - rj) * g->sp < rad)
+                for (int i = (int)floorf(ui) - 1; i <= (int)floorf(ui) + 1; i++)
+                    if (g->in(i, rj) && g->edge(i, rj, 0) &&
+                        distToSeg2D(x, z, g->node(i, rj).x, g->node(i, rj).y, g->node(i + 1, rj).x, g->node(i + 1, rj).y) < rad)
+                        return true;
+        }
         return false;
     };
     auto deckOver = [&](float x, float z, float y) {   // the lowest deck or pier over y (up to 10 m up), else 1e9
         float best = 1e9f, lim = std::max(terrain(x, z), 0.f) + 10.f;
-        for (const Platform& pl : plats)
+        int i = (int)floorf((x - PG_X0) / PG_CELL), j = (int)floorf((z - PG_Z0) / PG_CELL);
+        if (i < 0 || j < 0 || i >= pgW || j >= pgH) return best;
+        for (int idx : pgrid[(size_t)j * pgW + i]) {
+            const Platform& pl = plats[idx];
             if ((pl.kind == PK_DECK || pl.kind == PK_PIER) && pl.contains(x, z) && std::min(pl.x1 - pl.x0, pl.z1 - pl.z0) > 4.f) {
                 float t = pl.top(x, z);
                 if (t > y + STEP_UP && t <= lim) best = std::min(best, t);
             }
+        }
         return best;
     };
     for (auto& t : ts)
@@ -1384,6 +1383,9 @@ void World::buildPedPaths() {
     pedPath({{1278, -1000}, {1100, -1090}, {700, -1120}});
 }
 
+void beginCityBatch();
+void endCityBatch(World& w);
+
 void World::generate(void (*progress)(const char*, float)) {
     // between steps: hand whatever the early bake has finished to the GPU
     auto step = [&](const char* msg, float f) { if (bake) uploadReady(); progress(msg, f); };
@@ -1398,15 +1400,19 @@ void World::generate(void (*progress)(const char*, float)) {
     step("Laying the ground", 0.25f);
     buildTerrainMesh();
     buildBackdrop();
+    if (earlyBake || freezeEarly) startEarlyBakeStage(0);
     step("Paving the streets", 0.4f);
+    beginCityBatch();
     buildRoads(sf, 0);
     buildRoads(oak, 0);
     buildMarket();
     buildLombard();
     buildTramLines();
+    endCityBatch(*this);
     step("Building the Golden Gate Bridge", 0.5f);
     buildGoldenGate();
     buildBayBridge();
+    if (earlyBake || freezeEarly) startEarlyBakeStage(1);
     step("Raising landmarks", 0.58f);
     buildLandmarks();
     buildWaterfront();
@@ -1415,22 +1421,45 @@ void World::generate(void (*progress)(const char*, float)) {
     step("Laying Caltrain down the Peninsula", 0.62f);
     buildCaltrain();
     step("Planting the oaks of Menlo Park", 0.64f);
+    beginCityBatch();
     buildMenlo();
+    endCityBatch(*this);
     buildGondolas();
     // nothing from here on builds south of SFO, so the Peninsula and Menlo Park can bake while the city goes up
-    if (earlyBake || freezeEarly) startEarlyBake();
+    if (earlyBake || freezeEarly) startEarlyBakeStage(2);
     step("Building neighborhoods", 0.66f);
+    beginCityBatch();
     buildBlocks(sf, false);
     buildBlocks(oak, true);
+    endCityBatch(*this);
     step("Planting trees and parking cars", 0.8f);
+    beginCityBatch();
     buildStreetFurniture(sf, false);
     buildIntersections(sf);
     buildStreetFurniture(oak, true);
     buildPedPaths();
     buildParks();
+    // cable car lines (Powell-Hyde and California): laid before planFoliage/stage-3 freeze so buildMeta() writes zero geometry
+    {
+        auto cablePath = [&](Vector2 a, Vector2 b) {
+            Path P;
+            P.p = {a, b};
+            P.finish();
+            cablePaths.push_back(P);
+            Vector2 d = Vector2Normalize(Vector2Subtract(b, a)), r = {-d.y, d.x};
+            Color steel = col(120, 122, 128, M_METAL), slot = col(30, 30, 32, M_GROUND);
+            roadStrip(*this, Vector2Add(a, Vector2Scale(r, 0.75f)), Vector2Add(b, Vector2Scale(r, 0.75f)), 0.06f, 0.06f, 0, 0.11f, steel, 6.f);
+            roadStrip(*this, Vector2Subtract(a, Vector2Scale(r, 0.75f)), Vector2Subtract(b, Vector2Scale(r, 0.75f)), 0.06f, 0.06f, 0, 0.11f, steel, 6.f);
+            roadStrip(*this, a, b, 0.03f, 0.03f, 0, 0.11f, slot, 6.f);
+        };
+        cablePath({gx(19), gz(8)}, {gx(19), gz(1)});
+        cablePath({gx(23), gz(6)}, {gx(14), gz(6)});
+    }
+    endCityBatch(*this);
+    planFoliage();
+    if (earlyBake || freezeEarly) startEarlyBakeStage(3);
     step("Drawing the map", 0.9f);
     buildMeta();
-    buildMap();
-    planFoliage();
+    if (!deferMap) buildMap();
     step("Uploading to the GPU", 0.96f);
 }

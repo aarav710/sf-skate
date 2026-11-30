@@ -6,7 +6,7 @@
 static void drawTramTrack(World& w, Vector2 a, Vector2 b) {
     Vector2 d = Vector2Normalize(Vector2Subtract(b, a)), r = {-d.y, d.x};
     float L = Vector2Distance(a, b);
-    Color steel = col(128, 130, 136, M_GROUND), pole = col(52, 60, 56), wire = col(30, 30, 32);
+    Color steel = col(128, 130, 136, M_METAL), pole = col(52, 60, 56, M_METAL), wire = col(30, 30, 32, M_METAL);
     for (float lane : {-2.4f, 2.4f})
         for (float off : {-0.72f, 0.72f}) {
             Vector2 o = Vector2Scale(r, lane + off);
@@ -107,40 +107,57 @@ void World::buildAirport() {
     RNG r(4115);
     Color runway = col(50, 50, 54, M_GROUND), apron = col(168, 166, 160, M_GROUND), white = col(236, 236, 230, M_GROUND);
     Color yellow = col(226, 190, 60, M_GROUND), light = col(255, 236, 190, M_EMISSIVE), blue = col(70, 110, 255, M_EMISSIVE);
-    Color conc = col(196, 196, 192), steel = col(150, 154, 160);
+    Color conc = col(196, 196, 192), steel = col(150, 154, 160, M_METAL);
+    // SFO's plateau ([1360, 2720] x [1590, 2560]) is exactly flat at AIRPORT_Y: split large pads along 400 m
+    // chunk lines (max ~100 m quads) instead of 5 m groundPad tiles
+    auto flatPad = [&](float x0, float z0, float x1, float z1, float off, Color c) {
+        constexpr float CHUNK = 400.f;
+        float yy = y + off;
+        for (float xa = x0; xa < x1 - 1e-4f;) {
+            float cxNext = WX0 + (floorf((xa - WX0 + 1e-3f) / CHUNK) + 1.f) * CHUNK;
+            float xb = std::min(x1, std::min(cxNext, xa + 100.f));
+            for (float za = z0; za < z1 - 1e-4f;) {
+                float czNext = WZ0 + (floorf((za - WZ0 + 1e-3f) / CHUNK) + 1.f) * CHUNK;
+                float zb = std::min(z1, std::min(czNext, za + 100.f));
+                mb((xa + xb) * 0.5f, (za + zb) * 0.5f).quad({xa, yy, za}, {xb, yy, za}, {xb, yy, zb}, {xa, yy, zb}, c);
+                za = zb;
+            }
+            xa = xb;
+        }
+    };
 
     // ---- apron and taxiway
-    groundPad(*this, 1500, 1955, 2620, 2125, 0.06f, apron);
-    groundPad(*this, 1500, 2099.8f, 2620, 2100.2f, 0.08f, yellow);
+    flatPad(1500, 1955, 2620, 2125, 0.06f, apron);
+    flatPad(1500, 2099.8f, 2620, 2100.2f, 0.08f, yellow);
     for (float x = 1500; x <= 2620; x += 30) {
         mb(x, 2125).box({x - 0.2f, y, 2125.5f}, {x + 0.2f, y + 0.35f, 2125.9f}, blue);
-        if ((int)x % 60 == 0) groundPad(*this, x - 0.1f, 1960, x + 0.1f, 2095, 0.075f, col(150, 148, 142, M_GROUND)); // slab joints
+        if ((int)x % 60 == 0) flatPad(x - 0.1f, 1960, x + 0.1f, 2095, 0.075f, col(150, 148, 142, M_GROUND)); // slab joints
     }
 
     // ---- parallel runways 28L / 28R
     for (float zc : {2182.f, 2262.f}) {
-        groundPad(*this, 1480, zc - 23, 2640, zc + 23, 0.07f, runway);
-        for (float x = 1600; x < 2530; x += 60) groundPad(*this, x, zc - 0.45f, x + 30, zc + 0.45f, 0.09f, white);
-        for (float side : {-1.f, 1.f}) groundPad(*this, 1480, zc + side * 21.5f - 0.3f, 2640, zc + side * 21.5f + 0.3f, 0.09f, white);
+        flatPad(1480, zc - 23, 2640, zc + 23, 0.07f, runway);
+        for (float x = 1600; x < 2530; x += 60) flatPad(x, zc - 0.45f, x + 30, zc + 0.45f, 0.09f, white);
+        for (float side : {-1.f, 1.f}) flatPad(1480, zc + side * 21.5f - 0.3f, 2640, zc + side * 21.5f + 0.3f, 0.09f, white);
         for (int end = 0; end < 2; end++) {
             float x0 = end ? 2590.f : 1490.f, dir = end ? -1.f : 1.f;
             for (int k = 0; k < 8; k++) { // threshold "piano keys"
                 float zz = zc - 18.5f + k * 4.6f + (k >= 4 ? 1.5f : 0.f);
-                groundPad(*this, x0, zz, x0 + 40, zz + 1.8f, 0.09f, white);
+                flatPad(x0, zz, x0 + 40, zz + 1.8f, 0.09f, white);
             }
             float ax = end ? 2640 - 330.f : 1480 + 300.f; // aiming point blocks
-            for (float side : {-1.f, 1.f}) groundPad(*this, ax, zc + side * 11 - 4, ax + 45, zc + side * 11 + 4, 0.09f, white);
+            for (float side : {-1.f, 1.f}) flatPad(ax, zc + side * 11 - 4, ax + 45, zc + side * 11 + 4, 0.09f, white);
             for (int k = 1; k <= 3; k++) { // touchdown zone bars
                 float tx = (end ? 2640.f : 1480.f) + dir * (150 + k * 150) - (end ? 22.f : 0.f);
                 for (float side : {-1.f, 1.f})
                     for (int bar = 0; bar < 4 - k + 1; bar++)
-                        groundPad(*this, tx, zc + side * (5 + bar * 2.2f) - 0.8f, tx + 22, zc + side * (5 + bar * 2.2f) + 0.8f, 0.09f, white);
+                        flatPad(tx, zc + side * (5 + bar * 2.2f) - 0.8f, tx + 22, zc + side * (5 + bar * 2.2f) + 0.8f, 0.09f, white);
             }
             float bx = end ? 2640.f : 1440.f; // blast pad chevrons
-            groundPad(*this, bx, zc - 23, bx + 40, zc + 23, 0.065f, col(70, 70, 72, M_GROUND));
+            flatPad(bx, zc - 23, bx + 40, zc + 23, 0.065f, col(70, 70, 72, M_GROUND));
             for (int k = 0; k < 3; k++) {
                 float cx = bx + 8 + k * 12;
-                groundPad(*this, cx, zc - 18, cx + 1.5f, zc + 18, 0.085f, yellow);
+                flatPad(cx, zc - 18, cx + 1.5f, zc + 18, 0.085f, yellow);
             }
         }
         for (float x = 1480; x <= 2640; x += 30) {
@@ -161,8 +178,8 @@ void World::buildAirport() {
         }
     }
     // ---- crossing runway 1R/19L
-    groundPad(*this, 2470, 1620, 2516, 2500, 0.075f, runway);
-    for (float z = 1660; z < 2470; z += 60) groundPad(*this, 2492.5f, z, 2493.5f, z + 30, 0.095f, white);
+    flatPad(2470, 1620, 2516, 2500, 0.075f, runway);
+    for (float z = 1660; z < 2470; z += 60) flatPad(2492.5f, z, 2493.5f, z + 30, 0.095f, white);
     for (float z = 1620; z <= 2500; z += 30)
         for (float side : {-1.f, 1.f}) mb(2493, z).box({2493 + side * 24.5f - 0.25f, y, z - 0.25f}, {2493 + side * 24.5f + 0.25f, y + 0.45f, z + 0.25f}, light);
 
@@ -207,7 +224,7 @@ void World::buildAirport() {
     carPaths.push_back(P);
     carPathLanes.push_back(2);
     carPathKind.push_back(2);
-    groundPad(*this, 1620, 1894, 2000, 1898, 0.12f, C_SIDEWALK);
+    flatPad(1620, 1894, 2000, 1898, 0.12f, C_SIDEWALK);
 
     // ---- elevated departures roadway along the terminal front
     {
@@ -224,11 +241,11 @@ void World::buildAirport() {
     }
 
     // ---- terminal with a curved wing roof, parking garage, concourses and gates
-    addBox(1680, 1795, 1920, 1874, y - 1, y + 14, PK_BUILDING, col(176, 174, 166, M_OFFICE), col(120, 120, 118));
-    addBox(1640, 1898, 1990, 1955, y - 1, y + 17, PK_BUILDING, col(140, 172, 196, M_GLASS), col(205, 205, 210));
+    addBox(1680, 1795, 1920, 1874, y - 1, y + 14, PK_BUILDING, col(176, 174, 166, M_OFFICE), col(120, 120, 118, M_ROOF));
+    addBox(1640, 1898, 1990, 1955, y - 1, y + 17, PK_BUILDING, col(140, 172, 196, M_GLASS), col(205, 205, 210, M_ROOF));
     {
         MeshBuilder& m = mb(1815, 1925);
-        Color roof = col(226, 228, 232);
+        Color roof = col(226, 228, 232, M_METAL);
         int nseg = 12;
         for (float bx = 1630; bx < 1995; bx += 73) {
             float bx1 = bx + 73;
@@ -237,13 +254,13 @@ void World::buildAirport() {
                 float h0 = y + 17 + 7 * sinf(PI * k / nseg), h1 = y + 17 + 7 * sinf(PI * (k + 1) / nseg);
                 m.quad({bx, h0, z0}, {bx1, h0, z0}, {bx1, h1, z1}, {bx, h1, z1}, roof);
             }
-            m.beam({bx, y, 1897}, {bx, y + 17, 1897}, 0.8f, 0.8f, col(240, 240, 240)); // facade fins
+            m.beam({bx, y, 1897}, {bx, y + 17, 1897}, 0.8f, 0.8f, col(240, 240, 240, M_METAL)); // facade fins
         }
-        for (float x = 1645; x < 1990; x += 8) m.box({x - 0.15f, y, 1897.6f}, {x + 0.15f, y + 17, 1898.1f}, col(235, 235, 235));
+        for (float x = 1645; x < 1990; x += 8) m.box({x - 0.15f, y, 1897.6f}, {x + 0.15f, y + 17, 1898.1f}, col(235, 235, 235, M_METAL));
     }
     static const Color LIVERY[] = {col(30, 60, 140), col(190, 30, 40), col(20, 120, 130), col(230, 120, 30), col(40, 40, 70), col(90, 30, 110)};
     for (float cx : {1700.f, 1815.f, 1930.f}) {
-        addBox(cx - 12, 1955, cx + 12, 2060, y - 1, y + 11, PK_BUILDING, col(190, 196, 202, M_GLASS), col(160, 160, 165));
+        addBox(cx - 12, 1955, cx + 12, 2060, y - 1, y + 11, PK_BUILDING, col(190, 196, 202, M_GLASS), col(160, 160, 165, M_ROOF));
         for (int s = -1; s <= 1; s += 2)
             for (float pz : {2005.f, 2048.f}) {
                 float px = cx + s * 34;
@@ -252,7 +269,7 @@ void World::buildAirport() {
                 addPlat({px - 19, px + 19, pz - 2, pz + 2, y + 5.5f, y + 5.5f, y + 1.5f, 0, PK_BUILDING});
                 addPlat({px - 4.5f, px + 4.5f, pz - 17, pz + 17, y + 2.8f, y + 2.8f, y + 2.3f, 0, PK_BUILDING});
                 float x0 = std::min(cx + s * 12, px - s * 14.5f), x1 = std::max(cx + s * 12, px - s * 14.5f);
-                addBox(x0, pz - 4.8f, x1, pz - 2.2f, y + 3.0f, y + 5.8f, PK_BUILDING, col(150, 152, 156), col(150, 152, 156));
+                addBox(x0, pz - 4.8f, x1, pz - 2.2f, y + 3.0f, y + 5.8f, PK_BUILDING, col(150, 152, 156, M_METAL), col(150, 152, 156, M_METAL));
                 // ground crew: baggage tug + carts, sometimes a fuel truck
                 float gx0 = px + s * 6, gz0 = pz + 6;
                 MeshBuilder& m = mb(gx0, gz0);
@@ -277,17 +294,17 @@ void World::buildAirport() {
         m.prism({tx, y - 1, tz}, 12, 6, 3.6f, 57, c, c, 0, false);
         m.prism({tx, y + 56, tz}, 12, 3.6f, 8.5f, 6, c, c, 0, false);
         m.prism({tx, y + 62, tz}, 12, 8.5f, 9.6f, 7, col(70, 110, 130, M_GLASS), c);
-        m.prism({tx, y + 69, tz}, 12, 9.8f, 5.0f, 2.2f, col(225, 225, 225), col(225, 225, 225));
-        m.beam({tx, y + 71, tz}, {tx, y + 83, tz}, 0.4f, 0.4f, col(200, 200, 200));
+        m.prism({tx, y + 69, tz}, 12, 9.8f, 5.0f, 2.2f, col(225, 225, 225, M_ROOF), col(225, 225, 225, M_ROOF));
+        m.beam({tx, y + 71, tz}, {tx, y + 83, tz}, 0.4f, 0.4f, col(200, 200, 200, M_METAL));
         m.box({tx - 0.5f, y + 83, tz - 0.5f}, {tx + 0.5f, y + 84, tz + 0.5f}, col(255, 30, 20, M_EMISSIVE));
         addPlat({tx - 5, tx + 5, tz - 5, tz + 5, y + 72, y + 72, y - 1, 0, PK_BUILDING});
     }
     // ---- maintenance hangars
     for (int k = 0; k < 3; k++) {
         float x0 = 2200 + k * 130;
-        addBox(x0, 1640, x0 + 110, 1740, y - 1, y + 24, PK_BUILDING, col(176, 180, 184), col(150, 152, 156));
-        mb(x0 + 55, 1690).gable(x0, x0 + 110, 1640, 1740, y + 24, 6, 0, col(150, 152, 156), col(176, 180, 184));
-        mb(x0 + 55, 1742).box({x0 + 10, y - 0.5f, 1740}, {x0 + 100, y + 20, 1740.4f}, col(120, 124, 130));
+        addBox(x0, 1640, x0 + 110, 1740, y - 1, y + 24, PK_BUILDING, col(176, 180, 184), col(150, 152, 156, M_ROOF));
+        mb(x0 + 55, 1690).gable(x0, x0 + 110, 1640, 1740, y + 24, 6, 0, col(150, 152, 156, M_ROOF), col(176, 180, 184));
+        mb(x0 + 55, 1742).box({x0 + 10, y - 0.5f, 1740}, {x0 + 100, y + 20, 1740.4f}, col(120, 124, 130, M_METAL));
     }
     // ---- AirTrain guideway, stations, rental car center and the airport hotel
     {
@@ -300,12 +317,12 @@ void World::buildAirport() {
         }
         for (float sx : {1640.f, 2000.f}) {
             m.box({sx - 20, gy - 1.5f, gzz - 6}, {sx + 20, gy - 1.3f, gzz + 6}, col(200, 200, 200));
-            m.box({sx - 20, gy + 4.2f, gzz - 6}, {sx + 20, gy + 4.6f, gzz + 6}, col(235, 235, 235));
+            m.box({sx - 20, gy + 4.2f, gzz - 6}, {sx + 20, gy + 4.6f, gzz + 6}, col(235, 235, 235, M_ROOF));
             m.box({sx - 20, gy - 1.3f, gzz + 5.6f}, {sx + 20, gy + 4.2f, gzz + 6}, col(120, 160, 190, M_GLASS));
         }
-        addBox(1370, 1690, 1470, 1775, y - 1, y + 20, PK_BUILDING, col(196, 186, 170, M_OFFICE), col(130, 130, 128));
-        addBox(2140, 1795, 2200, 1845, y - 1, y + 46, PK_BUILDING, col(150, 176, 190, M_GLASS), col(140, 140, 145));
-        mb(2170, 1820).box({2155, y + 46, 1805}, {2185, y + 49, 1835}, col(130, 130, 132));
+        addBox(1370, 1690, 1470, 1775, y - 1, y + 20, PK_BUILDING, col(196, 186, 170, M_OFFICE), col(130, 130, 128, M_ROOF));
+        addBox(2140, 1795, 2200, 1845, y - 1, y + 46, PK_BUILDING, col(150, 176, 190, M_GLASS), col(140, 140, 145, M_ROOF));
+        mb(2170, 1820).box({2155, y + 46, 1805}, {2185, y + 49, 1835}, col(130, 130, 132, M_ROOF));
     }
 
     // ---- "SOUTH SAN FRANCISCO THE INDUSTRIAL CITY" laid out on Sign Hill, facing the bay

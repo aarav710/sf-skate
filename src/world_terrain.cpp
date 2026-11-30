@@ -3,11 +3,18 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <climits>
+#ifdef __APPLE__
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
+#else
+#define GL_GLEXT_PROTOTYPES
+#include <GL/gl.h>
+#include <GL/glext.h>
+#endif
 
 const Color C_ASPHALT = col(58, 58, 63, M_GROUND);
 const Color C_SIDEWALK = col(158, 156, 150, M_GROUND);
@@ -18,17 +25,28 @@ const Color C_YARD = col(104, 136, 80, M_GROUND);
 const Color C_LOT = col(150, 147, 140, M_GROUND);
 
 // ---------------------------------------------------------------- coastlines
-struct Poly { int id; float shoreW; std::vector<Vector2> p; float minx, maxx, minz, maxz; };
+struct PolyEdge { float ax, az, bx, bz, ex, ez, invLen2, invDy; };
+struct Poly { int id; float shoreW; std::vector<Vector2> p; std::vector<PolyEdge> edges; float minx, maxx, minz, maxz; };
 static std::vector<Poly> gPolys;
 enum { P_SF, P_MARIN, P_OAK, P_YBI, P_TI, P_ALCATRAZ, P_ANGEL, P_SFO, P_PEN };
 
 static void addPoly(int id, float shore, std::vector<Vector2> pts) {
-    Poly P{id, shore, pts, 1e9f, -1e9f, 1e9f, -1e9f};
-    for (auto& v : pts) {
+    Poly P{id, shore, std::move(pts), {}, 1e9f, -1e9f, 1e9f, -1e9f};
+    for (auto& v : P.p) {
         P.minx = std::min(P.minx, v.x); P.maxx = std::max(P.maxx, v.x);
         P.minz = std::min(P.minz, v.y); P.maxz = std::max(P.maxz, v.y);
     }
-    gPolys.push_back(P);
+    size_t n = P.p.size();
+    P.edges.reserve(n);
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        Vector2 a = P.p[j], b = P.p[i];
+        float ex = b.x - a.x, ez = b.y - a.y;
+        float len2 = ex * ex + ez * ez;
+        float invLen2 = len2 > 0.f ? 1.f / len2 : 0.f;
+        float invDy = (b.y != a.y) ? 1.f / (b.y - a.y) : 0.f;
+        P.edges.push_back({a.x, a.y, b.x, b.y, ex, ez, invLen2, invDy});
+    }
+    gPolys.push_back(std::move(P));
 }
 static void addEllipse(int id, float shore, float cx, float cz, float rx, float rz, int n, float wob) {
     std::vector<Vector2> pts;
@@ -43,12 +61,12 @@ static void addEllipse(int id, float shore, float cx, float cz, float rx, float 
 static float polySD(const Poly& P, float x, float z) {
     float d2 = 1e18f;
     bool inside = false;
-    size_t n = P.p.size();
-    for (size_t i = 0, j = n - 1; i < n; j = i++) {
-        Vector2 a = P.p[j], b = P.p[i];
-        if (((a.y > z) != (b.y > z)) && (x < (b.x - a.x) * (z - a.y) / (b.y - a.y) + a.x)) inside = !inside;
-        float d = distToSeg2D(x, z, a.x, a.y, b.x, b.y);
-        d2 = std::min(d2, d * d);
+    for (const PolyEdge& e : P.edges) {
+        if (((e.az > z) != (e.bz > z)) && (x < e.ex * (z - e.az) * e.invDy + e.ax)) inside = !inside;
+        float t = clampf(((x - e.ax) * e.ex + (z - e.az) * e.ez) * e.invLen2, 0.f, 1.f);
+        float dx = x - (e.ax + e.ex * t), dz = z - (e.az + e.ez * t);
+        float ed2 = dx * dx + dz * dz;
+        if (ed2 < d2) d2 = ed2;
     }
     float d = sqrtf(d2);
     return inside ? d : -d;
@@ -107,24 +125,31 @@ static float rolling(float x, float z) {
     return 2.0f * sinf(x * 0.0061f + 1.3f) * cosf(z * 0.0047f + 0.4f) + 1.2f * sinf(x * 0.013f + z * 0.009f);
 }
 
-static float vn(float x, float z, float cell, int seed) {
-    float fx = x / cell, fz = z / cell;
-    int i = (int)floorf(fx), j = (int)floorf(fz);
+static inline float fastHash01(int x, int z, int s) {
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)z * 668265263u + (uint32_t)s * 2246822519u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return ((h ^ (h >> 16)) & 0xFFFFFFu) * (1.0f / 16777216.0f);
+}
+static inline float vn(float x, float z, float invCell, int seed) {
+    float fx = x * invCell, fz = z * invCell;
+    int i = (int)fx - (fx < (int)fx);
+    int j = (int)fz - (fz < (int)fz);
     float tx = fx - i, tz = fz - j;
-    tx = tx * tx * (3 - 2 * tx); tz = tz * tz * (3 - 2 * tz);
-    return lerpf(lerpf(hash01(i, j, seed), hash01(i + 1, j, seed), tx), lerpf(hash01(i, j + 1, seed), hash01(i + 1, j + 1, seed), tx), tz);
+    tx = tx * tx * (3.f - 2.f * tx); tz = tz * tz * (3.f - 2.f * tz);
+    return lerpf(lerpf(fastHash01(i, j, seed), fastHash01(i + 1, j, seed), tx),
+                 lerpf(fastHash01(i, j + 1, seed), fastHash01(i + 1, j + 1, seed), tx), tz);
 }
 // Ridged noise: turns smooth domes into hills with ridges and gullies.
-static float ridges(float x, float z) {
-    float s = 0, amp = 0.5f, cell = 900;
+static inline float ridges(float x, float z) {
+    float s = 0.f, amp = 0.5f, invCell = 1.f / 900.f;
     for (int o = 0; o < 4; o++) {
-        float n = vn(x, z, cell, 11 + o);
-        s += amp * (1 - fabsf(2 * n - 1));
-        amp *= 0.5f; cell *= 0.5f;
+        float n = vn(x, z, invCell, 11 + o);
+        s += amp * (1.f - fabsf(2.f * n - 1.f));
+        amp *= 0.5f; invCell *= 2.f;
     }
-    return s / 0.9375f; // 0..1
+    return s * (1.f / 0.9375f); // 0..1
 }
-static float roughen(float h, float x, float z) { return 3 + (h - 3) * (0.55f + 0.7f * ridges(x, z)); }
+static inline float roughen(float h, float x, float z) { return 3.f + (h - 3.f) * (0.55f + 0.7f * ridges(x, z)); }
 
 static float landHeight(int id, float x, float z) {
     switch (id) {
@@ -140,11 +165,16 @@ static float landHeight(int id, float x, float z) {
         // the East Bay shore bends away east south of Oakland, so the hills sit far across the water from SFO
         float shore = z < 1300 ? 4750.f : z < 2300 ? lerpf(4750, 5200, (z - 1300) / 1000) : z < 3800 ? lerpf(5200, 6300, (z - 2300) / 1500)
                     : z < 6000 ? lerpf(6300, 7000, (z - 3800) / 2200) : 7000 + (z - 6000) * 0.2f;
-        float h = 3.0f + 330 * smooth01(shore, shore + 1500, x) + rolling(x, z) * smooth01(4500, 5200, x) * 4;
-        h += 140 * sinf(x * 0.0011f) * cosf(z * 0.0009f + 1.0f) * smooth01(6200, 8200, x);
-        h += 900 * expf(-(sq(x - 17000) + sq(z + 1500)) / sq(2200));                   // Mount Diablo, far on the horizon
-        h += 250 * expf(-(sq(x - 9500) + sq(z - 8000)) / sq(2200));
-        return z > 1300 ? roughen(h, x, z) : lerpf(h, roughen(h, x, z), smooth01(5000, 6000, x));
+        float h = 3.0f + 330 * smooth01(shore, shore + 1500, x);
+        if (x > 4500.f) h += rolling(x, z) * smooth01(4500, 5200, x) * 4;
+        if (x > 6200.f) h += 140 * sinf(x * 0.0011f) * cosf(z * 0.0009f + 1.0f) * smooth01(6200, 8200, x);
+        float dd = sq(x - 17000) + sq(z + 1500);
+        if (dd < 20.f * sq(2200.f)) h += 900 * expf(-dd / sq(2200.f));                   // Mount Diablo, far on the horizon
+        float ds = sq(x - 9500) + sq(z - 8000);
+        if (ds < 20.f * sq(2200.f)) h += 250 * expf(-ds / sq(2200.f));
+        if (z > 1300) return roughen(h, x, z);
+        float rt = smooth01(5000, 6000, x);
+        return rt > 0.f ? lerpf(h, roughen(h, x, z), rt) : h;
     }
     case P_YBI: return 3.0f + 48 * expf(-(sq(x - 2620) + sq(z - 170)) / sq(110));
     case P_TI: return 2.8f;
@@ -157,11 +187,12 @@ static float landHeight(int id, float x, float z) {
     }
     case P_SFO: return AIRPORT_Y;
     case P_PEN: {
-        float h = 3.0f + hillSum(PEN_H, sizeof(PEN_H) / sizeof(Hill), x, z) + std::max(rolling(x, z) * 3.0f, -1.5f) +
-                  std::max(0.f, 40 * sinf(x * 0.0021f + 0.7f) * cosf(z * 0.0017f)) * smooth01(2600, 3600, z);
+        float h = 3.0f + hillSum(PEN_H, sizeof(PEN_H) / sizeof(Hill), x, z) + std::max(rolling(x, z) * 3.0f, -1.5f);
+        if (z > 2600.f) h += std::max(0.f, 40 * sinf(x * 0.0021f + 0.7f) * cosf(z * 0.0017f)) * smooth01(2600, 3600, z);
         h = std::max(h, 2.5f);
         if (sq(x - 980) + sq(z - 2440) < sq(330)) return h; // keep Sign Hill smooth for its letters
-        return lerpf(h, roughen(h, x, z), smooth01(2100, 2600, z));
+        float rt = smooth01(2100, 2600, z);
+        return rt > 0.f ? lerpf(h, roughen(h, x, z), rt) : h;
     }
     case P_ANGEL: return 3.0f + 240 * expf(-(sq(x - 330) + sq(z + 3050)) / sq(330));
     }
@@ -199,16 +230,15 @@ void initGeography() {
 }
 
 float alcatrazRoad(float x, float z, float* roadY) {
-    float best = 1e9f;
+    float best2 = 1e18f;
     *roadY = AZ_TOP;
     for (int k = 0; k + 1 < AZ_ROAD_N; k++) {
         Vector3 a = AZ_ROAD[k], b = AZ_ROAD[k + 1];
-        float dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz;
-        float t = clampf(((x - a.x) * dx + (z - a.z) * dz) / L2, 0.f, 1.f);
-        float d = sqrtf(sq(x - a.x - dx * t) + sq(z - a.z - dz * t));
-        if (d < best) { best = d; *roadY = lerpf(a.y, b.y, t); }
+        float t;
+        float d2 = distToSeg2DSq(x, z, a.x, a.z, b.x, b.z, &t);
+        if (d2 < best2) { best2 = d2; *roadY = lerpf(a.y, b.y, t); }
     }
-    return best;
+    return sqrtf(best2);
 }
 
 // Dig a basin under a pond: a short shelf just under the water surface y, then the bed, banked up just outside.
@@ -226,62 +256,100 @@ static void digBasin(float& best, float x, float z, float x0, float z0, float x1
     }
 }
 
-static float baseHeight(float x, float z) {
-    float best = -14.f;
-    for (auto& P : gPolys) {
-        if (x < P.minx - 150 || x > P.maxx + 150 || z < P.minz - 150 || z > P.maxz + 150) continue;
-        float sd = polySD(P, x, z);
-        if (sd < -150) continue;
-        float h;
-        if (sd >= 0) {
-            float shoreW = P.shoreW;
-            if (P.id == P_SF) shoreW = lerpf(25, 140, smooth01(-1300, -1420, x)); // Ocean Beach is wide and flat
-            float land = landHeight(P.id, x, z);
-            h = 0.6f + (land - 0.6f) * smooth01(0, shoreW, sd);
-        } else {
-            // off the shore: drop a metre or so right away, so the bed never lies just under the water surface
-            // (the two would z-fight and flicker from a distance), then shelve on down to the bay floor
-            float s = smooth01(0, 60, -sd);
-            h = 0.6f - 14.6f * s - 1.2f * clampf(-sd / 4.f, 0, 1) * (1.f - s);
-        }
-        best = std::max(best, h);
-    }
+static float applyHeightMods(float best, float x, float z) {
     // SFO: a raised plateau that blends into the land around it, with a bank down to the bay
-    {
+    if (x > 1220.f && x < 2860.f && z > 1450.f && z < 2700.f) {
         float dx = std::max(std::max(1360.f - x, 0.f), x - 2720.f), dz = std::max(std::max(1590.f - z, 0.f), z - 2560.f);
-        float d = sqrtf(dx * dx + dz * dz);
-        if (d == 0 && best > -2) best = AIRPORT_Y;
-        else if (d < 140 && best > 0.6f) best = lerpf(best, AIRPORT_Y, 1 - smooth01(0, 140, d));
+        float d2 = dx * dx + dz * dz;
+        if (d2 == 0.f && best > -2) best = AIRPORT_Y;
+        else if (d2 < 140.f * 140.f && best > 0.6f) best = lerpf(best, AIRPORT_Y, 1 - smooth01(0, 140, sqrtf(d2)));
     }
     // Alcatraz: the road's level shelf, wide enough that the 4 m ground mesh stays under the asphalt
     if (x > 140 && x < 460 && z > -2000 && z < -1800) {
         float ry, rd = alcatrazRoad(x, z, &ry);
         if (rd < 16.f) best = lerpf(ry, best, smooth01(9.5f, 16.f, rd));
     }
-    for (auto& F : FLATS) {
-        float d = sqrtf(sq(x - F.x) + sq(z - F.z));
-        if (d < F.r1 && best > 0) best = lerpf(best, F.h, 1 - smooth01(F.r0, F.r1, d));
-    }
-    // ponds: dig a basin under the water and bank it up just outside, so the whole pond rectangle (where you
-    // splash) is drawn as water and the ground around it stays above the surface
     if (best > 0) {
-        digBasin(best, x, z, LAGOON_X0, LAGOON_Z0, LAGOON_X1, LAGOON_Z1, LAGOON_Y, 0);   // (edges on both ground grids)
-        digBasin(best, x, z, STOW_LAKE.x0, STOW_LAKE.z0, STOW_LAKE.x1, STOW_LAKE.z1, STOW_LAKE.y, POND_PAD);
+        if ((x > -1225.f && x < -975.f && z > -2535.f && z < -2285.f) ||
+            (x > 1095.f && x < 1355.f && z > 645.f && z < 905.f)) {
+            for (auto& F : FLATS) {
+                float d2 = sq(x - F.x) + sq(z - F.z);
+                if (d2 < F.r1 * F.r1) best = lerpf(best, F.h, 1 - smooth01(F.r0, F.r1, sqrtf(d2)));
+            }
+        }
+        // ponds: dig a basin under the water and bank it up just outside, so the whole pond rectangle (where you
+        // splash) is drawn as water and the ground around it stays above the surface
+        if (x > -840.f && x < -700.f && z > -1080.f && z < -940.f)
+            digBasin(best, x, z, LAGOON_X0, LAGOON_Z0, LAGOON_X1, LAGOON_Z1, LAGOON_Y, 0);   // (edges on both ground grids)
+        if (x > -884.f && x < -716.f && z > 326.f && z < 454.f)
+            digBasin(best, x, z, STOW_LAKE.x0, STOW_LAKE.z0, STOW_LAKE.x1, STOW_LAKE.z1, STOW_LAKE.y, POND_PAD);
     }
     // Menlo Park: gentle bayside flats rising slowly toward the wooded hills in the west
-    {
+    if (best > 0.6f && x > 700.f && x < 4300.f && z > 8000.f && z < 11200.f) {
         float dx = std::max(std::max(1100.f - x, 0.f), x - 3900.f), dz = std::max(std::max(8400.f - z, 0.f), z - 10800.f);
-        float d = sqrtf(dx * dx + dz * dz);
-        if (d < 400 && best > 0.6f) {
+        float d2 = dx * dx + dz * dz;
+        if (d2 < 400.f * 400.f) {
             float target = 9 + clampf((2300 - x) * 0.012f, 0, 12) + 1.2f * sinf(x * 0.004f) * cosf(z * 0.005f);
             target = lerpf(target, 2.2f, smooth01(3300, 3780, x)); // low marshland at the bay
-            best = lerpf(best, target, 1 - smooth01(0, 400, d));
+            best = lerpf(best, target, 1 - smooth01(0, 400, sqrtf(d2)));
         }
     }
     // Menlo Park salt ponds (after the marsh above, which would level the basins again)
     if (best > 0 && x > 3580 && x < 3930 && z > 8990 && z < 10620)
         for (const Basin& B : SALT_PONDS) digBasin(best, x, z, B.x0, B.z0, B.x1, B.z1, B.y, POND_PAD);
     return best;
+}
+
+static inline bool tileNeedsMods(float tx0, float tx1, float tz0, float tz1) {
+    if (tx1 > 1220.f && tx0 < 2860.f && tz1 > 1450.f && tz0 < 2700.f) return true;   // SFO
+    if (tx1 > 140.f && tx0 < 460.f && tz1 > -2000.f && tz0 < -1800.f) return true;   // Alcatraz road
+    if (tx1 > -1225.f && tx0 < -975.f && tz1 > -2535.f && tz0 < -2285.f) return true; // FLATS[0]
+    if (tx1 > 1095.f && tx0 < 1355.f && tz1 > 645.f && tz0 < 905.f) return true;     // FLATS[1]
+    if (tx1 > -840.f && tx0 < -700.f && tz1 > -1080.f && tz0 < -940.f) return true;  // Lagoon
+    if (tx1 > -884.f && tx0 < -716.f && tz1 > 326.f && tz0 < 454.f) return true;     // Stow Lake
+    if (tx1 > 700.f && tx0 < 4300.f && tz1 > 8000.f && tz0 < 11200.f) return true;   // Menlo + salt ponds
+    return false;
+}
+
+static float polyHeight(const Poly& P, float x, float z, float sd) {
+    if (sd >= 0) {
+        float shoreW = P.shoreW;
+        if (P.id == P_SF) shoreW = lerpf(25, 140, smooth01(-1300, -1420, x)); // Ocean Beach is wide and flat
+        float land = landHeight(P.id, x, z);
+        return 0.6f + (land - 0.6f) * smooth01(0, shoreW, sd);
+    }
+    // off the shore: drop a metre or so right away, so the bed never lies just under the water surface
+    // (the two would z-fight and flicker from a distance), then shelve on down to the bay floor
+    float s = smooth01(0, 60, -sd);
+    return 0.6f - 14.6f * s - 1.2f * clampf(-sd / 4.f, 0, 1) * (1.f - s);
+}
+
+static float baseHeight(float x, float z) {
+    float best = -14.f;
+    for (auto& P : gPolys) {
+        if (x < P.minx - 150 || x > P.maxx + 150 || z < P.minz - 150 || z > P.maxz + 150) continue;
+        float sd = polySD(P, x, z);
+        if (sd <= -60.f) continue;
+        best = std::max(best, polyHeight(P, x, z, sd));
+    }
+    return applyHeightMods(best, x, z);
+}
+
+// Per-tile exact polygon evaluation: active[0..nActive-1] are the polygons touching this tile,
+// with astate[k] = 1 (strictly inside > maxShoreW) or 2 (near shore).
+static inline float baseHeightTile(float x, float z, const int* active, const uint8_t* astate, int nActive, bool hasMod) {
+    float best = -14.f;
+    for (int k = 0; k < nActive; k++) {
+        const Poly& P = gPolys[active[k]];
+        if (astate[k] == 1) {
+            best = std::max(best, landHeight(P.id, x, z));
+        } else {
+            float sd = polySD(P, x, z);
+            if (sd <= -60.f) continue;
+            best = std::max(best, polyHeight(P, x, z, sd));
+        }
+    }
+    return hasMod ? applyHeightMods(best, x, z) : best;
 }
 
 // The Golden Gate's ends. The Presidio hillside falls about 1.2 m from west to east across the approach road, but the
@@ -293,8 +361,7 @@ static float baseHeight(float x, float z) {
 // At the Marin end the hillside, before the Vista Point flat takes over, reached a little above the deck's west edge:
 // there the ground under the bridge is held just under the deck.
 constexpr float GG_X = -1100, GG_FLAT = 20, GG_EASE = 60;
-static float rawHeight(float x, float z) {
-    float h = baseHeight(x, z);
+static float applyGoldenGateEase(float h, float x, float z) {
     float dx = fabsf(x - GG_X);
     if (dx >= GG_EASE || h <= 0) return h;
     float across = 1 - smooth01(GG_FLAT, GG_EASE, dx);
@@ -306,6 +373,9 @@ static float rawHeight(float x, float z) {
         if (w > 0) h = lerpf(h, std::min(h, 29.9f), w);
     }
     return h;
+}
+static float rawHeight(float x, float z) {
+    return applyGoldenGateEase(baseHeight(x, z), x, z);
 }
 
 // ---------------------------------------------------------------- Caltrain corridor
@@ -324,14 +394,14 @@ static Vector2 routeAt(float s, Vector2* dir) {
     return Vector2Lerp(gRoute[k - 1], gRoute[k], t);
 }
 static float routeDist(float x, float z, float* sOut) {
-    float best = 1e9f, bs = 0;
+    float best2 = 1e18f, bs = 0;
     for (size_t k = 1; k < gRoute.size(); k++) {
         float t;
-        float d = distToSeg2D(x, z, gRoute[k - 1].x, gRoute[k - 1].y, gRoute[k].x, gRoute[k].y, &t);
-        if (d < best) { best = d; bs = gCum[k - 1] + t * (gCum[k] - gCum[k - 1]); }
+        float d2 = distToSeg2DSq(x, z, gRoute[k - 1].x, gRoute[k - 1].y, gRoute[k].x, gRoute[k].y, &t);
+        if (d2 < best2) { best2 = d2; bs = gCum[k - 1] + t * (gCum[k] - gCum[k - 1]); }
     }
     if (sOut) *sOut = bs;
-    return best;
+    return sqrtf(best2);
 }
 static float gradeAt(float s) {
     float f = clampf(s / GRADE_STEP, 0, (float)gGrade.size() - 1.001f);
@@ -370,6 +440,17 @@ static void initRail() {
 float analyticHeight(float x, float z) {
     float h = rawHeight(x, z);
     if (z > 1650 && x > 900 && x < 2900 && !gGrade.empty()) {
+        float s;
+        float d = routeDist(x, z, &s);
+        if (d < 60) h = lerpf(h, gradeAt(s) - 0.4f, (1 - smooth01(12, 60, d)) * smooth01(1700, 1900, z));
+    }
+    return h;
+}
+static inline float analyticHeightTile(float x, float z, const int* active, const uint8_t* astate, int nActive,
+                                       bool hasMod, bool hasGG, bool checkRail) {
+    float h = baseHeightTile(x, z, active, astate, nActive, hasMod);
+    if (hasGG) h = applyGoldenGateEase(h, x, z);
+    if (checkRail && z > 1650 && x > 900 && x < 2900) {
         float s;
         float d = routeDist(x, z, &s);
         if (d < 60) h = lerpf(h, gradeAt(s) - 0.4f, (1 - smooth01(12, 60, d)) * smooth01(1700, 1900, z));
@@ -515,6 +596,7 @@ const char* World::district(float x, float z) const {
 
 // ---------------------------------------------------------------- heightfield
 constexpr float HF_RES = 4.0f;
+constexpr float HF3_X0 = -700.f, HF3_X1 = 4000.f, HF3_Z0 = 3400.f, HF3_Z1 = 11850.f, HF3_RES = 12.0f;
 
 void World::buildHeightfield() {
     initGeography();
@@ -522,26 +604,90 @@ void World::buildHeightfield() {
     hfW = (int)((WX1 - WX0) / HF_RES) + 1;
     hfH = (int)((WZ1 - WZ0) / HF_RES) + 1;
     hf.assign((size_t)hfW * hfH, 0.f);
-    unsigned nt = std::max(2u, std::thread::hardware_concurrency());
-    std::vector<std::thread> th;
-    for (unsigned t = 0; t < nt; t++) {
-        th.emplace_back([this, t, nt]() {
-            for (int j = (int)t; j < hfH; j += (int)nt)
-                for (int i = 0; i < hfW; i++)
-                    hf[(size_t)j * hfW + i] = analyticHeight(WX0 + i * HF_RES, WZ0 + j * HF_RES);
-        });
-    }
-    for (auto& t : th) t.join();
-    // Menlo Park patch
+    // Menlo Park patch (4 m)
     hf2W = (int)((MX1 - MX0 + 800) / HF_RES) + 1;
     hf2H = (int)((MZ1 - MZ0 + 800) / HF_RES) + 1;
     hf2.assign((size_t)hf2W * hf2H, 0.f);
-    th.clear();
+    // Peninsula & Woodside gap cache (12 m)
+    hf3W = (int)ceilf((HF3_X1 - HF3_X0) / HF3_RES) + 1;
+    hf3H = (int)ceilf((HF3_Z1 - HF3_Z0) / HF3_RES) + 1;
+    hf3.assign((size_t)hf3W * hf3H, 0.f);
+
+    struct HFGrid { float* dst; int W, H; float x0, z0, res; };
+    HFGrid grids[3] = {
+        {hf.data(), hfW, hfH, WX0, WZ0, HF_RES},
+        {hf2.data(), hf2W, hf2H, MX0 - 400.f, MZ0 - 400.f, HF_RES},
+        {hf3.data(), hf3W, hf3H, HF3_X0, HF3_Z0, HF3_RES},
+    };
+    struct TileRow { int g, j0; };
+    std::vector<TileRow> rows;
+    constexpr int TILE = 16;
+    for (int g = 0; g < 3; g++)
+        for (int j0 = 0; j0 < grids[g].H; j0 += TILE) rows.push_back({g, j0});
+
+    std::atomic<size_t> nextRow{0};
+    bool hasRail = !gGrade.empty();
+    int np = (int)gPolys.size();
+    unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+    std::vector<std::thread> th;
+    th.reserve(nt);
     for (unsigned t = 0; t < nt; t++) {
-        th.emplace_back([this, t, nt]() {
-            for (int j = (int)t; j < hf2H; j += (int)nt)
-                for (int i = 0; i < hf2W; i++)
-                    hf2[(size_t)j * hf2W + i] = analyticHeight(MX0 - 400 + i * HF_RES, MZ0 - 400 + j * HF_RES);
+        th.emplace_back([&]() {
+            int active[16];
+            uint8_t astate[16];
+            for (;;) {
+                size_t idx = nextRow.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= rows.size()) break;
+                const HFGrid& g = grids[rows[idx].g];
+                int j0 = rows[idx].j0, j1 = std::min(j0 + TILE - 1, g.H - 1);
+                float tz0 = g.z0 + j0 * g.res, tz1 = g.z0 + j1 * g.res;
+                float cz = 0.5f * (tz0 + tz1);
+                for (int i0 = 0; i0 < g.W; i0 += TILE) {
+                    int i1 = std::min(i0 + TILE - 1, g.W - 1);
+                    float tx0 = g.x0 + i0 * g.res, tx1 = g.x0 + i1 * g.res;
+                    float cx = 0.5f * (tx0 + tx1);
+                    float halfDiag = 0.5f * sqrtf(sq(tx1 - tx0) + sq(tz1 - tz0)) + 0.01f;
+                    int nActive = 0;
+                    for (int p = 0; p < np; p++) {
+                        const Poly& P = gPolys[p];
+                        if (tx1 < P.minx - 150.f || tx0 > P.maxx + 150.f || tz1 < P.minz - 150.f || tz0 > P.maxz + 150.f)
+                            continue;
+                        float sdC = polySD(P, cx, cz);
+                        float maxShore = (P.id == P_SF) ? 140.f : P.shoreW;
+                        if (sdC < -(halfDiag + 60.f)) continue;
+                        active[nActive] = p;
+                        astate[nActive] = (sdC > halfDiag + maxShore) ? 1 : 2;
+                        nActive++;
+                    }
+                    bool hasMod = tileNeedsMods(tx0, tx1, tz0, tz1);
+                    bool checkRail = hasRail && tz1 > 1650.f && tx1 > 900.f && tx0 < 2900.f;
+                    if (nActive == 0 && !hasMod && !checkRail) {
+                        for (int j = j0; j <= j1; j++) {
+                            float* row = g.dst + (size_t)j * g.W;
+                            for (int i = i0; i <= i1; i++) row[i] = -14.f;
+                        }
+                        continue;
+                    }
+                    bool hasGG = tx1 > GG_X - GG_EASE && tx0 < GG_X + GG_EASE &&
+                                 ((tz1 > -1015.f && tz0 < -870.f) || (tz1 > -2375.f && tz0 < -2280.f));
+                    if (nActive == 1 && astate[0] == 1 && !hasMod && !hasGG && !checkRail) {
+                        int pid = gPolys[active[0]].id;
+                        for (int j = j0; j <= j1; j++) {
+                            float z = g.z0 + j * g.res;
+                            float* row = g.dst + (size_t)j * g.W;
+                            for (int i = i0; i <= i1; i++)
+                                row[i] = landHeight(pid, g.x0 + i * g.res, z);
+                        }
+                        continue;
+                    }
+                    for (int j = j0; j <= j1; j++) {
+                        float z = g.z0 + j * g.res;
+                        float* row = g.dst + (size_t)j * g.W;
+                        for (int i = i0; i <= i1; i++)
+                            row[i] = analyticHeightTile(g.x0 + i * g.res, z, active, astate, nActive, hasMod, hasGG, checkRail);
+                    }
+                }
+            }
         });
     }
     for (auto& t : th) t.join();
@@ -588,28 +734,38 @@ bool groundMeshGrid(float x, float z, float* ox, float* oz, float* S) {
     return false;
 }
 
-float World::terrainRaw(float x, float z) const {
-    float fx = (x - WX0) / HF_RES, fz = (z - WZ0) / HF_RES;
-    if (fx < 0 || fz < 0 || fx >= hfW - 1 || fz >= hfH - 1) {
-        float gx2 = (x - (MX0 - 400)) / HF_RES, gz2 = (z - (MZ0 - 400)) / HF_RES;
-        if (gx2 >= 0 && gz2 >= 0 && gx2 < hf2W - 1 && gz2 < hf2H - 1 && !hf2.empty()) {
-            int i = (int)gx2, j = (int)gz2;
-            const float* r0 = &hf2[(size_t)j * hf2W + i];
-            const float* r1 = r0 + hf2W;
-            return lerpf(lerpf(r0[0], r0[1], gx2 - i), lerpf(r1[0], r1[1], gx2 - i), gz2 - j);
-        }
-        return analyticHeight(x, z);
+static inline float terrainRawInline(const World& w, float x, float z) {
+    float fx = (x - WX0) * (1.f / HF_RES), fz = (z - WZ0) * (1.f / HF_RES);
+    if (fx >= 0.f && fz >= 0.f && fx < (float)(w.hfW - 1) && fz < (float)(w.hfH - 1)) {
+        int i = (int)fx, j = (int)fz;
+        float tx = fx - i, tz = fz - j;
+        const float* r0 = &w.hf[(size_t)j * w.hfW + i];
+        const float* r1 = r0 + w.hfW;
+        return lerpf(lerpf(r0[0], r0[1], tx), lerpf(r1[0], r1[1], tx), tz);
     }
-    int i = (int)fx, j = (int)fz;
-    float tx = fx - i, tz = fz - j;
-    const float* r0 = &hf[(size_t)j * hfW + i];
-    const float* r1 = r0 + hfW;
-    return lerpf(lerpf(r0[0], r0[1], tx), lerpf(r1[0], r1[1], tx), tz);
+    // Check detailed 4 m Menlo Park patch BEFORE 12 m Peninsula/Woodside cache
+    float gx2 = (x - (MX0 - 400.f)) * (1.f / HF_RES), gz2 = (z - (MZ0 - 400.f)) * (1.f / HF_RES);
+    if (gx2 >= 0.f && gz2 >= 0.f && gx2 < (float)(w.hf2W - 1) && gz2 < (float)(w.hf2H - 1) && !w.hf2.empty()) {
+        int i = (int)gx2, j = (int)gz2;
+        const float* r0 = &w.hf2[(size_t)j * w.hf2W + i];
+        const float* r1 = r0 + w.hf2W;
+        return lerpf(lerpf(r0[0], r0[1], gx2 - i), lerpf(r1[0], r1[1], gx2 - i), gz2 - j);
+    }
+    float gx3 = (x - HF3_X0) * (1.f / HF3_RES), gz3 = (z - HF3_Z0) * (1.f / HF3_RES);
+    if (gx3 >= 0.f && gz3 >= 0.f && gx3 < (float)(w.hf3W - 1) && gz3 < (float)(w.hf3H - 1) && !w.hf3.empty()) {
+        int i = (int)gx3, j = (int)gz3;
+        const float* r0 = &w.hf3[(size_t)j * w.hf3W + i];
+        const float* r1 = r0 + w.hf3W;
+        return lerpf(lerpf(r0[0], r0[1], gx3 - i), lerpf(r1[0], r1[1], gx3 - i), gz3 - j);
+    }
+    return analyticHeight(x, z);
+}
+
+float World::terrainRaw(float x, float z) const {
+    return terrainRawInline(*this, x, z);
 }
 
 // ---------------------------------------------------------------- platforms / collision
-constexpr float PG_CELL = 24.f;
-constexpr float PG_X0 = PX0 - 100, PG_Z0 = PZ0 - 100;
 
 int World::addPlat(const Platform& p) {
     if (pgrid.empty()) {
@@ -818,11 +974,12 @@ static int doorCell(float x, float z) { return (int)floorf(x / 16.f) * 4096 + (i
 
 bool World::doorBlocked(float x, float z, float pad) const {
     if (doorWays.empty()) return false;
+    float pad2 = pad * pad;
     for (int dx = -1; dx <= 1; dx++)
         for (int dz = -1; dz <= 1; dz++) {
             auto r = doorWays.equal_range(doorCell(x + dx * 16.f, z + dz * 16.f));
             for (auto it = r.first; it != r.second; ++it)
-                if (distToSeg2D(x, z, it->second.x, it->second.y, it->second.z, it->second.w) < pad) return true;
+                if (distToSeg2DSq(x, z, it->second.x, it->second.y, it->second.z, it->second.w) < pad2) return true;
         }
     return false;
 }
@@ -830,22 +987,24 @@ bool World::doorBlocked(float x, float z, float pad) const {
 bool World::nearGridStreet(float x, float z, float pad) const {
     for (const Grid* g : {&sf, &oak, &mp}) {
         float r = std::min(g->walkOff + pad, g->sp * 0.5f - 1.f);
+        float r2 = r * r;
         float ui = (x - g->x0) / g->sp, uj = (z - g->z0) / g->sp;
         int ri = (int)lroundf(ui), rj = (int)lroundf(uj);
         if (fabsf(ui - ri) * g->sp < r)   // beside a street running along z: its segments around z
             for (int j = (int)floorf(uj) - 1; j <= (int)floorf(uj) + 1; j++)
-                if (g->in(ri, j) && g->edge(ri, j, 2) && distToSeg2D(x, z, g->node(ri, j).x, g->node(ri, j).y, g->node(ri, j + 1).x, g->node(ri, j + 1).y) < r) return true;
+                if (g->in(ri, j) && g->edge(ri, j, 2) && distToSeg2DSq(x, z, g->node(ri, j).x, g->node(ri, j).y, g->node(ri, j + 1).x, g->node(ri, j + 1).y) < r2) return true;
         if (fabsf(uj - rj) * g->sp < r)   // ...or along x
             for (int i = (int)floorf(ui) - 1; i <= (int)floorf(ui) + 1; i++)
-                if (g->in(i, rj) && g->edge(i, rj, 0) && distToSeg2D(x, z, g->node(i, rj).x, g->node(i, rj).y, g->node(i + 1, rj).x, g->node(i + 1, rj).y) < r) return true;
+                if (g->in(i, rj) && g->edge(i, rj, 0) && distToSeg2DSq(x, z, g->node(i, rj).x, g->node(i, rj).y, g->node(i + 1, rj).x, g->node(i + 1, rj).y) < r2) return true;
     }
     return false;
 }
 
 bool World::nearPedPath(float x, float z, float reach) const {
+    float reach2 = reach * reach;
     for (const Path& P : pedPaths)
         for (size_t k = 0; k + 1 < P.p.size(); k++)
-            if (distToSeg2D(x, z, P.p[k].x, P.p[k].y, P.p[k + 1].x, P.p[k + 1].y) < reach) return true;
+            if (distToSeg2DSq(x, z, P.p[k].x, P.p[k].y, P.p[k + 1].x, P.p[k + 1].y) < reach2) return true;
     return false;
 }
 
@@ -970,12 +1129,8 @@ void World::buildGrid(Grid& g) {
 }
 
 // ---------------------------------------------------------------- ground mesh
-static float vnoise2(float x, float z, float cell, int seed) {
-    float fx = x / cell, fz = z / cell;
-    int i = (int)floorf(fx), j = (int)floorf(fz);
-    float tx = fx - i, tz = fz - j;
-    tx = tx * tx * (3 - 2 * tx); tz = tz * tz * (3 - 2 * tz);
-    return lerpf(lerpf(hash01(i, j, seed), hash01(i + 1, j, seed), tx), lerpf(hash01(i, j + 1, seed), hash01(i + 1, j + 1, seed), tx), tz);
+static inline float vnoise2(float x, float z, float cell, int seed) {
+    return vn(x, z, 1.f / cell, seed);
 }
 
 
@@ -1033,37 +1188,121 @@ static Color groundColor(const World& w, float x, float z, float h, float slope)
 constexpr float SEABED_MIN = -7.f;
 // The depth range the sea mesh's red channel covers (see buildTerrainMesh); the shader's decode must match (SEA_D0, SEA_D1 in render.cpp)
 constexpr float SEA_D0 = -4.f, SEA_D1 = 6.f;
+constexpr float CHUNK = 400.f;
+
+struct QNrm { signed char x, y, z; };
+static inline QNrm quantNormal(float nx, float ny, float nz) {
+    float l = sqrtf(nx * nx + ny * ny + nz * nz);
+    if (l < 1e-6f) return {0, 126, 0};
+    return {(signed char)(nx / l * 126), (signed char)(ny / l * 126), (signed char)(nz / l * 126)};
+}
+template <class F> static void parallelFor(int n, F fn) {
+    if (n <= 0) return;
+    unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+    if ((unsigned)n < nt) nt = (unsigned)n;
+    std::vector<std::thread> th;
+    th.reserve(nt);
+    for (unsigned t = 0; t < nt; t++)
+        th.emplace_back([t, nt, n, &fn]() {
+            for (int i = (int)t; i < n; i += (int)nt) fn(i);
+        });
+    for (auto& t : th) t.join();
+}
+template <class F> static void parallelJobs(size_t n, F fn) {
+    if (n == 0) return;
+    unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+    if (n < nt) nt = (unsigned)n;
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> th;
+    th.reserve(nt);
+    for (unsigned t = 0; t < nt; t++)
+        th.emplace_back([&next, n, &fn]() {
+            for (;;) {
+                size_t k = next.fetch_add(1, std::memory_order_relaxed);
+                if (k >= n) break;
+                fn(k);
+            }
+        });
+    for (auto& t : th) t.join();
+}
 
 void World::buildTerrainMesh() {
     const float S = 10.f;
     int nx = (int)((WX1 - WX0) / S), nz = (int)((WZ1 - WZ0) / S);
     std::vector<float> H((size_t)(nx + 1) * (nz + 1));
     std::vector<Color> C((size_t)(nx + 1) * (nz + 1));
-    std::vector<Vector3> N(C.size());   // smooth normals straight from the heightfield, seamless across chunks
-    for (int j = 0; j <= nz; j++)
-        for (int i = 0; i <= nx; i++) H[(size_t)j * (nx + 1) + i] = terrainRaw(WX0 + i * S, WZ0 + j * S);
-    for (int j = 0; j <= nz; j++)
+    std::vector<QNrm> N(C.size());   // smooth normals straight from the heightfield, seamless across chunks
+    parallelFor(nz + 1, [&](int j) {
+        float z = WZ0 + j * S;
+        float* hRow = &H[(size_t)j * (nx + 1)];
+        for (int i = 0; i <= nx; i++) hRow[i] = terrainRaw(WX0 + i * S, z);
+    });
+    parallelFor(nz + 1, [&](int j) {
+        float z = WZ0 + j * S;
+        size_t row = (size_t)j * (nx + 1);
+        size_t rowP = (size_t)std::min(j + 1, nz) * (nx + 1);
+        size_t rowM = (size_t)std::max(j - 1, 0) * (nx + 1);
         for (int i = 0; i <= nx; i++) {
-            float x = WX0 + i * S, z = WZ0 + j * S;
-            float h = H[(size_t)j * (nx + 1) + i];
-            float hx = H[(size_t)j * (nx + 1) + std::min(i + 1, nx)] - H[(size_t)j * (nx + 1) + std::max(i - 1, 0)];
-            float hz = H[(size_t)std::min(j + 1, nz) * (nx + 1) + i] - H[(size_t)std::max(j - 1, 0) * (nx + 1) + i];
+            float x = WX0 + i * S;
+            float h = H[row + i];
+            float hx = H[row + std::min(i + 1, nx)] - H[row + std::max(i - 1, 0)];
+            float hz = H[rowP + i] - H[rowM + i];
             float slope = sqrtf(hx * hx + hz * hz) / (2 * S);
-            C[(size_t)j * (nx + 1) + i] = groundColor(*this, x, z, h, slope);
-            N[(size_t)j * (nx + 1) + i] = {-hx / (2 * S), 1, -hz / (2 * S)};
+            C[row + i] = groundColor(*this, x, z, h, slope);
+            N[row + i] = quantNormal(-hx / (2 * S), 1.f, -hz / (2 * S));
         }
-    for (int j = 0; j < nz; j++)
-        for (int i = 0; i < nx; i++) {
-            size_t a = (size_t)j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
-            float mx = std::max(std::max(H[a], H[b]), std::max(H[c], H[d]));
-            if (mx < SEABED_MIN) continue;
-            float x0 = WX0 + i * S, z0 = WZ0 + j * S;
-            if (x0 >= AZB_X0 && x0 < AZB_X1 && z0 >= AZB_Z0 && z0 < AZB_Z1) continue;   // Alcatraz: its own mesh below
-            MeshBuilder& m = mb(x0 + S / 2, z0 + S / 2);
-            Vector3 pa = {x0, H[a], z0}, pb = {x0 + S, H[b], z0}, pc = {x0, H[c], z0 + S}, pd = {x0 + S, H[d], z0 + S};
-            m.vertN(pa, C[a], N[a]); m.vertN(pb, C[b], N[b]); m.vertN(pd, C[d], N[d]);
-            m.vertN(pa, C[a], N[a]); m.vertN(pd, C[d], N[d]); m.vertN(pc, C[c], N[c]);
+    });
+    struct CellJob { MeshBuilder* m; int i0, i1, j0, j1; size_t quads; };
+    {
+        constexpr int CELL_STEP = (int)(CHUNK / 10.f); // 40 quads = 400 m exact
+        std::vector<CellJob> jobs;
+        for (int j0 = 0; j0 < nz; j0 += CELL_STEP) {
+            int j1 = std::min(j0 + CELL_STEP, nz);
+            for (int i0 = 0; i0 < nx; i0 += CELL_STEP) {
+                int i1 = std::min(i0 + CELL_STEP, nx);
+                size_t qcnt = 0;
+                for (int j = j0; j < j1; j++) {
+                    float z0 = WZ0 + j * S;
+                    bool zAz = z0 >= AZB_Z0 && z0 < AZB_Z1;
+                    for (int i = i0; i < i1; i++) {
+                        size_t a = (size_t)j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
+                        if (std::max(std::max(H[a], H[b]), std::max(H[c], H[d])) < SEABED_MIN) continue;
+                        if (zAz) {
+                            float x0 = WX0 + i * S;
+                            if (x0 >= AZB_X0 && x0 < AZB_X1) continue;
+                        }
+                        qcnt++;
+                    }
+                }
+                if (qcnt > 0) {
+                    MeshBuilder* m = &mb(WX0 + i0 * S + S * 0.5f, WZ0 + j0 * S + S * 0.5f);
+                    jobs.push_back({m, i0, i1, j0, j1, qcnt});
+                }
+            }
         }
+        parallelJobs(jobs.size(), [&](size_t k) {
+            const CellJob& jb = jobs[k];
+            MeshBuilder& m = *jb.m;
+            m.v.reserve(m.v.size() + jb.quads * 18);
+            for (int j = jb.j0; j < jb.j1; j++) {
+                float z0 = WZ0 + j * S;
+                for (int i = jb.i0; i < jb.i1; i++) {
+                    size_t a = (size_t)j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
+                    float mx = std::max(std::max(H[a], H[b]), std::max(H[c], H[d]));
+                    if (mx < SEABED_MIN) continue;
+                    float x0 = WX0 + i * S;
+                    if (x0 >= AZB_X0 && x0 < AZB_X1 && z0 >= AZB_Z0 && z0 < AZB_Z1) continue;   // Alcatraz: its own mesh below
+                    Vector3 pa = {x0, H[a], z0}, pb = {x0 + S, H[b], z0}, pc = {x0, H[c], z0 + S}, pd = {x0 + S, H[d], z0 + S};
+                    m.vertNPre(pa, C[a], N[a].x, N[a].y, N[a].z);
+                    m.vertNPre(pb, C[b], N[b].x, N[b].y, N[b].z);
+                    m.vertNPre(pd, C[d], N[d].x, N[d].y, N[d].z);
+                    m.vertNPre(pa, C[a], N[a].x, N[a].y, N[a].z);
+                    m.vertNPre(pd, C[d], N[d].x, N[d].y, N[d].z);
+                    m.vertNPre(pc, C[c], N[c].x, N[c].y, N[c].z);
+                }
+            }
+        });
+    }
     // Alcatraz at the heightfield's own 4 m spacing, so the ground you see is the ground you ride
     {
         const float S4 = 4.f;
@@ -1073,13 +1312,13 @@ void World::buildTerrainMesh() {
             for (int i = 0; i <= ax; i++) H4[(size_t)j * (ax + 1) + i] = terrainRaw(AZB_X0 + i * S4, AZB_Z0 + j * S4);
         auto at = [&](int i, int j) { return H4[(size_t)std::clamp(j, 0, az) * (ax + 1) + std::clamp(i, 0, ax)]; };
         std::vector<Color> C4(H4.size());
-        std::vector<Vector3> N4(H4.size());
+        std::vector<QNrm> N4(H4.size());
         for (int j = 0; j <= az; j++)
             for (int i = 0; i <= ax; i++) {
                 float hx = at(i + 1, j) - at(i - 1, j), hz = at(i, j + 1) - at(i, j - 1);
                 float x = AZB_X0 + i * S4, z = AZB_Z0 + j * S4;
                 C4[(size_t)j * (ax + 1) + i] = groundColor(*this, x, z, at(i, j), sqrtf(hx * hx + hz * hz) / (2 * S4));
-                N4[(size_t)j * (ax + 1) + i] = {-hx / (2 * S4), 1, -hz / (2 * S4)};
+                N4[(size_t)j * (ax + 1) + i] = quantNormal(-hx / (2 * S4), 1.f, -hz / (2 * S4));
             }
         for (int j = 0; j < az; j++)
             for (int i = 0; i < ax; i++) {
@@ -1088,8 +1327,12 @@ void World::buildTerrainMesh() {
                 float x0 = AZB_X0 + i * S4, z0 = AZB_Z0 + j * S4;
                 MeshBuilder& m = mb(x0 + S4 / 2, z0 + S4 / 2);
                 Vector3 pa = {x0, H4[a], z0}, pb = {x0 + S4, H4[b], z0}, pc = {x0, H4[c], z0 + S4}, pd = {x0 + S4, H4[d], z0 + S4};
-                m.vertN(pa, C4[a], N4[a]); m.vertN(pb, C4[b], N4[b]); m.vertN(pd, C4[d], N4[d]);
-                m.vertN(pa, C4[a], N4[a]); m.vertN(pd, C4[d], N4[d]); m.vertN(pc, C4[c], N4[c]);
+                m.vertNPre(pa, C4[a], N4[a].x, N4[a].y, N4[a].z);
+                m.vertNPre(pb, C4[b], N4[b].x, N4[b].y, N4[b].z);
+                m.vertNPre(pd, C4[d], N4[d].x, N4[d].y, N4[d].z);
+                m.vertNPre(pa, C4[a], N4[a].x, N4[a].y, N4[a].z);
+                m.vertNPre(pd, C4[d], N4[d].x, N4[d].y, N4[d].z);
+                m.vertNPre(pc, C4[c], N4[c].x, N4[c].y, N4[c].z);
             }
     }
     // detailed ground around Menlo Park
@@ -1098,26 +1341,71 @@ void World::buildTerrainMesh() {
         int mx = (int)((MX1 - MX0 + 780) / S2), mz = (int)((MZ1 - MZ0 + 780) / S2);
         std::vector<float> H2((size_t)(mx + 1) * (mz + 1));
         std::vector<Color> C2(H2.size());
-        std::vector<Vector3> N2(H2.size());
-        for (int j = 0; j <= mz; j++)
-            for (int i = 0; i <= mx; i++) H2[(size_t)j * (mx + 1) + i] = terrainRaw(X0 + i * S2, Z0 + j * S2);
-        for (int j = 0; j <= mz; j++)
+        std::vector<QNrm> N2(H2.size());
+        parallelFor(mz + 1, [&](int j) {
+            float z = Z0 + j * S2;
+            float* hRow = &H2[(size_t)j * (mx + 1)];
+            for (int i = 0; i <= mx; i++) hRow[i] = terrainRaw(X0 + i * S2, z);
+        });
+        parallelFor(mz + 1, [&](int j) {
+            float z = Z0 + j * S2;
+            size_t row = (size_t)j * (mx + 1);
+            size_t rowP = (size_t)std::min(j + 1, mz) * (mx + 1);
+            size_t rowM = (size_t)std::max(j - 1, 0) * (mx + 1);
             for (int i = 0; i <= mx; i++) {
-                size_t k = (size_t)j * (mx + 1) + i;
-                float hx = H2[(size_t)j * (mx + 1) + std::min(i + 1, mx)] - H2[(size_t)j * (mx + 1) + std::max(i - 1, 0)];
-                float hz = H2[(size_t)std::min(j + 1, mz) * (mx + 1) + i] - H2[(size_t)std::max(j - 1, 0) * (mx + 1) + i];
-                C2[k] = groundColor(*this, X0 + i * S2, Z0 + j * S2, H2[k], sqrtf(hx * hx + hz * hz) / (2 * S2));
-                N2[k] = {-hx / (2 * S2), 1, -hz / (2 * S2)};
+                size_t k = row + i;
+                float hx = H2[row + std::min(i + 1, mx)] - H2[row + std::max(i - 1, 0)];
+                float hz = H2[rowP + i] - H2[rowM + i];
+                C2[k] = groundColor(*this, X0 + i * S2, z, H2[k], sqrtf(hx * hx + hz * hz) / (2 * S2));
+                N2[k] = quantNormal(-hx / (2 * S2), 1.f, -hz / (2 * S2));
             }
-        for (int j = 0; j < mz; j++)
-            for (int i = 0; i < mx; i++) {
-                size_t a = (size_t)j * (mx + 1) + i, b = a + 1, c = a + mx + 1, d = c + 1;
-                float x0 = X0 + i * S2, z0 = Z0 + j * S2;
-                MeshBuilder& m = mb(x0 + S2 / 2, z0 + S2 / 2);
-                Vector3 pa = {x0, H2[a], z0}, pb = {x0 + S2, H2[b], z0}, pc = {x0, H2[c], z0 + S2}, pd = {x0 + S2, H2[d], z0 + S2};
-                m.vertN(pa, C2[a], N2[a]); m.vertN(pb, C2[b], N2[b]); m.vertN(pd, C2[d], N2[d]);
-                m.vertN(pa, C2[a], N2[a]); m.vertN(pd, C2[d], N2[d]); m.vertN(pc, C2[c], N2[c]);
+        });
+        int cxMin = (int)floorf((X0 + S2 * 0.5f - WX0) / CHUNK);
+        int cxMax = (int)floorf((X0 + (mx - 1) * S2 + S2 * 0.5f - WX0) / CHUNK);
+        int czMin = (int)floorf((Z0 + S2 * 0.5f - WZ0) / CHUNK);
+        int czMax = (int)floorf((Z0 + (mz - 1) * S2 + S2 * 0.5f - WZ0) / CHUNK);
+        std::vector<CellJob> jobs2;
+        for (int cz = czMin; cz <= czMax; cz++) {
+            float bz0 = WZ0 + cz * CHUNK, bz1 = bz0 + CHUNK;
+            int j0 = std::clamp((int)ceilf((bz0 - (Z0 + S2 * 0.5f)) / S2), 0, mz);
+            int j1 = std::clamp((int)ceilf((bz1 - (Z0 + S2 * 0.5f)) / S2), 0, mz);
+            while (j0 < mz && (int)floorf((Z0 + j0 * S2 + S2 * 0.5f - WZ0) / CHUNK) < cz) j0++;
+            while (j0 > 0 && (int)floorf((Z0 + (j0 - 1) * S2 + S2 * 0.5f - WZ0) / CHUNK) >= cz) j0--;
+            while (j1 < mz && (int)floorf((Z0 + j1 * S2 + S2 * 0.5f - WZ0) / CHUNK) <= cz) j1++;
+            while (j1 > j0 && (int)floorf((Z0 + (j1 - 1) * S2 + S2 * 0.5f - WZ0) / CHUNK) > cz) j1--;
+            if (j0 >= j1) continue;
+            for (int cx = cxMin; cx <= cxMax; cx++) {
+                float bx0 = WX0 + cx * CHUNK, bx1 = bx0 + CHUNK;
+                int i0 = std::clamp((int)ceilf((bx0 - (X0 + S2 * 0.5f)) / S2), 0, mx);
+                int i1 = std::clamp((int)ceilf((bx1 - (X0 + S2 * 0.5f)) / S2), 0, mx);
+                while (i0 < mx && (int)floorf((X0 + i0 * S2 + S2 * 0.5f - WX0) / CHUNK) < cx) i0++;
+                while (i0 > 0 && (int)floorf((X0 + (i0 - 1) * S2 + S2 * 0.5f - WX0) / CHUNK) >= cx) i0--;
+                while (i1 < mx && (int)floorf((X0 + i1 * S2 + S2 * 0.5f - WX0) / CHUNK) <= cx) i1++;
+                while (i1 > i0 && (int)floorf((X0 + (i1 - 1) * S2 + S2 * 0.5f - WX0) / CHUNK) > cx) i1--;
+                if (i0 >= i1) continue;
+                MeshBuilder* m = &mb(X0 + i0 * S2 + S2 * 0.5f, Z0 + j0 * S2 + S2 * 0.5f);
+                jobs2.push_back({m, i0, i1, j0, j1, (size_t)(i1 - i0) * (j1 - j0)});
             }
+        }
+        parallelJobs(jobs2.size(), [&](size_t k) {
+            const CellJob& jb = jobs2[k];
+            MeshBuilder& m = *jb.m;
+            m.v.reserve(m.v.size() + jb.quads * 18);
+            for (int j = jb.j0; j < jb.j1; j++) {
+                float z0 = Z0 + j * S2;
+                for (int i = jb.i0; i < jb.i1; i++) {
+                    size_t a = (size_t)j * (mx + 1) + i, b = a + 1, c = a + mx + 1, d = c + 1;
+                    float x0 = X0 + i * S2;
+                    Vector3 pa = {x0, H2[a], z0}, pb = {x0 + S2, H2[b], z0}, pc = {x0, H2[c], z0 + S2}, pd = {x0 + S2, H2[d], z0 + S2};
+                    m.vertNPre(pa, C2[a], N2[a].x, N2[a].y, N2[a].z);
+                    m.vertNPre(pb, C2[b], N2[b].x, N2[b].y, N2[b].z);
+                    m.vertNPre(pd, C2[d], N2[d].x, N2[d].y, N2[d].z);
+                    m.vertNPre(pa, C2[a], N2[a].x, N2[a].y, N2[a].z);
+                    m.vertNPre(pd, C2[d], N2[d].x, N2[d].y, N2[d].z);
+                    m.vertNPre(pc, C2[c], N2[c].x, N2[c].y, N2[c].z);
+                }
+            }
+        });
     }
     // the deep bay floor under everything, below the deepest seabed
     mbKey(900020).quad({-40000, -14.5f, -40000}, {40000, -14.5f, -40000}, {40000, -14.5f, 40000}, {-40000, -14.5f, 40000}, col(150, 140, 112, M_GROUND));
@@ -1223,34 +1511,78 @@ void World::buildBackdrop() {
     int nx = (int)((X1 - X0) / S), nz = (int)((Z1 - Z0) / S);
     std::vector<float> H((size_t)(nx + 1) * (nz + 1));
     std::vector<Color> C(H.size());
-    std::vector<Vector3> N(H.size());
-    for (int j = 0; j <= nz; j++)
+    std::vector<QNrm> N(H.size());
+    parallelFor(nz + 1, [&](int j) {
+        float z = Z0 + j * S;
+        bool zIn = z > WZ0 + S && z < WZ1 - S;
+        float* hRow = &H[(size_t)j * (nx + 1)];
         for (int i = 0; i <= nx; i++) {
-            float x = X0 + i * S, z = Z0 + j * S;
-            bool inside = x > WX0 + S && x < WX1 - S && z > WZ0 + S && z < WZ1 - S;
-            H[(size_t)j * (nx + 1) + i] = inside ? terrain(x, z) : analyticHeight(x, z);
+            float x = X0 + i * S;
+            bool inside = zIn && x > WX0 + S && x < WX1 - S;
+            hRow[i] = inside ? terrain(x, z) : terrainRaw(x, z);
         }
-    for (int j = 0; j <= nz; j++)
+    });
+    parallelFor(nz + 1, [&](int j) {
+        float z = Z0 + j * S;
+        size_t row = (size_t)j * (nx + 1);
+        size_t rowP = (size_t)std::min(j + 1, nz) * (nx + 1);
+        size_t rowM = (size_t)std::max(j - 1, 0) * (nx + 1);
         for (int i = 0; i <= nx; i++) {
-            size_t k = (size_t)j * (nx + 1) + i;
-            float hx = H[(size_t)j * (nx + 1) + std::min(i + 1, nx)] - H[(size_t)j * (nx + 1) + std::max(i - 1, 0)];
-            float hz = H[(size_t)std::min(j + 1, nz) * (nx + 1) + i] - H[(size_t)std::max(j - 1, 0) * (nx + 1) + i];
-            C[k] = groundColor(*this, X0 + i * S, Z0 + j * S, H[k], sqrtf(hx * hx + hz * hz) / (2 * S));
-            N[k] = {-hx / (2 * S), 1, -hz / (2 * S)};
+            size_t k = row + i;
+            float hx = H[row + std::min(i + 1, nx)] - H[row + std::max(i - 1, 0)];
+            float hz = H[rowP + i] - H[rowM + i];
+            C[k] = groundColor(*this, X0 + i * S, z, H[k], sqrtf(hx * hx + hz * hz) / (2 * S));
+            N[k] = quantNormal(-hx / (2 * S), 1.f, -hz / (2 * S));
         }
-    for (int j = 0; j < nz; j++)
-        for (int i = 0; i < nx; i++) {
-            float x0 = X0 + i * S, z0 = Z0 + j * S;
-            // skip cells fully covered by the detailed terrain
-            if (x0 >= WX0 && x0 + S <= WX1 && z0 >= WZ0 && z0 + S <= WZ1) continue;
-            if (x0 >= MX0 - 390 && x0 + S <= MX1 + 390 && z0 >= MZ0 - 390 && z0 + S <= MZ1 + 390) continue;
-            size_t a = (size_t)j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
-            if (std::max(std::max(H[a], H[b]), std::max(H[c], H[d])) < SEABED_MIN) continue;
-            MeshBuilder& m = mbKey(800000 + (j / 25) * 1000 + i / 25);
-            Vector3 pa = {x0, H[a], z0}, pb = {x0 + S, H[b], z0}, pc = {x0, H[c], z0 + S}, pd = {x0 + S, H[d], z0 + S};
-            m.vertN(pa, C[a], N[a]); m.vertN(pb, C[b], N[b]); m.vertN(pd, C[d], N[d]);
-            m.vertN(pa, C[a], N[a]); m.vertN(pd, C[d], N[d]); m.vertN(pc, C[c], N[c]);
+    });
+    struct BackJob { MeshBuilder* m; int i0, i1, j0, j1; size_t quads; };
+    std::vector<BackJob> jobs;
+    auto skipQuad = [&](float x0, float z0) {
+        if (x0 >= WX0 && x0 + S <= WX1 && z0 >= WZ0 && z0 + S <= WZ1) return true;
+        if (x0 >= MX0 - 390 && x0 + S <= MX1 + 390 && z0 >= MZ0 - 390 && z0 + S <= MZ1 + 390) return true;
+        return false;
+    };
+    for (int cj = 0; cj * 25 < nz; cj++) {
+        int j0 = cj * 25, j1 = std::min(j0 + 25, nz);
+        for (int ci = 0; ci * 25 < nx; ci++) {
+            int i0 = ci * 25, i1 = std::min(i0 + 25, nx);
+            size_t qcnt = 0;
+            for (int j = j0; j < j1; j++) {
+                float z0 = Z0 + j * S;
+                for (int i = i0; i < i1; i++) {
+                    if (skipQuad(X0 + i * S, z0)) continue;
+                    size_t a = (size_t)j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
+                    if (std::max(std::max(H[a], H[b]), std::max(H[c], H[d])) < SEABED_MIN) continue;
+                    qcnt++;
+                }
+            }
+            if (qcnt > 0) {
+                MeshBuilder* m = &mbKey(800000 + cj * 1000 + ci);
+                jobs.push_back({m, i0, i1, j0, j1, qcnt});
+            }
         }
+    }
+    parallelJobs(jobs.size(), [&](size_t k) {
+        const BackJob& jb = jobs[k];
+        MeshBuilder& m = *jb.m;
+        m.v.reserve(m.v.size() + jb.quads * 18);
+        for (int j = jb.j0; j < jb.j1; j++) {
+            float z0 = Z0 + j * S;
+            for (int i = jb.i0; i < jb.i1; i++) {
+                float x0 = X0 + i * S;
+                if (skipQuad(x0, z0)) continue;
+                size_t a = (size_t)j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1;
+                if (std::max(std::max(H[a], H[b]), std::max(H[c], H[d])) < SEABED_MIN) continue;
+                Vector3 pa = {x0, H[a], z0}, pb = {x0 + S, H[b], z0}, pc = {x0, H[c], z0 + S}, pd = {x0 + S, H[d], z0 + S};
+                m.vertNPre(pa, C[a], N[a].x, N[a].y, N[a].z);
+                m.vertNPre(pb, C[b], N[b].x, N[b].y, N[b].z);
+                m.vertNPre(pd, C[d], N[d].x, N[d].y, N[d].z);
+                m.vertNPre(pa, C[a], N[a].x, N[a].y, N[a].z);
+                m.vertNPre(pd, C[d], N[d].x, N[d].y, N[d].z);
+                m.vertNPre(pc, C[c], N[c].x, N[c].y, N[c].z);
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------- minimap image
@@ -1270,9 +1602,11 @@ void World::buildMap() {
 void World::buildMapImage(Image& img, float X0, float Z0, float X1, float Z1, float RES) {
     int W = (int)((X1 - X0) / RES), H = (int)((Z1 - Z0) / RES);
     Color* px = (Color*)MemAlloc(W * H * sizeof(Color));
-    for (int y = 0; y < H; y++)
+    parallelFor(H, [&](int y) {
+        float wz = Z0 + y * RES;
+        Color* row = px + (size_t)y * W;
         for (int x = 0; x < W; x++) {
-            float wx = X0 + x * RES, wz = Z0 + y * RES;
+            float wx = X0 + x * RES;
             float h = terrain(wx, wz);
             Color c;
             if (h < 0.15f) c = mixC(Color{70, 130, 170, 255}, Color{40, 90, 135, 255}, clampf(-h / 10.f, 0, 1));
@@ -1283,8 +1617,9 @@ void World::buildMapImage(Image& img, float X0, float Z0, float X1, float Z1, fl
                 c = Color{g.r, g.g, g.b, 255};
                 if (h > 40) c = scaleC(c, 1.0f + 0.002f * ((int)h % 20 < 2 ? -30 : 0)); // faint contour lines
             }
-            px[y * W + x] = c;
+            row[x] = c;
         }
+    });
     auto toPx = [&](float wx, float wz, int& x, int& y) { x = (int)((wx - X0) / RES); y = (int)((wz - Z0) / RES); };
     Color road = {245, 245, 240, 255};
     for (const Grid* g : {&sf, &oak, &mp})
@@ -1348,7 +1683,6 @@ void World::buildMapImage(Image& img, float X0, float Z0, float X1, float Z1, fl
 }
 
 // ---------------------------------------------------------------- mesh chunks
-constexpr float CHUNK = 400.f;
 
 MeshBuilder& World::mb(float x, float z) {
     int cx = (int)floorf((x - WX0) / CHUNK), cz = (int)floorf((z - WZ0) / CHUNK);
@@ -1445,40 +1779,185 @@ void World::foliagePlan(Vector3 cam, Vector3 player, std::vector<int>& load, std
 struct GVert { float x, y, z; signed char n[4]; unsigned char c[4]; float gy; };
 static_assert(sizeof(GVert) == 24, "packed vertex");
 
-// Fill in normals: given ones are kept, the rest are averaged over the triangles meeting at each corner whose
-// faces bend less than the smoothing angle (so a box keeps its edges and a trunk or a hillside reads round).
-static void bakeVerts(const World& w, const MeshBuilder& b, BigVec<GVert>& out) {
+// A chunk ready for the GPU: each distinct vertex once plus an index list, in two buffers: position + color (all
+// the far pass and the shadow maps need) and normal + height above the bare ground (near pass only).
+// Packed layout (20 bytes a vertex): position as whole 1/1024 m steps from the chunk's origin in 64 bits (x and z
+// 21 bits each, y 22), color; normal, height above ground as a half float. Every chunk rounds to the same grid, so
+// an edge two chunks share stays shared. A chunk too big for that (the bay floor, the water) keeps floats (24).
+constexpr float QS = 1.f / 1024.f;
+constexpr long QXZ_MAX = (1l << 21) - 1, QY_MAX = (1l << 22) - 1;
+struct QA { uint32_t p[2]; unsigned char c[4]; };
+struct QB { signed char n[4]; uint16_t h, pad; };
+struct QV { QA a; QB b; };
+struct PC { float x, y, z; unsigned char c[4]; };
+struct NG { signed char n[4]; float h; };
+struct FV { PC a; NG b; };
+static_assert(sizeof(QV) == 20 && sizeof(FV) == 24, "packed vertex");
+struct Baked { Chunk ch; BigVec<unsigned char> a, b, idx; size_t in = 0, verts = 0; };
+
+// Per-worker reusable scratch buffers so bakeChunk() avoids thousands of mmap/munmap syscalls across chunks.
+struct BakeKey { uint64_t k; uint32_t i; int z; };
+struct BakeScratch {
+    BigVec<GVert> g;
+    BigVec<BakeKey> keys, keysTmp;
+    BigVec<Vector3> fa, fu;
+    BigVec<uint32_t> table, idx;
+    BigVec<QV> uniqQ;
+    BigVec<FV> uniqF;
+};
+
+// Fill in normals: explicit/analytical ones are kept, SMOOTH_FLAT takes the triangle face normal directly, and the
+// rest are averaged over the triangles meeting at each corner whose faces bend less than the smoothing angle.
+static void bakeVerts(const World& w, const MeshBuilder& b, BakeScratch& sc, Vector3& mnOut, Vector3& mxOut) {
     size_t n = b.count() / 3 * 3;
+    BigVec<GVert>& out = sc.g;
     out.resize(n);
-    // the corners whose normal is worked out here, by position rounded to 2 mm: x and y in k, then z
-    struct Key { uint64_t k; uint32_t i; int z; };
-    BigVec<Key> keys;
-    keys.reserve(n);   // pages are only touched as they fill
+    mnOut = {1e9f, 1e9f, 1e9f};
+    mxOut = {-1e9f, -1e9f, -1e9f};
+    if (n == 0) return;
+    BigVec<BakeKey>& keys = sc.keys;
+    keys.clear();
     int lo[3] = {INT_MAX, INT_MAX, INT_MAX}, hi[3] = {INT_MIN, INT_MIN, INT_MIN};
-    size_t rc = 0, rn = 0;   // the color and normal runs vertex i falls in
+    // 16-entry direct-mapped (x, z) ground height cache backed by fast inline terrainRaw()
+    float fcx[16], fcz[16], fch[16];
+    for (int k = 0; k < 16; k++) fcx[k] = NAN;
+    auto fastFloor = [](float f) -> int { int i = (int)f; return i - (f < (float)i); };
+    auto fastGroundH = [&](float x, float z) {
+        int slot = (fastFloor(x * 2.f) ^ fastFloor(z * 2.f)) & 15;
+        if (fcx[slot] == x && fcz[slot] == z) return fch[slot];
+        float h = terrainRawInline(w, x, z);
+        fcx[slot] = x; fcz[slot] = z; fch[slot] = h;
+        return h;
+    };
+    auto fastRound500 = [](float f) -> int {
+        float s = f * 500.f;
+        return (int)(s + (s >= 0.f ? 0.5f : -0.5f));
+    };
+
+    size_t rc = 0, rn = 0;
+    uint32_t cEnd = b.c[0].end, nEnd = b.n[0].end;
+    unsigned char ccur[4];
+    signed char ncur[4];
+    memcpy(ccur, b.c[0].d, 4);
+    memcpy(ncur, b.n[0].d, 4);
+    float mnx = 1e9f, mny = 1e9f, mnz = 1e9f, mxx = -1e9f, mxy = -1e9f, mxz = -1e9f;
+    const float* vp = b.v.data();
+    GVert* gp = out.data();
+    bool anyFlat = false;
     for (size_t i = 0; i < n; i++) {
-        GVert& g = out[i];
-        g.x = b.v[i * 3]; g.y = b.v[i * 3 + 1]; g.z = b.v[i * 3 + 2];
-        while (b.c[rc].end <= i) rc++;
-        while (b.n[rn].end <= i) rn++;
-        memcpy(g.c, b.c[rc].d, 4);
-        memcpy(g.n, b.n[rn].d, 4);
-        if (g.n[3] == NRM_EXPLICIT) { g.gy = g.y - 100.f; continue; }   // terrain, foliage: no contact shadow
-        int p[3] = {(int)lroundf(g.x * 500.f), (int)lroundf(g.y * 500.f), (int)lroundf(g.z * 500.f)};
-        for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], p[a]); hi[a] = std::max(hi[a], p[a]); }
-        keys.push_back({(uint64_t)(uint32_t)p[0] << 32 | (uint32_t)p[1], (uint32_t)i, p[2]});
+        if (i >= cEnd) {
+            do { rc++; } while (b.c[rc].end <= i);
+            cEnd = b.c[rc].end;
+            memcpy(ccur, b.c[rc].d, 4);
+        }
+        if (i >= nEnd) {
+            do { rn++; } while (b.n[rn].end <= i);
+            nEnd = b.n[rn].end;
+            memcpy(ncur, b.n[rn].d, 4);
+        }
+        GVert& g = gp[i];
+        float vx = vp[i * 3], vy = vp[i * 3 + 1], vz = vp[i * 3 + 2];
+        g.x = vx; g.y = vy; g.z = vz;
+        mnx = std::min(mnx, vx); mxx = std::max(mxx, vx);
+        mny = std::min(mny, vy); mxy = std::max(mxy, vy);
+        mnz = std::min(mnz, vz); mxz = std::max(mxz, vz);
+        memcpy(g.c, ccur, 4);
+        memcpy(g.n, ncur, 4);
+        signed char mode = ncur[3];
+        if (mode == NRM_EXPLICIT) { g.gy = vy - 100.f; continue; }   // terrain, foliage: no contact shadow
+        if (mode == NRM_GIVEN_AO) {                                 // analytical normal + contact shadow, no sort
+            g.n[3] = 0;
+            g.gy = fastGroundH(vx, vz);
+            continue;
+        }
+        if (mode == SMOOTH_FLAT) { anyFlat = true; continue; }      // orthogonal faces: unit face normal directly
+        int p0 = fastRound500(vx), p1 = fastRound500(vy), p2 = fastRound500(vz);
+        lo[0] = std::min(lo[0], p0); hi[0] = std::max(hi[0], p0);
+        lo[1] = std::min(lo[1], p1); hi[1] = std::max(hi[1], p1);
+        lo[2] = std::min(lo[2], p2); hi[2] = std::max(hi[2], p2);
+        keys.push_back({(uint64_t)(uint32_t)p0 << 32 | (uint32_t)p1, (uint32_t)i, p2});
     }
-    if (keys.empty()) return;   // all normals given: nothing more to do
-    BigVec<Vector3> fa(n / 3), fu(n / 3);   // area-weighted and unit face normals
+    mnOut = {mnx, mny, mnz};
+    mxOut = {mxx, mxy, mxz};
+    bool hasSmooth = !keys.empty();
+    if (!hasSmooth && !anyFlat) return;   // all normals explicit or analytical: nothing more to do
+    if (!hasSmooth) {
+        // Fast path: only SMOOTH_FLAT triangles need face normals
+        for (size_t t = 0; t < n / 3; t++) {
+            GVert* gt = gp + t * 3;
+            signed char m0 = gt[0].n[3], m1 = gt[1].n[3], m2 = gt[2].n[3];
+            if (m0 != SMOOTH_FLAT && m1 != SMOOTH_FLAT && m2 != SMOOTH_FLAT) continue;
+            const float* p = vp + t * 9;
+            float e1x = p[3] - p[0], e1y = p[4] - p[1], e1z = p[5] - p[2];
+            float e2x = p[6] - p[0], e2y = p[7] - p[1], e2z = p[8] - p[2];
+            float cx = e1y * e2z - e1z * e2y;
+            float cy = e1z * e2x - e1x * e2z;
+            float cz = e1x * e2y - e1y * e2x;
+            float l2 = cx * cx + cy * cy + cz * cz;
+            signed char qx = 0, qy = 126, qz = 0;
+            if (l2 > 1e-18f) {
+                float s = 126.f / sqrtf(l2);
+                qx = (signed char)(cx * s); qy = (signed char)(cy * s); qz = (signed char)(cz * s);
+            }
+            if (m0 == SMOOTH_FLAT && m1 == SMOOTH_FLAT && m2 == SMOOTH_FLAT) {
+                for (int k = 0; k < 3; k++) {
+                    GVert& g = gt[k];
+                    g.n[0] = qx; g.n[1] = qy; g.n[2] = qz; g.n[3] = 0;
+                    g.gy = fastGroundH(g.x, g.z);
+                }
+            } else {
+                for (int k = 0; k < 3; k++) {
+                    GVert& g = gt[k];
+                    if (g.n[3] == SMOOTH_FLAT) {
+                        g.n[0] = qx; g.n[1] = qy; g.n[2] = qz; g.n[3] = 0;
+                        g.gy = fastGroundH(g.x, g.z);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    sc.fa.resize(n / 3);
+    sc.fu.resize(n / 3);
+    auto needsFace = [&](const GVert& g) {
+        signed char m = g.n[3];
+        if (m == NRM_EXPLICIT) return false;
+        if (m == SMOOTH_CRISP && (g.n[0] | g.n[1] | g.n[2]) != 0) return false; // already NRM_GIVEN_AO
+        return true;
+    };
     for (size_t t = 0; t < n / 3; t++) {
-        if (out[t * 3].n[3] == NRM_EXPLICIT && out[t * 3 + 1].n[3] == NRM_EXPLICIT && out[t * 3 + 2].n[3] == NRM_EXPLICIT) continue;
-        const float* p = &b.v[t * 9];
+        GVert* gt = gp + t * 3;
+        if (!needsFace(gt[0]) && !needsFace(gt[1]) && !needsFace(gt[2])) continue;
+        const float* p = vp + t * 9;
         Vector3 e1 = {p[3] - p[0], p[4] - p[1], p[5] - p[2]}, e2 = {p[6] - p[0], p[7] - p[1], p[8] - p[2]};
         Vector3 c = Vector3CrossProduct(e1, e2);
         float l = Vector3Length(c);
-        fa[t] = Vector3Scale(c, 0.5f);
-        fu[t] = l > 1e-9f ? Vector3Scale(c, 1.f / l) : V3(0, 1, 0);
+        Vector3 fu_t = l > 1e-9f ? Vector3Scale(c, 1.f / l) : V3(0, 1, 0);
+        signed char m0 = gt[0].n[3], m1 = gt[1].n[3], m2 = gt[2].n[3];
+        if (m0 == SMOOTH_FLAT && m1 == SMOOTH_FLAT && m2 == SMOOTH_FLAT) {
+            signed char qx = (signed char)(fu_t.x * 126), qy = (signed char)(fu_t.y * 126), qz = (signed char)(fu_t.z * 126);
+            for (int k = 0; k < 3; k++) {
+                GVert& g = gt[k];
+                g.n[0] = qx; g.n[1] = qy; g.n[2] = qz; g.n[3] = 0;
+                g.gy = fastGroundH(g.x, g.z);
+            }
+            continue;
+        }
+        sc.fa[t] = Vector3Scale(c, 0.5f);
+        sc.fu[t] = fu_t;
+        if (m0 == SMOOTH_FLAT || m1 == SMOOTH_FLAT || m2 == SMOOTH_FLAT) {
+            signed char qx = (signed char)(fu_t.x * 126), qy = (signed char)(fu_t.y * 126), qz = (signed char)(fu_t.z * 126);
+            for (int k = 0; k < 3; k++) {
+                GVert& g = gt[k];
+                if (g.n[3] == SMOOTH_FLAT) {
+                    g.n[0] = qx; g.n[1] = qy; g.n[2] = qz; g.n[3] = 0;
+                    g.gy = fastGroundH(g.x, g.z);
+                }
+            }
+        }
     }
+    BigVec<Vector3>& fa = sc.fa;
+    BigVec<Vector3>& fu = sc.fu;
     // when the chunk's spans fit, k becomes x, y, z from its corner in one number: that orders the corners exactly
     // as comparing x, y, z in turn does, so the sort (and the order the normals are summed in) comes out the same
     int bits[3];
@@ -1487,21 +1966,55 @@ static void bakeVerts(const World& w, const MeshBuilder& b, BigVec<GVert>& out) 
         bits[a] = 0;
         while (span >> bits[a]) bits[a]++;
     }
-    if (bits[0] + bits[1] + bits[2] <= 64) {
-        for (Key& q : keys) {
+    int totalBits = bits[0] + bits[1] + bits[2];
+    if (totalBits <= 64) {
+        for (BakeKey& q : keys) {
             uint64_t x = (uint64_t)((int64_t)(int)(q.k >> 32) - lo[0]), y = (uint64_t)((int64_t)(int)(uint32_t)q.k - lo[1]);
             uint64_t z = (uint64_t)((int64_t)q.z - lo[2]);
             q.k = (x << bits[1] << bits[2]) | (y << bits[2]) | z;
         }
-        std::sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) { return a.k < b.k; });
+        size_t kn = keys.size();
+        if (kn < 256) {
+            std::sort(keys.begin(), keys.end(), [](const BakeKey& a, const BakeKey& b) { return a.k < b.k; });
+        } else if (totalBits > 0) {
+            // O(N) 8-bit LSD radix sort: skips constant/zero byte passes and preserves exact sorted and tie order
+            int nPasses = (totalBits + 7) / 8;
+            uint32_t hist[8][256] = {};
+            for (size_t i = 0; i < kn; i++) {
+                uint64_t v = keys[i].k;
+                for (int p = 0; p < nPasses; p++) hist[p][(v >> (p * 8)) & 0xFF]++;
+            }
+            sc.keysTmp.resize(kn);
+            BakeKey* src = keys.data();
+            BakeKey* dst = sc.keysTmp.data();
+            for (int p = 0; p < nPasses; p++) {
+                uint32_t* h = hist[p];
+                bool skip = false;
+                uint32_t sum = 0;
+                for (int bkt = 0; bkt < 256; bkt++) {
+                    uint32_t c = h[bkt];
+                    if (c == kn) { skip = true; break; }
+                    h[bkt] = sum;
+                    sum += c;
+                }
+                if (skip) continue;
+                int shift = p * 8;
+                for (size_t i = 0; i < kn; i++) {
+                    uint32_t bkt = (uint32_t)((src[i].k >> shift) & 0xFF);
+                    dst[h[bkt]++] = src[i];
+                }
+                std::swap(src, dst);
+            }
+            if (src != keys.data()) keys.swap(sc.keysTmp);
+        }
     } else {
-        std::sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) {
+        std::sort(keys.begin(), keys.end(), [](const BakeKey& a, const BakeKey& b) {
             int ax = (int)(a.k >> 32), bx = (int)(b.k >> 32), ay = (int)(uint32_t)a.k, by = (int)(uint32_t)b.k;
             return ax != bx ? ax < bx : ay != by ? ay < by : a.z < b.z;
         });
     }
     // ground height: one lookup, reused for corners at exactly the same x,z (nearly all of a group, often the next)
-    float gx = out[keys[0].i].x, gz = out[keys[0].i].z, gh = w.terrain(gx, gz);
+    float gx = out[keys[0].i].x, gz = out[keys[0].i].z, gh = fastGroundH(gx, gz);
     for (size_t s0 = 0; s0 < keys.size();) {
         size_t s1 = s0 + 1;
         while (s1 < keys.size() && keys[s1].k == keys[s0].k && keys[s1].z == keys[s0].z) s1++;
@@ -1514,7 +2027,7 @@ static void bakeVerts(const World& w, const MeshBuilder& b, BigVec<GVert>& out) 
                 __builtin_prefetch(&fa[pi / 3]);
             }
             GVert& g = out[keys[a].i];
-            if (memcmp(&g.x, &gx, 4) || memcmp(&g.z, &gz, 4)) { gx = g.x; gz = g.z; gh = w.terrain(gx, gz); }
+            if (memcmp(&g.x, &gx, 4) || memcmp(&g.z, &gz, 4)) { gx = g.x; gz = g.z; gh = fastGroundH(gx, gz); }
             g.gy = gh;
         }
         for (size_t a = s0; a < s1; a++) {
@@ -1539,129 +2052,171 @@ static void bakeVerts(const World& w, const MeshBuilder& b, BigVec<GVert>& out) 
     }
 }
 
-// A chunk ready for the GPU: each distinct vertex once plus an index list, in two buffers: position + color (all
-// the far pass and the shadow maps need) and normal + height above the bare ground (near pass only).
-// Packed layout (20 bytes a vertex): position as whole 1/1024 m steps from the chunk's origin in 64 bits (x and z
-// 21 bits each, y 22), color; normal, height above ground as a half float. Every chunk rounds to the same grid, so
-// an edge two chunks share stays shared. A chunk too big for that (the bay floor, the water) keeps floats (24).
-constexpr float QS = 1.f / 1024.f;
-constexpr long QXZ_MAX = (1l << 21) - 1, QY_MAX = (1l << 22) - 1;
-struct QA { uint32_t p[2]; unsigned char c[4]; };
-struct QB { signed char n[4]; uint16_t h, pad; };
-struct QV { QA a; QB b; };
-struct PC { float x, y, z; unsigned char c[4]; };
-struct NG { signed char n[4]; float h; };
-struct FV { PC a; NG b; };
-static_assert(sizeof(QV) == 20 && sizeof(FV) == 24, "packed vertex");
-struct Baked { Chunk ch; BigVec<unsigned char> a, b, idx; size_t in = 0, verts = 0; };
-
-static uint16_t toHalf(float f) {   // round to nearest; tiny values flush to zero, huge ones clamp
+static inline uint16_t toHalf(float f) {   // exact IEEE-754 round-to-nearest-even; tiny values flush to zero, huge ones clamp
     uint32_t u;
     memcpy(&u, &f, 4);
-    uint16_t sign = (u >> 16) & 0x8000;
-    float a = std::min(fabsf(f), 65504.f);
-    if (a < 6.104e-5f) return sign;
-    memcpy(&u, &a, 4);
-    int e = (int)((u >> 23) & 0xff) - 127 + 15;
-    uint32_t m = u & 0x7fffff;
-    uint32_t r = ((uint32_t)e << 10) + (m >> 13);
-    if ((m & 0x1fff) > 0x1000 || ((m & 0x1fff) == 0x1000 && (r & 1))) r++;
-    return (uint16_t)(sign | std::min(r, 0x7bffu));
+    uint32_t sign = (u >> 16) & 0x8000u;
+    uint32_t mag = u & 0x7fffffffu;
+    if (mag < 0x38800000u) return (uint16_t)sign;              // < 2^-14 (6.1035e-5)
+    if (mag >= 0x477fe000u) return (uint16_t)(sign | 0x7bffu); // >= 65504.0
+    uint32_t r = ((mag - 0x38000000u) + 0xfffu + ((mag >> 13) & 1u)) >> 13;
+    return (uint16_t)(sign | r);
+}
+
+template <class V> static inline uint64_t hashVert(const V& v) {
+    static_assert(sizeof(V) == 20 || sizeof(V) == 24, "QV or FV");
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    if constexpr (sizeof(V) == 20) {
+        uint64_t w0, w1;
+        uint32_t w2;
+        memcpy(&w0, (const char*)&v, 8);
+        memcpy(&w1, (const char*)&v + 8, 8);
+        memcpy(&w2, (const char*)&v + 16, 4);
+        h = (h ^ w0) * 0xff51afd7ed558ccdull; h ^= h >> 31;
+        h = (h ^ w1) * 0xff51afd7ed558ccdull; h ^= h >> 31;
+        h = (h ^ w2) * 0xff51afd7ed558ccdull; h ^= h >> 31;
+    } else {
+        uint64_t w0, w1, w2;
+        memcpy(&w0, (const char*)&v, 8);
+        memcpy(&w1, (const char*)&v + 8, 8);
+        memcpy(&w2, (const char*)&v + 16, 8);
+        h = (h ^ w0) * 0xff51afd7ed558ccdull; h ^= h >> 31;
+        h = (h ^ w1) * 0xff51afd7ed558ccdull; h ^= h >> 31;
+        h = (h ^ w2) * 0xff51afd7ed558ccdull; h ^= h >> 31;
+    }
+    return h;
+}
+
+template <class V> static inline bool eqVert(const V& a, const V& b) {
+    static_assert(sizeof(V) == 20 || sizeof(V) == 24, "QV or FV");
+    if constexpr (sizeof(V) == 20) {
+        uint64_t a0, a1, b0, b1;
+        uint32_t a2, b2;
+        memcpy(&a0, (const char*)&a, 8); memcpy(&b0, (const char*)&b, 8);
+        memcpy(&a1, (const char*)&a + 8, 8); memcpy(&b1, (const char*)&b + 8, 8);
+        memcpy(&a2, (const char*)&a + 16, 4); memcpy(&b2, (const char*)&b + 16, 4);
+        return ((a0 ^ b0) | (a1 ^ b1) | (uint64_t)(a2 ^ b2)) == 0;
+    } else {
+        uint64_t a0, a1, a2, b0, b1, b2;
+        memcpy(&a0, (const char*)&a, 8); memcpy(&b0, (const char*)&b, 8);
+        memcpy(&a1, (const char*)&a + 8, 8); memcpy(&b1, (const char*)&b + 8, 8);
+        memcpy(&a2, (const char*)&a + 16, 8); memcpy(&b2, (const char*)&b + 16, 8);
+        return ((a0 ^ b0) | (a1 ^ b1) | (a2 ^ b2)) == 0;
+    }
 }
 
 // Merge identical vertices (open-addressing hash on the raw bytes), keeping first-seen order.
-template <class V, class F> static void dedup(size_t n, F get, BigVec<V>& uniq, BigVec<uint32_t>& idx) {
-    static_assert(sizeof(V) % 4 == 0, "whole words");
+template <class V, class F>
+static void dedup(size_t n, F get, BigVec<V>& uniq, BigVec<uint32_t>& idx, BigVec<uint32_t>& table) {
     size_t cap = 64;
-    while (cap < n + n / 2) cap <<= 1;
-    BigVec<uint32_t> table(cap, UINT32_MAX);
-    uniq.reserve(n);   // pages are only touched as they fill
+    while (cap < n) cap <<= 1;
+    table.resize(cap);
+    memset(table.data(), 0xFF, cap * sizeof(uint32_t));
+    uniq.clear();
+    if (uniq.capacity() < n) uniq.reserve(n);
     idx.resize(n);
+    size_t mask = cap - 1;
     // each vertex is made and hashed AHEAD steps before its lookup, and its slot fetched in the meantime (the
     // lookups themselves stay in order, so the result is the same)
     constexpr size_t AHEAD = 16;
     V ring[AHEAD];
-    size_t slot[AHEAD];
+    uint64_t rhash[AHEAD];
     auto make = [&](size_t i) {
-        V& v = ring[i % AHEAD];
+        V& v = ring[i & (AHEAD - 1)];
         get(i, v);
-        uint32_t w[sizeof(V) / 4];
-        uint64_t h = 0x9E3779B97F4A7C15ull;
-        memcpy(w, &v, sizeof(V));
-        for (uint32_t x : w) { h = (h ^ x) * 0xff51afd7ed558ccdull; h ^= h >> 31; }
-        slot[i % AHEAD] = h & (cap - 1);
-        __builtin_prefetch(&table[slot[i % AHEAD]]);
+        uint64_t h = hashVert(v);
+        rhash[i & (AHEAD - 1)] = h;
+        __builtin_prefetch(&table[h & mask]);
     };
     for (size_t i = 0; i < n && i < AHEAD; i++) make(i);
+    uint32_t* tbl = table.data();
+    uint32_t* idxp = idx.data();
     for (size_t i = 0; i < n; i++) {
-        V v = ring[i % AHEAD];
-        size_t s = slot[i % AHEAD];
+        V v = ring[i & (AHEAD - 1)];
+        uint64_t h = rhash[i & (AHEAD - 1)];
         if (i + AHEAD < n) make(i + AHEAD);
-        while (table[s] != UINT32_MAX && memcmp(&uniq[table[s]], &v, sizeof(V))) s = (s + 1) & (cap - 1);
-        if (table[s] == UINT32_MAX) { table[s] = (uint32_t)uniq.size(); uniq.push_back(v); }
-        idx[i] = table[s];
+        if (uniq.size() * 4 >= cap * 3) {
+            cap <<= 1;
+            mask = cap - 1;
+            table.resize(cap);
+            tbl = table.data();
+            memset(tbl, 0xFF, cap * sizeof(uint32_t));
+            for (uint32_t u = 0; u < (uint32_t)uniq.size(); u++) {
+                size_t rs = hashVert(uniq[u]) & mask;
+                while (tbl[rs] != UINT32_MAX) rs = (rs + 1) & mask;
+                tbl[rs] = u;
+            }
+        }
+        size_t s = h & mask;
+        while (tbl[s] != UINT32_MAX && !eqVert(uniq[tbl[s]], v)) s = (s + 1) & mask;
+        if (tbl[s] == UINT32_MAX) { tbl[s] = (uint32_t)uniq.size(); uniq.push_back(v); }
+        idxp[i] = tbl[s];
     }
 }
 
 // Runs on the worker threads: normals, then packing and dedup; frees the builder as soon as it is done with.
-static void bakeChunk(const World& w, MeshBuilder& mb, Baked& out) {
-    BigVec<GVert> g;
-    bakeVerts(w, mb, g);
-    mb.release();
+static void bakeChunk(const World& w, MeshBuilder& mb, Baked& out, BakeScratch& sc) {
     Chunk& ch = out.ch;
-    ch.mn = {1e9f, 1e9f, 1e9f};
-    ch.mx = {-1e9f, -1e9f, -1e9f};
-    for (auto& q : g) {
-        ch.mn = Vector3Min(ch.mn, {q.x, q.y, q.z});
-        ch.mx = Vector3Max(ch.mx, {q.x, q.y, q.z});
-    }
+    bakeVerts(w, mb, sc, ch.mn, ch.mx);
+    mb.release();
+    const BigVec<GVert>& g = sc.g;
     out.in = g.size();
-    long ox = lroundf(floorf(ch.mn.x / QS)), oy = lroundf(floorf(ch.mn.y / QS)), oz = lroundf(floorf(ch.mn.z / QS));
-    ch.packed = !g.empty() && lroundf(ch.mx.x / QS) - ox <= QXZ_MAX && lroundf(ch.mx.y / QS) - oy <= QY_MAX &&
-                lroundf(ch.mx.z / QS) - oz <= QXZ_MAX;
-    BigVec<uint32_t> idx;
+    long ox = lroundf(floorf(ch.mn.x * 1024.f)), oy = lroundf(floorf(ch.mn.y * 1024.f)), oz = lroundf(floorf(ch.mn.z * 1024.f));
+    float orgX = ox * QS, orgY = oy * QS, orgZ = oz * QS;
+    ch.packed = !g.empty() &&
+                (ch.mx.x - orgX) * 1024.f + 0.5f < (float)(QXZ_MAX + 1) &&
+                (ch.mx.y - orgY) * 1024.f + 0.5f < (float)(QY_MAX + 1) &&
+                (ch.mx.z - orgZ) * 1024.f + 0.5f < (float)(QXZ_MAX + 1);
     auto split = [&](auto& uniq) {
-        out.verts = uniq.size();
-        out.a.resize(uniq.size() * sizeof(uniq[0].a));
-        out.b.resize(uniq.size() * sizeof(uniq[0].b));
-        for (size_t i = 0; i < uniq.size(); i++) {
-            memcpy(&out.a[i * sizeof(uniq[0].a)], &uniq[i].a, sizeof(uniq[0].a));
-            memcpy(&out.b[i * sizeof(uniq[0].b)], &uniq[i].b, sizeof(uniq[0].b));
+        using VA = decltype(uniq[0].a);
+        using VB = decltype(uniq[0].b);
+        size_t nv = uniq.size();
+        out.verts = nv;
+        out.a.resize(nv * sizeof(VA));
+        out.b.resize(nv * sizeof(VB));
+        VA* pa = reinterpret_cast<VA*>(out.a.data());
+        VB* pb = reinterpret_cast<VB*>(out.b.data());
+        const auto* src = uniq.data();
+        for (size_t i = 0; i < nv; i++) {
+            pa[i] = src[i].a;
+            pb[i] = src[i].b;
         }
     };
+    const GVert* gp = g.data();
     if (ch.packed) {
-        ch.org = {ox * QS, oy * QS, oz * QS, 1};
-        BigVec<QV> uniq;
+        ch.org = {orgX, orgY, orgZ, 1};
         dedup<QV>(g.size(), [&](size_t i, QV& v) {
-            const GVert& q = g[i];
-            uint32_t x = (uint32_t)(lroundf(q.x / QS) - ox), y = (uint32_t)(lroundf(q.y / QS) - oy), z = (uint32_t)(lroundf(q.z / QS) - oz);
-            v.a.p[0] = x | (y & 0x7ff) << 21;
+            const GVert& q = gp[i];
+            uint32_t x = (uint32_t)((q.x - orgX) * 1024.f + 0.5f);
+            uint32_t y = (uint32_t)((q.y - orgY) * 1024.f + 0.5f);
+            uint32_t z = (uint32_t)((q.z - orgZ) * 1024.f + 0.5f);
+            v.a.p[0] = x | (y & 0x7ffu) << 21;
             v.a.p[1] = z | (y >> 11) << 21;
             memcpy(v.a.c, q.c, 4);
             memcpy(v.b.n, q.n, 4);
             v.b.h = toHalf(q.y - q.gy);
             v.b.pad = 0;
-        }, uniq, idx);
-        BigVec<GVert>().swap(g);
-        split(uniq);
+        }, sc.uniqQ, sc.idx, sc.table);
+        split(sc.uniqQ);
     } else {
-        BigVec<FV> uniq;
         dedup<FV>(g.size(), [&](size_t i, FV& v) {
-            const GVert& q = g[i];
+            const GVert& q = gp[i];
             v.a = {q.x, q.y, q.z, {q.c[0], q.c[1], q.c[2], q.c[3]}};
             v.b = {{q.n[0], q.n[1], q.n[2], q.n[3]}, q.y - q.gy};
-        }, uniq, idx);
-        BigVec<GVert>().swap(g);
-        split(uniq);
+        }, sc.uniqF, sc.idx, sc.table);
+        split(sc.uniqF);
     }
-    ch.count = (int)idx.size();
+    ch.count = (int)sc.idx.size();
     ch.idx32 = out.verts > 65536;
     if (ch.idx32) {
-        out.idx.resize(idx.size() * 4);
-        memcpy(out.idx.data(), idx.data(), out.idx.size());
+        out.idx.resize(sc.idx.size() * 4);
+        memcpy(out.idx.data(), sc.idx.data(), out.idx.size());
     } else {
-        out.idx.resize(idx.size() * 2);
-        for (size_t i = 0; i < idx.size(); i++) { uint16_t s = (uint16_t)idx[i]; memcpy(&out.idx[i * 2], &s, 2); }
+        size_t ni = sc.idx.size();
+        out.idx.resize(ni * 2);
+        uint16_t* dst = reinterpret_cast<uint16_t*>(out.idx.data());
+        const uint32_t* src = sc.idx.data();
+        for (size_t i = 0; i < ni; i++) dst[i] = (uint16_t)src[i];
     }
 }
 
@@ -1704,26 +2259,45 @@ static Chunk uploadBaked(Baked& bk) {
 // The cells south of here are finished before the city itself is built (see World::generate)
 constexpr float EARLY_BAKE_Z = 2900;   // the first row of cells clear of SFO
 
+static bool isFarSouthKey(int key) {
+    if (key < 0) return false;
+    int base = key % LAYER_STRIDE;
+    return (base >= 0 && base < 800000 && WZ0 + (base / 1000) * CHUNK >= EARLY_BAKE_Z) ||
+           base == 900021 || base == 900031;
+}
+
 // Builders bake on worker threads and come back to this (the GL) thread for the GPU, nearly as soon as they are
 // ready, so the baked copy of the whole city is never in memory at once. Work can be added in batches: the cells
-// generation is done with early (startEarlyBake), then everything else (upload).
+// generation is done with early (startEarlyBakeStage), then everything else (upload). Far-south Peninsula/Menlo
+// chunks live in a low-priority queue (bgTodo) so workers always finish SF/bridges/water/backdrop/Oakland first.
 struct World::BakeJobs {
-    struct Item { MeshBuilder* mb; Baked bk; Chunk ch; };
+    struct Item {
+        MeshBuilder* mb = nullptr;
+        int key = -1;
+        bool isBg = false;
+        Baked bk;
+        Chunk ch;
+    };
     std::deque<Item> items;                          // this thread only (workers get pointers)
     std::unordered_map<const MeshBuilder*, Item*> of;
-    std::deque<Item*> todo;                          // waiting for a worker
-    std::vector<Item*> ready;                        // baked, waiting for the GPU
-    bool closed = false;                             // nothing more to come: idle workers leave
+    std::deque<Item*> todo;                          // high-priority foreground queue
+    std::deque<Item*> bgTodo;                        // low-priority far-south Peninsula/Menlo queue
+    std::vector<Item*> ready;                        // baked foreground items waiting for the GPU
+    std::deque<Item*> bgReady;                       // baked far-south items waiting for the GPU
+    bool closed = false;                             // shutdown: workers leave
+    unsigned targetWorkers = 0;                      // workers with wid >= targetWorkers park on cv
     std::mutex m;
     std::condition_variable work, done;
     std::vector<std::thread> th;
-    size_t uploaded = 0, verts = 0, uniq = 0, idxN = 0, packedV = 0, gpuBytes = 0;
+    size_t fgTotal = 0, fgUploaded = 0, bgTotal = 0, bgUploaded = 0;
+    size_t verts = 0, uniq = 0, idxN = 0, packedV = 0, gpuBytes = 0;
     int idx32 = 0, floatCh = 0;
 
     ~BakeJobs() {
         {
             std::lock_guard<std::mutex> lk(m);
             todo.clear();
+            bgTodo.clear();
         }
         close();
     }
@@ -1736,128 +2310,301 @@ struct World::BakeJobs {
         for (auto& t : th) t.join();
         th.clear();
     }
-    // queue these (biggest first so no thread is left with a big one at the end) and keep nt workers on the queue
-    void add(const World& w, std::vector<MeshBuilder*> mbs, unsigned nt) {
-        std::stable_sort(mbs.begin(), mbs.end(), [](const MeshBuilder* a, const MeshBuilder* b) { return a->count() > b->count(); });
+    void setWorkers(const World& w, unsigned want) {
+        if (want < 1) want = 1;
         {
             std::lock_guard<std::mutex> lk(m);
-            for (MeshBuilder* b : mbs) {
-                b->frozen = true;
-                items.push_back({b, {}, {}});
-                of[b] = &items.back();
-                todo.push_back(&items.back());
+            targetWorkers = want;
+            while (th.size() < want) {
+                unsigned wid = (unsigned)th.size();
+                th.emplace_back([this, pw = &w, wid] {
+                    BakeScratch sc;
+                    for (;;) {
+                        Item* it;
+                        {
+                            std::unique_lock<std::mutex> lk(m);
+                            work.wait(lk, [&] {
+                                if (closed) return true;
+                                if (wid >= targetWorkers) return false;
+                                return !todo.empty() || !bgTodo.empty();
+                            });
+                            if (closed) return;
+                            if (!todo.empty()) {
+                                it = todo.front();
+                                todo.pop_front();
+                            } else {
+                                it = bgTodo.front();
+                                bgTodo.pop_front();
+                            }
+                        }
+                        bakeChunk(*pw, *it->mb, it->bk, sc);
+                        std::lock_guard<std::mutex> lk(m);
+                        if (it->isBg) bgReady.push_back(it);
+                        else ready.push_back(it);
+                        done.notify_one();
+                    }
+                });
             }
         }
         work.notify_all();
-        while (th.size() < nt)
-            th.emplace_back([this, pw = &w] {
-                for (;;) {
-                    Item* it;
-                    {
-                        std::unique_lock<std::mutex> lk(m);
-                        work.wait(lk, [&] { return closed || !todo.empty(); });
-                        if (todo.empty()) return;
-                        it = todo.front();
-                        todo.pop_front();
-                    }
-                    bakeChunk(*pw, *it->mb, it->bk);
-                    std::lock_guard<std::mutex> lk(m);
-                    ready.push_back(it);
-                    done.notify_one();
-                }
-            });
     }
-    // to the GPU: what is baked so far, or (all) everything queued, waiting for it
-    void upload(bool all) {
+    // queue these (biggest first so no thread is left with a big one at the end) and keep nt workers active
+    void add(const World& w, std::vector<std::pair<MeshBuilder*, int>> mbs, bool isBg, unsigned nt) {
+        std::stable_sort(mbs.begin(), mbs.end(),
+                         [](const std::pair<MeshBuilder*, int>& a, const std::pair<MeshBuilder*, int>& b) {
+                             return a.first->count() > b.first->count();
+                         });
+        {
+            std::lock_guard<std::mutex> lk(m);
+            for (auto& kv : mbs) {
+                MeshBuilder* b = kv.first;
+                if (of.count(b)) continue;
+                b->frozen = true;
+                items.push_back({b, kv.second, isBg, {}, {}});
+                Item* it = &items.back();
+                of[b] = it;
+                if (isBg) { bgTodo.push_back(it); bgTotal++; }
+                else { todo.push_back(it); fgTotal++; }
+            }
+        }
+        setWorkers(w, nt);
+    }
+    void promoteBg() {
+        std::lock_guard<std::mutex> lk(m);
+        if (bgTodo.empty()) return;
+        while (!bgTodo.empty()) {
+            todo.push_back(bgTodo.front());
+            bgTodo.pop_front();
+        }
+        work.notify_all();
+    }
+    void recordAndUpload(Item* it) {
+        Baked& bk = it->bk;
+        verts += bk.in;
+        uniq += bk.verts;
+        idxN += bk.ch.count;
+        if (bk.ch.packed) packedV += bk.verts;
+        else floatCh++;
+        idx32 += bk.ch.idx32;
+        gpuBytes += bk.a.size() + bk.b.size() + bk.idx.size();
+        it->ch = uploadBaked(bk);
+        bk = Baked{};
+        if (it->isBg) bgUploaded++;
+        else fgUploaded++;
+    }
+    // to the GPU: foreground chunks ready so far, or (wait) all queued foreground chunks
+    void uploadFg(bool wait) {
         for (;;) {
             std::vector<Item*> now;
             {
                 std::unique_lock<std::mutex> lk(m);
-                if (all) done.wait(lk, [&] { return !ready.empty() || uploaded == items.size(); });
+                if (wait) done.wait(lk, [&] { return !ready.empty() || fgUploaded == fgTotal; });
                 now.swap(ready);
             }
-            for (Item* it : now) {
-                Baked& bk = it->bk;
-                verts += bk.in;
-                uniq += bk.verts;
-                idxN += bk.ch.count;
-                if (bk.ch.packed) packedV += bk.verts;
-                else floatCh++;
-                idx32 += bk.ch.idx32;
-                gpuBytes += bk.a.size() + bk.b.size() + bk.idx.size();
-                it->ch = uploadBaked(bk);
-                bk = Baked{};
-                uploaded++;
+            for (Item* it : now) recordAndUpload(it);
+            if (!wait || fgUploaded == fgTotal) return;
+        }
+    }
+    // to the GPU: wait for every queued chunk (both foreground and far-south)
+    void uploadAll() {
+        for (;;) {
+            std::vector<Item*> nowFg;
+            std::deque<Item*> nowBg;
+            {
+                std::unique_lock<std::mutex> lk(m);
+                done.wait(lk, [&] {
+                    return !ready.empty() || !bgReady.empty() || (fgUploaded == fgTotal && bgUploaded == bgTotal);
+                });
+                nowFg.swap(ready);
+                nowBg.swap(bgReady);
             }
-            if (!all || uploaded == items.size()) return;
+            for (Item* it : nowFg) recordAndUpload(it);
+            for (Item* it : nowBg) recordAndUpload(it);
+            if (fgUploaded == fgTotal && bgUploaded == bgTotal) return;
         }
     }
 };
 
-void World::startEarlyBake() {
-    std::vector<MeshBuilder*> list;
-    for (auto& kv : builders) {
-        int base = kv.first % LAYER_STRIDE;
-        if (base >= 0 && base < 800000 && WZ0 + (base / 1000) * CHUNK >= EARLY_BAKE_Z && kv.second.count() >= 3)
-            list.push_back(&kv.second);
+void World::startEarlyBakeStage(int stage) {
+    std::vector<std::pair<MeshBuilder*, int>> list;
+    if (stage == 0) {
+        if (!waterB.frozen && waterB.count() >= 3) list.push_back({&waterB, -1});
+        for (auto& kv : builders) {
+            if (kv.second.frozen || kv.second.count() < 3) continue;
+            int base = kv.first % LAYER_STRIDE;
+            if (base == 900020 || (base >= 800000 && base <= 899999))
+                list.push_back({&kv.second, kv.first});
+        }
+    } else if (stage == 1) {
+        for (auto& kv : builders) {
+            if (kv.second.frozen || kv.second.count() < 3) continue;
+            int base = kv.first % LAYER_STRIDE;
+            if ((base >= 900001 && base <= 900003) || (base >= 900011 && base <= 900013))
+                list.push_back({&kv.second, kv.first});
+        }
+    } else if (stage == 2) {
+        for (auto& kv : builders) {
+            if (kv.second.frozen || kv.second.count() < 3) continue;
+            if (isFarSouthKey(kv.first))
+                list.push_back({&kv.second, kv.first});
+        }
+    } else if (stage == 3) {
+        if (!waterB.frozen && waterB.count() >= 3) list.push_back({&waterB, -1});
+        for (auto& kv : builders) {
+            if (kv.second.frozen || kv.second.count() < 3) continue;
+            list.push_back({&kv.second, kv.first});
+        }
     }
-    for (MeshBuilder* b : list) b->frozen = true;   // from here on, a write to one stops the program
-    TraceLog(LOG_INFO, "SFSKATE: early bake of %zu chunks", list.size());
-    if (!earlyBake) return;   // freezeEarly alone: the headless checks, no GL
-    bake = std::make_unique<BakeJobs>();
-    bake->add(*this, list, std::max(2u, std::thread::hardware_concurrency()) - 1);   // this thread goes on generating
+    for (auto& kv : list) kv.first->frozen = true;   // from here on, a write to one stops the program
+    TraceLog(LOG_INFO, "SFSKATE: early bake stage %d of %zu chunks", stage, list.size());
+    if (!earlyBake || list.empty()) return;   // freezeEarly alone: the headless checks, no GL
+    if (!bake) bake = std::make_unique<BakeJobs>();
+    bool isBg = (stage == 2);
+    bake->add(*this, std::move(list), isBg, std::max(1u, std::max(2u, std::thread::hardware_concurrency()) - 1));
 }
 
-void World::uploadReady() { bake->upload(false); }
+void World::startEarlyBake() { startEarlyBakeStage(2); }
+
+void World::uploadReady() { if (bake) bake->uploadFg(false); }
 
 World::World() = default;
 World::~World() = default;
 
-void World::upload(const std::function<void()>& meanwhile) {
+static void initChunkMeta(const World& w, Chunk& ch, int key) {
+    // the cell's own square decides when a layer switches, so the detail and far layers trade places exactly
+    int base = key % LAYER_STRIDE;
+    ch.layer = key / LAYER_STRIDE;
+    ch.c0 = {ch.mn.x, ch.mn.z};
+    ch.c1 = {ch.mx.x, ch.mx.z};
+    if (base < 800000) {
+        ch.c0 = {WX0 + (base % 1000) * CHUNK, WZ0 + (base / 1000) * CHUNK};
+        ch.c1 = {ch.c0.x + CHUNK, ch.c0.y + CHUNK};
+    }
+    if (ch.layer == LAYER_FAR) {
+        auto it = w.folCellAt.find(base);
+        if (it != w.folCellAt.end()) ch.fol = it->second;
+    }
+}
+
+void World::upload(const std::function<void()>& meanwhile, bool asyncFarSouth) {
     // every chunk in map order (the draw order), including the ones baked early (frozen: emptied by their bake)
-    std::vector<MeshBuilder*> list, rest;
+    std::vector<MeshBuilder*> list;
     std::vector<int> keys;
+    std::vector<std::pair<MeshBuilder*, int>> fgRest, bgRest;
     for (auto& kv : builders)
         if (kv.second.frozen || kv.second.count() >= 3) { list.push_back(&kv.second); keys.push_back(kv.first); }
     list.push_back(&waterB);
     keys.push_back(-1);
     if (!bake) bake = std::make_unique<BakeJobs>();
-    for (MeshBuilder* b : list)
-        if (!bake->of.count(b)) rest.push_back(b);
-    size_t early = bake->uploaded;
+    for (size_t k = 0; k < list.size(); k++) {
+        if (bake->of.count(list[k])) continue;
+        if (asyncFarSouth && isFarSouthKey(keys[k])) bgRest.push_back({list[k], keys[k]});
+        else fgRest.push_back({list[k], keys[k]});
+    }
+    unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+    unsigned ntDuring = std::max(1u, nt - 1);
+    size_t early = bake->fgUploaded + bake->bgUploaded;
     // normals, ground heights, packing and dedup for every chunk in parallel; this thread hands each one to the GPU
     double bakeT0 = GetTime();
-    bake->add(*this, rest, std::max(2u, std::thread::hardware_concurrency()));
-    if (meanwhile) meanwhile();   // GL setup on this thread while the workers bake
+    if (!fgRest.empty()) bake->add(*this, std::move(fgRest), false, ntDuring);
+    if (!bgRest.empty()) bake->add(*this, std::move(bgRest), true, ntDuring);
+    if (!asyncFarSouth) bake->promoteBg();
+    if (bake->fgUploaded < bake->fgTotal || (!asyncFarSouth && bake->bgUploaded < bake->bgTotal))
+        bake->setWorkers(*this, ntDuring);
+    if (meanwhile) meanwhile();   // GL setup on this thread while nt-1 workers bake (leaves a core for shader compile)
     double upT0 = GetTime();
-    bake->upload(true);
-    bake->close();
-    TraceLog(LOG_INFO, "SFSKATE: bake and upload %.3fs (%.3fs after the renderer setup), %zu chunks uploaded during generation",
-             GetTime() - bakeT0, GetTime() - upT0, early);
-    for (size_t k = 0; k < list.size(); k++) {
-        Chunk ch = bake->of[list[k]]->ch;
-        if (list[k] == &waterB) { water = ch; continue; }
-        // the cell's own square decides when a layer switches, so the detail and far layers trade places exactly
-        int base = keys[k] % LAYER_STRIDE;
-        ch.layer = keys[k] / LAYER_STRIDE;
-        ch.c0 = {ch.mn.x, ch.mn.z};
-        ch.c1 = {ch.mx.x, ch.mx.z};
-        if (base < 800000) {
-            ch.c0 = {WX0 + (base % 1000) * CHUNK, WZ0 + (base / 1000) * CHUNK};
-            ch.c1 = {ch.c0.x + CHUNK, ch.c0.y + CHUNK};
-        }
-        if (ch.layer == LAYER_FAR) {
-            auto it = folCellAt.find(base);
-            if (it != folCellAt.end()) ch.fol = it->second;
-        }
+    if (bake->fgUploaded < bake->fgTotal || (!asyncFarSouth && bake->bgUploaded < bake->bgTotal))
+        bake->setWorkers(*this, nt);
+    auto emitChunk = [&](Chunk ch, int key, const MeshBuilder* mb) {
+        if (mb == &waterB) { water = ch; return; }
+        initChunkMeta(*this, ch, key);
         chunks.push_back(ch);
+    };
+    if (!asyncFarSouth) {
+        bake->uploadAll();
+        bake->close();
+        TraceLog(LOG_INFO, "SFSKATE: bake and upload %.3fs (%.3fs after the renderer setup), %zu chunks uploaded during generation",
+                 GetTime() - bakeT0, GetTime() - upT0, early);
+        for (size_t k = 0; k < list.size(); k++) emitChunk(bake->of[list[k]]->ch, keys[k], list[k]);
+        const BakeJobs& b = *bake;
+        TraceLog(LOG_INFO, "SFSKATE: %zu static vertices in %d chunks", b.verts, (int)chunks.size());
+        TraceLog(LOG_INFO, "SFSKATE: %zu unique vertices (%zu packed, %zu float in %d chunks), %zu indices (%d chunks 32-bit), %.0f MB on GPU",
+                 b.uniq, b.packedV, b.uniq - b.packedV, b.floatCh, b.idxN, b.idx32, b.gpuBytes / 1048576.0);
+        bake.reset();
+        builders.clear();
+        return;
+    }
+    bake->uploadFg(true);
+    TraceLog(LOG_INFO, "SFSKATE: foreground bake and upload %.3fs (%.3fs after the renderer setup), %zu early, %zu far-south deferred",
+             GetTime() - bakeT0, GetTime() - upT0, early, bake->bgTotal);
+    for (size_t k = 0; k < list.size(); k++) {
+        BakeJobs::Item* it = bake->of[list[k]];
+        if (!it->isBg) emitChunk(it->ch, keys[k], list[k]);
     }
     const BakeJobs& b = *bake;
-    TraceLog(LOG_INFO, "SFSKATE: %zu static vertices in %d chunks", b.verts, (int)chunks.size());
+    TraceLog(LOG_INFO, "SFSKATE: %zu static vertices in %d foreground chunks", b.verts, (int)chunks.size());
     TraceLog(LOG_INFO, "SFSKATE: %zu unique vertices (%zu packed, %zu float in %d chunks), %zu indices (%d chunks 32-bit), %.0f MB on GPU",
              b.uniq, b.packedV, b.uniq - b.packedV, b.floatCh, b.idxN, b.idx32, b.gpuBytes / 1048576.0);
+    if (bake->bgTotal == 0) {
+        bake->close();
+        bake.reset();
+        builders.clear();
+    } else {
+        bake->setWorkers(*this, 1);
+    }
+}
+
+void World::pumpBackgroundUpload(double budgetSec) {
+    if (!bake) return;
+    double t0 = GetTime();
+    for (;;) {
+        BakeJobs::Item* it = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(bake->m);
+            if (!bake->bgReady.empty()) {
+                it = bake->bgReady.front();
+                bake->bgReady.pop_front();
+            }
+        }
+        if (!it) break;
+        bake->recordAndUpload(it);
+        Chunk ch = it->ch;
+        initChunkMeta(*this, ch, it->key);
+        chunks.push_back(ch);
+        if (GetTime() - t0 >= budgetSec) break;
+    }
+    if (bake->bgUploaded == bake->bgTotal) {
+        size_t nBg = bake->bgTotal;
+        bake->close();
+        bake.reset();
+        builders.clear();
+        TraceLog(LOG_INFO, "SFSKATE: background far-south upload complete (%zu chunks)", nBg);
+    }
+}
+
+void World::finishBackgroundUpload() {
+    if (!bake) return;
+    unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+    bake->setWorkers(*this, nt);
+    while (bake->bgUploaded < bake->bgTotal) {
+        std::deque<BakeJobs::Item*> now;
+        {
+            std::unique_lock<std::mutex> lk(bake->m);
+            bake->done.wait(lk, [&] { return !bake->bgReady.empty() || bake->bgUploaded == bake->bgTotal; });
+            now.swap(bake->bgReady);
+        }
+        for (BakeJobs::Item* it : now) {
+            bake->recordAndUpload(it);
+            Chunk ch = it->ch;
+            initChunkMeta(*this, ch, it->key);
+            chunks.push_back(ch);
+        }
+    }
+    size_t nBg = bake->bgTotal;
+    bake->close();
     bake.reset();
     builders.clear();
+    TraceLog(LOG_INFO, "SFSKATE: background far-south upload complete (%zu chunks)", nBg);
 }
 
 // Packed chunks are placed by a per-chunk origin (w = 1: read the packed position); anything else drawn with these
@@ -1978,6 +2725,7 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
         if (d < INTERIOR_LOAD && !interiorMesh.count(i)) want.push_back({d, i});
     }
     std::sort(want.begin(), want.end());
+    BakeScratch sc;
     size_t k = 0;
     for (; k < want.size() && (k == 0 || GetTime() - t0 < budget); k++) {
         const InteriorSrc& s = interiorSrc[want[k].second];
@@ -1985,7 +2733,7 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
         RNG hr = s.hr;
         addHouseInterior(s.h, s.base, s.top, s.doorU, hr, &m);
         Baked bk;
-        bakeChunk(*this, m, bk);
+        bakeChunk(*this, m, bk, sc);
         Chunk ch = uploadBaked(bk);
         ch.layer = LAYER_INTERIOR;
         ch.c0 = {ch.mn.x, ch.mn.z};
@@ -2030,6 +2778,7 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
         fw.quit = false;
         for (unsigned t = 0; t < nt; t++)
             fw.th.emplace_back([this] {
+                BakeScratch sc;
                 for (;;) {
                     int i;
                     {
@@ -2042,7 +2791,7 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
                     MeshBuilder mbd;
                     meshFoliage(folPieces[i], mbd);
                     FolDone d{i, Baked{}, 0};
-                    bakeChunk(*this, mbd, d.bk);
+                    bakeChunk(*this, mbd, d.bk, sc);
                     d.ms = (GetTime() - b0) * 1000.0;
                     std::lock_guard<std::mutex> lk(fw.m);
                     fw.done.push_back(std::move(d));

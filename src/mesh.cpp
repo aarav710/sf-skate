@@ -24,7 +24,10 @@ void MeshBuilder::box(Vector3 mn, Vector3 mx, Color side, Color top, float ao, b
     Vector3 p[8];
     for (int i = 0; i < 8; i++)
         p[i] = {(i & 1) ? mx.x : mn.x, (i & 2) ? mx.y : mn.y, (i & 4) ? mx.z : mn.z};
+    signed char was = smooth;
+    if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
     hexa(p, side, top, ao, bottom);
+    smooth = was;
 }
 
 void MeshBuilder::obox(Vector3 c, Vector3 h, float yaw, float pitch, Color k) {
@@ -37,7 +40,10 @@ void MeshBuilder::obox(Vector3 c, Vector3 h, float yaw, float pitch, Color k) {
         float a = (i & 1) ? h.x : -h.x, b = (i & 2) ? h.y : -h.y, d = (i & 4) ? h.z : -h.z;
         p[i] = {c.x + f.x * a + u.x * b + r.x * d, c.y + f.y * a + u.y * b + r.y * d, c.z + f.z * a + u.z * b + r.z * d};
     }
+    signed char was = smooth;
+    if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
     hexa(p, k, k, 1.f, true);
+    smooth = was;
 }
 
 void MeshBuilder::beam(Vector3 a, Vector3 b, float w, float h, Color k) {
@@ -53,14 +59,54 @@ void MeshBuilder::beam(Vector3 a, Vector3 b, float w, float h, Color k) {
         float s = (i & 1) ? L : 0.f, uu = (i & 2) ? h * 0.5f : -h * 0.5f, rr = (i & 4) ? w * 0.5f : -w * 0.5f;
         p[i] = {a.x + f.x * s + u.x * uu + r.x * rr, a.y + f.y * s + u.y * uu + r.y * rr, a.z + f.z * s + u.z * uu + r.z * rr};
     }
+    signed char was = smooth;
+    if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
     hexa(p, k, k, 1.f, true);
+    smooth = was;
 }
 
 void MeshBuilder::prism(Vector3 b, int n, float r0, float r1, float height, Color side, Color top,
                         float rot, bool cap, float ao) {
     Color sb = scaleC(side, ao);
-    signed char was = smooth;
-    if (n >= 8) smooth = SMOOTH_ORGANIC;   // round columns, tanks and domes shade smoothly
+    if (n >= 8) {
+        // round columns, tanks and domes: analytical radial normals (tilted for tapered cones) and +Y cap
+        float dr = r0 - r1;
+        float sl = sqrtf(height * height + dr * dr);
+        float sr = sl > 1e-6f ? fabsf(height) / sl : 1.f;
+        float sy = sl > 1e-6f ? (height >= 0.f ? dr : -dr) / sl : 0.f;
+        signed char ny = (signed char)(sy * 126.f);
+        float c0 = cosf(rot), s0 = sinf(rot);
+        signed char nx0 = (signed char)(c0 * sr * 126.f), nz0 = (signed char)(s0 * sr * 126.f);
+        for (int i = 0; i < n; i++) {
+            float a1 = (i + 1 == n) ? rot : rot + TAU_F * (i + 1) / n;
+            float c1 = cosf(a1), s1 = sinf(a1);
+            signed char nx1 = (signed char)(c1 * sr * 126.f), nz1 = (signed char)(s1 * sr * 126.f);
+            Vector3 p0 = {b.x + c0 * r0, b.y, b.z + s0 * r0};
+            Vector3 p1 = {b.x + c1 * r0, b.y, b.z + s1 * r0};
+            Vector3 q0 = {b.x + c0 * r1, b.y + height, b.z + s0 * r1};
+            Vector3 q1 = {b.x + c1 * r1, b.y + height, b.z + s1 * r1};
+            if (r1 > 0.001f) {
+                vertNGiven(p0, sb, nx0, ny, nz0);
+                vertNGiven(p1, sb, nx1, ny, nz1);
+                vertNGiven(q1, side, nx1, ny, nz1);
+                vertNGiven(p0, sb, nx0, ny, nz0);
+                vertNGiven(q1, side, nx1, ny, nz1);
+                vertNGiven(q0, side, nx0, ny, nz0);
+            } else {
+                vertNGiven(p0, sb, nx0, ny, nz0);
+                vertNGiven(p1, sb, nx1, ny, nz1);
+                vertNGiven(q0, side, 0, height >= 0.f ? (signed char)126 : (signed char)-126, 0);
+            }
+            if (cap && r1 > 0.001f) {
+                Vector3 ctr = {b.x, b.y + height, b.z};
+                vertNGiven(q0, top, 0, 126, 0);
+                vertNGiven(q1, top, 0, 126, 0);
+                vertNGiven(ctr, top, 0, 126, 0);
+            }
+            c0 = c1; s0 = s1; nx0 = nx1; nz0 = nz1;
+        }
+        return;
+    }
     for (int i = 0; i < n; i++) {
         float a0 = rot + TAU_F * i / n, a1 = rot + TAU_F * (i + 1) / n;
         Vector3 p0 = {b.x + cosf(a0) * r0, b.y, b.z + sinf(a0) * r0};
@@ -71,28 +117,33 @@ void MeshBuilder::prism(Vector3 b, int n, float r0, float r1, float height, Colo
         else { vert(p0, sb); vert(p1, sb); vert(q0, side); }
         if (cap && r1 > 0.001f) tri(q0, q1, {b.x, b.y + height, b.z}, top);
     }
-    smooth = was;
 }
 
 void MeshBuilder::sphere(Vector3 c, float r, int rings, int segs, Color k, bool hemi) {
     int r0 = hemi ? rings / 2 : 0;
-    signed char was = smooth;
-    smooth = SMOOTH_ORGANIC;
     for (int i = r0; i < rings; i++) {
         float t0 = PI * i / rings - PI / 2, t1 = PI * (i + 1) / rings - PI / 2;
+        float ct0 = cosf(t0), st0 = sinf(t0), ct1 = cosf(t1), st1 = sinf(t1);
+        float cp0 = 1.f, sp0 = 0.f;
         for (int j = 0; j < segs; j++) {
-            float p0 = TAU_F * j / segs, p1 = TAU_F * (j + 1) / segs;
-            auto P = [&](float t, float p) {
-                return V3(c.x + r * cosf(t) * cosf(p), c.y + r * sinf(t), c.z + r * cosf(t) * sinf(p));
+            float p1 = TAU_F * (j + 1) / segs;
+            float cp1 = (j + 1 == segs) ? 1.f : cosf(p1), sp1 = (j + 1 == segs) ? 0.f : sinf(p1);
+            auto emit = [&](float ct, float st, float cp, float sp) {
+                float nx = ct * cp, ny = st, nz = ct * sp;
+                vertNGiven({c.x + r * nx, c.y + r * ny, c.z + r * nz}, k,
+                           (signed char)(nx * 126.f), (signed char)(ny * 126.f), (signed char)(nz * 126.f));
             };
-            quad(P(t0, p0), P(t0, p1), P(t1, p1), P(t1, p0), k);
+            emit(ct0, st0, cp0, sp0); emit(ct0, st0, cp1, sp1); emit(ct1, st1, cp1, sp1);
+            emit(ct0, st0, cp0, sp0); emit(ct1, st1, cp1, sp1); emit(ct1, st1, cp0, sp0);
+            cp0 = cp1; sp0 = sp1;
         }
     }
-    smooth = was;
 }
 
 void MeshBuilder::slab(float x0, float x1, float z0, float z1, float h0, float h1, int axis, float bottom,
                        Color top, Color side) {
+    signed char was = smooth;
+    if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
     // heights at the 4 top corners
     float a = h0, b = axis == 0 ? h1 : h0, cc = h1, d = axis == 0 ? h0 : h1;
     Vector3 t00 = {x0, a, z0}, t10 = {x1, b, z0}, t11 = {x1, cc, z1}, t01 = {x0, d, z1};
@@ -102,9 +153,12 @@ void MeshBuilder::slab(float x0, float x1, float z0, float z1, float h0, float h
     quad(b10, b11, t11, t10, side);
     quad(b11, b01, t01, t11, side);
     quad(b01, b00, t00, t01, side);
+    smooth = was;
 }
 
 void MeshBuilder::hip(float x0, float x1, float z0, float z1, float y, float rise, Color k) {
+    signed char was = smooth;
+    if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
     float dx = x1 - x0, dz = z1 - z0;
     if (dx >= dz) {
         float zm = (z0 + z1) / 2, a = x0 + dz / 2, b = x1 - dz / 2;
@@ -119,9 +173,12 @@ void MeshBuilder::hip(float x0, float x1, float z0, float z1, float y, float ris
         tri({x0, y, z0}, {x1, y, z0}, {xm, y + rise, a}, scaleC(k, 0.96f));
         tri({x1, y, z1}, {x0, y, z1}, {xm, y + rise, b}, scaleC(k, 0.96f));
     }
+    smooth = was;
 }
 
 void MeshBuilder::gable(float x0, float x1, float z0, float z1, float y, float rise, int axis, Color roof, Color wall) {
+    signed char was = smooth;
+    if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
     if (axis == 0) {
         float zm = (z0 + z1) * 0.5f;
         quad({x0, y, z0}, {x1, y, z0}, {x1, y + rise, zm}, {x0, y + rise, zm}, roof);
@@ -135,12 +192,14 @@ void MeshBuilder::gable(float x0, float x1, float z0, float z1, float y, float r
         tri({x0, y, z0}, {x1, y, z0}, {xm, y + rise, z0}, wall);
         tri({x0, y, z1}, {x1, y, z1}, {xm, y + rise, z1}, wall);
     }
+    smooth = was;
 }
 
 // ---------------------------------------------------------------- foliage
 static Vector3 unitV(Vector3 v) { float l = Vector3Length(v); return l < 1e-5f ? V3(0, 1, 0) : Vector3Scale(v, 1.f / l); }
 
 void MeshBuilder::leaf(Vector3 p, Vector3 n, float len, float width, float roll, Color k) {
+    k = withMat(k, M_FOLIAGE);
     n = unitV(n);
     Vector3 ref = fabsf(n.y) > 0.9f ? V3(1, 0, 0) : V3(0, 1, 0);
     Vector3 a = unitV(Vector3CrossProduct(n, ref));       // across the leaf face
@@ -163,7 +222,7 @@ void MeshBuilder::leaf(Vector3 p, Vector3 n, float len, float width, float roll,
 void MeshBuilder::leafCloud(Vector3 c, Vector3 rad, int count, float len, float width, Color base, RNG& rng, bool withCore, float autumn) {
     if (leafSrc || (detailB && detailB != this)) {   // leaves go to the detail layer; far away the canopy is a five-sided blob
         if (farB) {
-            Color k = scaleC(base, 0.9f);
+            Color k = withMat(scaleC(base, 0.9f), M_FOLIAGE);
             for (int j = 0; j < 5; j++) {
                 float a0 = TAU_F * j / 5, a1 = TAU_F * (j + 1) / 5;
                 Vector3 e0 = {cosf(a0), 0.1f, sinf(a0)}, e1 = {cosf(a1), 0.1f, sinf(a1)};
@@ -181,7 +240,7 @@ void MeshBuilder::leafCloud(Vector3 c, Vector3 rad, int count, float len, float 
         return;
     }
     // dark core: a low-poly ellipsoid inside so the canopy has depth
-    Color core = scaleC(base, 0.62f);
+    Color core = withMat(scaleC(base, 0.62f), M_FOLIAGE);
     int rings = 3, segs = 6;
     for (int i = 0; i < (withCore ? rings : 0); i++) {
         float t0 = PI * i / rings - PI / 2, t1 = PI * (i + 1) / rings - PI / 2;
@@ -242,23 +301,32 @@ void MeshBuilder::limb(Vector3 a, Vector3 b, float r0, float r1, Color k, int n)
     Vector3 f = Vector3Scale(d, 1.f / L);
     Vector3 ref = fabsf(f.y) > 0.95f ? V3(1, 0, 0) : V3(0, 1, 0);
     Vector3 u = unitV(Vector3CrossProduct(f, ref)), w = Vector3CrossProduct(f, u);
-    Color kb = scaleC(k, 0.8f);
-    signed char was = smooth;
-    smooth = SMOOTH_ORGANIC;
+    Vector3 nr0 = u;
+    signed char nx0 = (signed char)(nr0.x * 126.f), ny0 = (signed char)(nr0.y * 126.f), nz0 = (signed char)(nr0.z * 126.f);
     for (int i = 0; i < n; i++) {
-        float a0 = TAU_F * i / n, a1 = TAU_F * (i + 1) / n;
-        auto ring = [&](Vector3 base, float r, float ang) {
-            return Vector3Add(base, Vector3Add(Vector3Scale(u, cosf(ang) * r), Vector3Scale(w, sinf(ang) * r)));
-        };
+        float a1 = TAU_F * (i + 1) / n;
+        float c1 = (i + 1 == n) ? 1.f : cosf(a1), s1 = (i + 1 == n) ? 0.f : sinf(a1);
+        Vector3 nr1 = {u.x * c1 + w.x * s1, u.y * c1 + w.y * s1, u.z * c1 + w.z * s1};
+        signed char nx1 = (signed char)(nr1.x * 126.f), ny1 = (signed char)(nr1.y * 126.f), nz1 = (signed char)(nr1.z * 126.f);
+        Vector3 p0 = {a.x + nr0.x * r0, a.y + nr0.y * r0, a.z + nr0.z * r0};
+        Vector3 p1 = {a.x + nr1.x * r0, a.y + nr1.y * r0, a.z + nr1.z * r0};
+        Vector3 q1 = {b.x + nr1.x * r1, b.y + nr1.y * r1, b.z + nr1.z * r1};
+        Vector3 q0 = {b.x + nr0.x * r1, b.y + nr0.y * r1, b.z + nr0.z * r1};
         // bark: alternate facets slightly darker for a ridged look
         Color s = (i & 1) ? scaleC(k, 0.88f) : k;
-        quadC(ring(a, r0, a0), ring(a, r0, a1), ring(b, r1, a1), ring(b, r1, a0), scaleC(s, 0.85f), scaleC(s, 0.85f), s, s);
+        Color sb = scaleC(s, 0.85f);
+        vertNGiven(p0, sb, nx0, ny0, nz0);
+        vertNGiven(p1, sb, nx1, ny1, nz1);
+        vertNGiven(q1, s,  nx1, ny1, nz1);
+        vertNGiven(p0, sb, nx0, ny0, nz0);
+        vertNGiven(q1, s,  nx1, ny1, nz1);
+        vertNGiven(q0, s,  nx0, ny0, nz0);
+        nr0 = nr1; nx0 = nx1; ny0 = ny1; nz0 = nz1;
     }
-    smooth = was;
-    (void)kb;
 }
 
 void MeshBuilder::frond(Vector3 p, Vector3 dir, float len, float droop, Color k, RNG& rng) {
+    k = withMat(k, M_FOLIAGE);
     const int segs = 6;
     signed char was = smooth;
     smooth = SMOOTH_ORGANIC;
@@ -284,6 +352,8 @@ void MeshBuilder::frond(Vector3 p, Vector3 dir, float len, float droop, Color k,
 }
 
 void MeshBuilder::flower(Vector3 p, float h, Color petal, Color center, RNG& rng) {
+    signed char was = smooth;
+    if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
     Color stem = col(58, 112, 46);
     Vector3 top = {p.x + rng.range(-0.05f, 0.05f) * h, p.y + h, p.z + rng.range(-0.05f, 0.05f) * h};
     beam(p, top, 0.02f, 0.02f, stem);
@@ -304,4 +374,5 @@ void MeshBuilder::flower(Vector3 p, float h, Color petal, Color center, RNG& rng
         (void)a2;
     }
     box({top.x - 0.02f, top.y, top.z - 0.02f}, {top.x + 0.02f, top.y + 0.03f, top.z + 0.02f}, center);
+    smooth = was;
 }

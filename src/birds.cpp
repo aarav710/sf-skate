@@ -7,33 +7,40 @@ static float gullReach(const Bird& b) { return 25.f * 1.415f + b.radius * 1.25f 
 // Lift each gull's circle clear of anything it would cut through: the hills under it, and any building or deck in
 // the band it flies in (it rises and dips 3 m). Decks well above the band (a bridge it wheels under) stay overhead.
 static void clearGulls(std::vector<Bird>& birds, const World& w) {
-    std::vector<std::vector<int>> near(birds.size());
-    for (int k = 0; k < (int)w.plats.size(); k++) {
-        const Platform& pl = w.plats[k];
-        if (pl.kind != PK_BUILDING && pl.kind != PK_DECK) continue;
-        if (std::max(pl.h0, pl.h1) < 8.f) continue;   // lower than any gull flies
-        for (size_t i = 0; i < birds.size(); i++) {
-            const Bird& b = birds[i];
-            if (!b.gull) continue;
-            float cx = clampf(b.home.x, pl.x0, pl.x1), cz = clampf(b.home.z, pl.z0, pl.z1);
-            if (sq(cx - b.home.x) + sq(cz - b.home.z) < sq(gullReach(b))) near[i].push_back(k);
-        }
-    }
+    std::vector<int> near;
     for (size_t i = 0; i < birds.size(); i++) {
         Bird& b = birds[i];
         if (!b.gull) continue;
-        float R = gullReach(b), hill = -1e9f;
+        float R = gullReach(b), R2 = R * R, hill = -1e9f;
         for (float x = -R; x <= R; x += 8)
             for (float z = -R; z <= R; z += 8)
-                if (x * x + z * z <= R * R) hill = std::max(hill, w.terrain(b.home.x + x, b.home.z + z));
+                if (x * x + z * z <= R2) hill = std::max(hill, w.terrain(b.home.x + x, b.home.z + z));
         b.alt = std::max(b.alt, hill + 6.f);
+        near.clear();
+        if (!w.pgrid.empty()) {
+            int i0 = std::max((int)floorf((b.home.x - R - World::PG_X0) / World::PG_CELL), 0);
+            int i1 = std::min((int)floorf((b.home.x + R - World::PG_X0) / World::PG_CELL), w.pgW - 1);
+            int j0 = std::max((int)floorf((b.home.z - R - World::PG_Z0) / World::PG_CELL), 0);
+            int j1 = std::min((int)floorf((b.home.z + R - World::PG_Z0) / World::PG_CELL), w.pgH - 1);
+            for (int j = j0; j <= j1; j++)
+                for (int i = i0; i <= i1; i++)
+                    for (int k : w.pgrid[(size_t)j * w.pgW + i]) {
+                        const Platform& pl = w.plats[k];
+                        if (pl.kind != PK_BUILDING && pl.kind != PK_DECK) continue;
+                        if (std::max(pl.h0, pl.h1) < 8.f) continue;   // lower than any gull flies
+                        float cx = clampf(b.home.x, pl.x0, pl.x1), cz = clampf(b.home.z, pl.z0, pl.z1);
+                        if (sq(cx - b.home.x) + sq(cz - b.home.z) < R2) near.push_back(k);
+                    }
+            std::sort(near.begin(), near.end());
+            near.erase(std::unique(near.begin(), near.end()), near.end());
+        }
         // Raising it can bring the next roof into its band, so go round again, but only count a roof that actually
         // lifts it: in float, (top + 5) - 5 can come out a hair under top, so the roof it was just lifted over still
         // "overlaps" and would set the same altitude forever. Every lift is strictly higher and lands on one of the
-        // roofs' top + 5, so this ends within near[i].size() + 1 passes; the cap is only a backstop.
-        for (size_t pass = 0; pass <= near[i].size(); pass++) {
+        // roofs' top + 5, so this ends within near.size() + 1 passes; the cap is only a backstop.
+        for (size_t pass = 0; pass <= near.size(); pass++) {
             bool moved = false;
-            for (int k : near[i]) {
+            for (int k : near) {
                 const Platform& pl = w.plats[k];
                 float top = std::max(pl.h0, pl.h1);
                 if (pl.base < b.alt + 5.f && top > b.alt - 5.f && top + 5.f > b.alt) { b.alt = top + 5.f; moved = true; }

@@ -1,5 +1,6 @@
 #include "audio.h"
 #include <atomic>
+#include <thread>
 
 static std::atomic<float> aRoll{0}, aGrind{0}, aWind{0};
 // ambience levels set by the game each frame, read by the audio thread
@@ -265,53 +266,53 @@ static void loopCallback(void* buffer, unsigned int frames) {
     if (ph2 > 2 * PI * 100) ph2 = fmodf(ph2, 2 * PI);
 }
 
-static Sound makeSound(float dur, float (*gen)(float t, float& state, uint32_t& seed)) {
+static float rnd(uint32_t& s) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (s & 0xFFFF) / 32768.f - 1.f; }
+
+enum { SFX_POP, SFX_LAND, SFX_CLACK, SFX_BAIL, SFX_SPLASH, SFX_HONK, SFX_TOKEN, SFX_GULL, SFX_FLUTTER, SFX_BELL, SFX_COO, SFX_COUNT };
+static std::vector<short> gPcm[SFX_COUNT];
+static std::thread gSynthThread;
+static bool gSynthStarted = false;
+
+static void synthWave(int idx, float dur, float (*gen)(float t, float& state, uint32_t& seed)) {
     int n = (int)(dur * SR);
-    short* data = (short*)MemAlloc(n * sizeof(short));
+    std::vector<short> data(n);
     float state = 0;
     uint32_t seed = 777;
     for (int i = 0; i < n; i++) data[i] = (short)(clampf(gen((float)i / SR, state, seed), -1, 1) * 28000);
-    Wave w{(unsigned)n, SR, 16, 1, data};
-    Sound s = LoadSoundFromWave(w);
-    UnloadWave(w);
-    return s;
+    gPcm[idx] = std::move(data);
 }
 
-static float rnd(uint32_t& s) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (s & 0xFFFF) / 32768.f - 1.f; }
-
-void Sfx::init() {
-    InitAudioDevice();
-    ok = IsAudioDeviceReady();
-    if (!ok) return;
-    pop = makeSound(0.18f, [](float t, float& st, uint32_t& s) {
+// Pure C++ PCM synthesis (safe to run on a worker thread with no Raylib/OpenAL calls).
+static void synthAllWaves() {
+    synthWave(SFX_POP, 0.18f, [](float t, float& st, uint32_t& s) {
         st += (rnd(s) - st) * 0.5f;
         return (st * 0.8f * expf(-t * 60) + sinf(2 * PI * 140 * t) * expf(-t * 30) * 0.9f);
     });
-    land = makeSound(0.3f, [](float t, float& st, uint32_t& s) {
+    synthWave(SFX_LAND, 0.3f, [](float t, float& st, uint32_t& s) {
         st += (rnd(s) - st) * 0.25f;
         return (st * 0.9f * expf(-t * 25) + sinf(2 * PI * 70 * t) * expf(-t * 18));
     });
-    clack = makeSound(0.06f, [](float t, float& st, uint32_t& s) {
+    synthWave(SFX_CLACK, 0.06f, [](float t, float& st, uint32_t& s) {
         st += (rnd(s) - st) * 0.4f;
         return st * 0.5f * expf(-t * 90);
     });
-    bail = makeSound(0.8f, [](float t, float& st, uint32_t& s) {
+    synthWave(SFX_BAIL, 0.8f, [](float t, float& st, uint32_t& s) {
         st += (rnd(s) - st) * 0.12f;
         return (st * 1.5f * expf(-t * 4) + sinf(2 * PI * 55 * t) * expf(-t * 10) * 0.8f);
     });
-    splash = makeSound(1.2f, [](float t, float& st, uint32_t& s) {
+    synthWave(SFX_SPLASH, 1.2f, [](float t, float& st, uint32_t& s) {
         st += (rnd(s) - st) * (0.08f + 0.3f * expf(-t * 6));
         return st * 2.0f * expf(-t * 2.5f) * (1 - expf(-t * 80));
     });
-    honk = makeSound(0.45f, [](float t, float&, uint32_t&) {
+    synthWave(SFX_HONK, 0.45f, [](float t, float&, uint32_t&) {
         float a = fmodf(t * 415, 1.f) < 0.5f ? 1.f : -1.f, b = fmodf(t * 523, 1.f) < 0.5f ? 1.f : -1.f;
         return (a + b) * 0.22f * (t < 0.4f ? 1.f : (0.45f - t) * 20);
     });
-    token = makeSound(0.7f, [](float t, float&, uint32_t&) {
+    synthWave(SFX_TOKEN, 0.7f, [](float t, float&, uint32_t&) {
         float f = t < 0.12f ? 988 : 1319;
         return sinf(2 * PI * f * t) * 0.5f * expf(-t * 5) + sinf(2 * PI * f * 2 * t) * 0.15f * expf(-t * 8);
     });
-    gull = makeSound(0.9f, [](float t, float& ph, uint32_t& s) {   // "kee-ow, kyow": a falling cry, twice
+    synthWave(SFX_GULL, 0.9f, [](float t, float& ph, uint32_t& s) {   // "kee-ow, kyow": a falling cry, twice
         float syl = t < 0.42f ? t : t - 0.45f;
         if (syl < 0) return 0.f;
         float f = (t < 0.42f ? 1650.f : 1500.f) - 700.f * syl / 0.4f + 40.f * sinf(t * 180.f);
@@ -319,12 +320,12 @@ void Sfx::init() {
         float env = std::min(1.f, syl * 40.f) * std::max(0.f, 1.f - syl / 0.4f);
         return (sinf(ph) * 0.3f + sinf(ph * 2) * 0.18f + sinf(ph * 3) * 0.08f + rnd(s) * 0.04f) * env;
     });
-    flutter = makeSound(0.9f, [](float t, float& st, uint32_t& s) {   // a flock of wings clattering up
+    synthWave(SFX_FLUTTER, 0.9f, [](float t, float& st, uint32_t& s) {   // a flock of wings clattering up
         st += (rnd(s) - st) * 0.5f;
         float beat = 0.5f + 0.5f * sinf(t * TAU_F * 17.f);
         return st * beat * beat * 1.3f * expf(-t * 2.8f) * std::min(1.f, t * 60.f);
     });
-    bell = makeSound(1.3f, [](float t, float&, uint32_t&) {   // the cable car gripman's bell: "clang-clang ... clang-clang"
+    synthWave(SFX_BELL, 1.3f, [](float t, float&, uint32_t&) {   // the cable car gripman's bell: "clang-clang ... clang-clang"
         static const float hits[4] = {0.f, 0.17f, 0.5f, 0.67f};
         float o = 0;
         for (float h : hits) {
@@ -336,7 +337,7 @@ void Sfx::init() {
         }
         return o * 0.8f;
     });
-    coo = makeSound(1.2f, [](float t, float& lp, uint32_t& s) {   // a pigeon: a soft, throaty "hoo-oo-oo"
+    synthWave(SFX_COO, 1.2f, [](float t, float& lp, uint32_t& s) {   // a pigeon: a soft, throaty "hoo-oo-oo"
         static const float st[3] = {0.f, 0.32f, 0.62f}, ln[3] = {0.26f, 0.24f, 0.5f}, f[3] = {440.f, 400.f, 360.f};
         float o = 0;
         for (int k = 0; k < 3; k++) {
@@ -349,10 +350,39 @@ void Sfx::init() {
         lp += (o + rnd(s) * 0.05f - lp) * 0.2f;
         return lp * 0.5f;
     });
-    SetAudioStreamBufferSizeDefault(2048);
-    loop = LoadAudioStream(SR, 16, 1);
-    SetAudioStreamCallback(loop, loopCallback);
-    PlayAudioStream(loop);
+}
+
+static Sound uploadPcm(std::vector<short>& buf) {
+    Wave w{(unsigned)buf.size(), SR, 16, 1, buf.data()};
+    return LoadSoundFromWave(w);
+}
+
+void Sfx::startAsyncInit() {
+    if (gSynthStarted) return;
+    gSynthStarted = true;
+    gSynthThread = std::thread(synthAllWaves);
+}
+
+void Sfx::finishInit() {
+    if (!gSynthStarted) synthAllWaves();
+    else if (gSynthThread.joinable()) gSynthThread.join();
+    gSynthStarted = false;
+    InitAudioDevice();
+    ok = IsAudioDeviceReady();
+    if (ok) {
+        Sound* dst[SFX_COUNT] = {&pop, &land, &clack, &bail, &splash, &honk, &token, &gull, &flutter, &bell, &coo};
+        for (int i = 0; i < SFX_COUNT; i++) *dst[i] = uploadPcm(gPcm[i]);
+        SetAudioStreamBufferSizeDefault(2048);
+        loop = LoadAudioStream(SR, 16, 1);
+        SetAudioStreamCallback(loop, loopCallback);
+        PlayAudioStream(loop);
+    }
+    for (auto& buf : gPcm) std::vector<short>().swap(buf);
+}
+
+void Sfx::init() {
+    startAsyncInit();
+    finishInit();
 }
 
 void Sfx::setLevels(float roll, float grind, float wind) {
@@ -374,8 +404,12 @@ void Sfx::play(Sound& s, float vol, float pitch) {
 }
 
 void Sfx::shutdown() {
+    if (gSynthThread.joinable()) gSynthThread.join();
+    gSynthStarted = false;
+    for (auto& buf : gPcm) std::vector<short>().swap(buf);
     if (!ok) return;
     UnloadAudioStream(loop);
     for (Sound* s : {&pop, &land, &bail, &splash, &honk, &token, &clack, &gull, &flutter, &bell, &coo}) UnloadSound(*s);
     CloseAudioDevice();
+    ok = false;
 }

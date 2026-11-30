@@ -1,7 +1,8 @@
 #include "jetski.h"
 #include <algorithm>
 
-static const Color HULL[5] = {{240, 196, 40, 255}, {220, 60, 50, 255}, {50, 130, 210, 255}, {60, 190, 150, 255}, {236, 236, 240, 255}};
+static const Color HULL[5] = {col(240, 196, 40, M_CARPAINT), col(220, 60, 50, M_CARPAINT), col(50, 130, 210, M_CARPAINT),
+                              col(60, 190, 150, M_CARPAINT), col(236, 236, 240, M_CARPAINT)};
 
 // open water inside the playable area: moorings and rides both stay where the skater is allowed to be
 static bool openWater(const World& w, float x, float z) {
@@ -133,7 +134,8 @@ void JetSkis::update(float dt, const Input& in, bool boost, Player& p, const Wor
 }
 
 static void drawSki(const Vector3& pos, float yaw, float lean, float pitch, float bobT, int color, bool rider, float steerLean) {
-    Color body = HULL[color % 5], dark = {34, 36, 42, 255}, trim = {240, 240, 244, 255};
+    Color body = HULL[color % 5], dark = col(34, 36, 42), trim = col(240, 240, 244, M_CARPAINT);
+    Color barMetal = col(50, 54, 62, M_METAL), nozzle = col(130, 136, 146, M_METAL), glass = col(32, 48, 64, M_CARGLASS);
     float bobY = 0.05f + 0.04f * sinf(bobT * 2.1f + pos.x * 0.3f);
     rlPushMatrix();
     rlTranslatef(pos.x, pos.y + bobY, pos.z);
@@ -155,10 +157,10 @@ static void drawSki(const Vector3& pos, float yaw, float lean, float pitch, floa
     }
     DrawCube({-0.55f, 0.69f, 0}, 1.1f, 0.16f, 0.32f, dark);                 // seat
     DrawCube({0.45f, 0.73f, 0}, 0.5f, 0.26f, 0.5f, body);                   // console
-    DrawCylinderEx({0.45f, 0.84f, 0}, {0.5f, 1.12f, 0}, 0.04f, 0.04f, 6, dark); // steering column
-    DrawCube({0.5f, 1.14f, 0}, 0.06f, 0.05f, 0.62f, dark);                  // handlebar
-    DrawCube({0.72f, 0.95f, 0}, 0.04f, 0.3f, 0.34f, {150, 200, 230, 150});  // little windshield
-    DrawCylinderEx({-1.25f, 0.3f, 0}, {-1.5f, 0.3f, 0}, 0.13f, 0.1f, 8, {120, 124, 132, 255}); // jet nozzle
+    DrawCylinderEx({0.45f, 0.84f, 0}, {0.5f, 1.12f, 0}, 0.04f, 0.04f, 6, barMetal); // steering column
+    DrawCube({0.5f, 1.14f, 0}, 0.06f, 0.05f, 0.62f, barMetal);              // handlebar
+    DrawCube({0.72f, 0.95f, 0}, 0.04f, 0.3f, 0.34f, glass);                 // little windshield
+    DrawCylinderEx({-1.25f, 0.3f, 0}, {-1.5f, 0.3f, 0}, 0.13f, 0.1f, 8, nozzle); // jet nozzle
     if (rider) {
         Color skin = {214, 170, 134, 255}, vest = {235, 120, 40, 255}, pants = {40, 60, 120, 255}, cap = {200, 40, 40, 255};
         Vector3 hip = {-0.5f, 0.82f, 0}, shoulder = {-0.05f, 1.48f, 0};

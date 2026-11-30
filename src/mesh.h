@@ -32,9 +32,12 @@ template <class T> using BigVec = std::vector<T, OsAlloc<T>>;
 
 // Normals: each vertex carries 4 signed bytes. (0,0,0,w) asks World::upload() to derive a normal from the
 // triangles around it, smoothing across edges sharper than ~35 degrees (w = 0, boxy things stay crisp) or ~75
-// degrees (w = SMOOTH_ORGANIC: trunks, domes, fronds). w = NRM_EXPLICIT means the normal was given (terrain,
-// foliage that shades as a soft volume) and the shader uses it as is instead of flipping it toward the eye.
-enum : signed char { SMOOTH_CRISP = 0, SMOOTH_ORGANIC = 1, NRM_EXPLICIT = 127 };
+// degrees (w = SMOOTH_ORGANIC: trunks, domes, fronds), or using the triangle face normal directly without
+// neighbor smoothing (w = SMOOTH_FLAT: orthogonal 90-degree box/beam faces). w = NRM_GIVEN_AO means an analytical
+// normal was already computed (trunks, round columns, spheres): keep it, set w = 0, and compute contact shadow
+// without sorting/smoothing. w = NRM_EXPLICIT means the normal was given (terrain, foliage that shades as a soft
+// volume) and the shader uses it as is instead of flipping it toward the eye.
+enum : signed char { SMOOTH_CRISP = 0, SMOOTH_ORGANIC = 1, SMOOTH_FLAT = 2, NRM_GIVEN_AO = 126, NRM_EXPLICIT = 127 };
 
 // Colors and normals are stored as runs (4 bytes plus the index just past the run's last vertex): neighbouring
 // vertices mostly share them (a box face, a leaf, a whole building's "derive my normal"), so the whole city takes
@@ -88,6 +91,20 @@ struct MeshBuilder {
         float l = sqrtf(nn.x * nn.x + nn.y * nn.y + nn.z * nn.z);
         if (l < 1e-6f) { nn = {0, 1, 0}; l = 1; }
         signed char q[4] = {(signed char)(nn.x / l * 126), (signed char)(nn.y / l * 126), (signed char)(nn.z / l * 126), NRM_EXPLICIT};
+        addRun(n, q);
+    }
+    inline void vertNPre(Vector3 p, Color k, signed char nx, signed char ny, signed char nz) {
+        if (frozen) frozenWrite();
+        v.push_back(p.x); v.push_back(p.y); v.push_back(p.z);
+        addRun(c, &k);
+        signed char q[4] = {nx, ny, nz, NRM_EXPLICIT};
+        addRun(n, q);
+    }
+    inline void vertNGiven(Vector3 p, Color k, signed char nx, signed char ny, signed char nz) {
+        if (frozen) frozenWrite();
+        v.push_back(p.x); v.push_back(p.y); v.push_back(p.z);
+        addRun(c, &k);
+        signed char q[4] = {nx, ny, nz, NRM_GIVEN_AO};
         addRun(n, q);
     }
     void release() { BigVec<float>().swap(v); BigVec<MeshRun>().swap(c); BigVec<MeshRun>().swap(n); }

@@ -1,7 +1,38 @@
 #include "weather.h"
 
+static float puffNoise(float x, float y, int seed) {
+    int ix = (int)floorf(x), iy = (int)floorf(y);
+    float fx = x - ix, fy = y - iy;
+    fx = fx * fx * (3.f - 2.f * fx);
+    fy = fy * fy * (3.f - 2.f * fy);
+    float a = hash01(ix, iy, seed), b = hash01(ix + 1, iy, seed);
+    float c = hash01(ix, iy + 1, seed), d = hash01(ix + 1, iy + 1, seed);
+    return lerpf(lerpf(a, b, fx), lerpf(c, d, fx), fy);
+}
+
 void Weather::init() {
-    Image img = GenImageGradientRadial(64, 64, 0.f, {255, 255, 255, 255}, {255, 255, 255, 0});
+    constexpr int N = 64;
+    Image img = GenImageColor(N, N, BLANK);
+    Color* px = (Color*)img.data;
+    for (int y = 0; y < N; y++) {
+        for (int x = 0; x < N; x++) {
+            float u = (x + 0.5f) / N * 2.f - 1.f;
+            float v = (y + 0.5f) / N * 2.f - 1.f;
+            float r = sqrtf(u * u + v * v);
+            // Multi-octave domain-warped fBM for wispy curling manhole vapor
+            float wx = puffNoise(u * 2.1f + 3.7f, v * 2.1f + 1.9f, 11) - 0.5f;
+            float wy = puffNoise(u * 2.1f + 8.3f, v * 2.1f + 5.4f, 23) - 0.5f;
+            float sx = u * 2.4f + wx * 1.15f, sy = v * 2.4f + wy * 1.15f;
+            float fbm = puffNoise(sx, sy, 37) * 0.55f +
+                        puffNoise(sx * 2.1f + 4.2f, sy * 2.1f - 2.7f, 53) * 0.30f +
+                        puffNoise(sx * 4.3f - 1.5f, sy * 4.3f + 6.1f, 71) * 0.15f;
+            float radial = smooth01(1.0f, 0.12f, r + (fbm - 0.5f) * 0.36f);
+            float wisp = radial * radial * (0.45f + 0.85f * smooth01(0.22f, 0.78f, fbm));
+            float edge = smooth01(1.0f, 0.78f, r);   // guarantee zero alpha at quad border
+            unsigned char al = (unsigned char)clampf(wisp * edge * 255.f, 0.f, 255.f);
+            px[y * N + x] = {255, 255, 255, al};
+        }
+    }
     puff = LoadTextureFromImage(img);
     UnloadImage(img);
     SetTextureFilter(puff, TEXTURE_FILTER_BILINEAR);

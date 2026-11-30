@@ -8,7 +8,7 @@ const Color DECO[] = {col(226, 212, 182), col(206, 184, 142), col(198, 146, 112)
 const Color GRANITE[] = {col(112, 64, 58), col(94, 74, 64), col(72, 74, 82), col(130, 84, 70)};
 const Color BRICK[] = {col(150, 88, 70), col(172, 120, 96), col(132, 92, 80), col(186, 150, 118)};
 const Color GLASS[] = {col(72, 98, 124), col(98, 122, 142), col(62, 84, 96), col(120, 144, 160), col(86, 116, 112)};
-const Color COPPER = col(98, 154, 130), GILT = col(214, 176, 78), STEEL = col(150, 154, 160);
+const Color COPPER = col(98, 154, 130, M_METAL), GILT = col(214, 176, 78, M_METAL), STEEL = col(150, 154, 160, M_METAL);
 
 Color mat(Color c, unsigned char m) { return withMat(c, m); }
 }
@@ -18,8 +18,9 @@ enum { TK_DECO, TK_FACETED, TK_GLASS, TK_MIDCENTURY, TK_NEEDLE, TK_BRICK };
 
 void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r) {
     RNG tr(hashu((int)(x0 * 4), (int)(z0 * 4), 77));  // local variety; the global stream is left alone
-    float hmax = std::max(std::max(terrain(x0, z0), terrain(x1, z0)), std::max(terrain(x0, z1), terrain(x1, z1)));
-    float hmin = std::min(std::min(terrain(x0, z0), terrain(x1, z0)), std::min(terrain(x0, z1), terrain(x1, z1)));
+    float h00 = terrain(x0, z0), h10 = terrain(x1, z0), h01 = terrain(x0, z1), h11 = terrain(x1, z1);
+    float hmax = std::max(std::max(h00, h10), std::max(h01, h11));
+    float hmin = std::min(std::min(h00, h10), std::min(h01, h11));
     float W = x1 - x0, D = z1 - z0, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
     MeshBuilder& m = mb(cx, cz);
 
@@ -39,7 +40,7 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
     Color podC = kind == TK_BRICK ? BRICK[tr.irange(0, 3)] : kind == TK_FACETED ? scaleC(GRANITE[tr.irange(0, 3)], 1.1f) : DECO[tr.irange(0, 4)];
 
     auto box = [&](float ax0, float az0, float ax1, float az1, float ya, float yb, Color side, Color roof, bool solid) {
-        m.box({ax0, ya, az0}, {ax1, yb, az1}, side, roof, 1.f);
+        m.box({ax0, ya, az0}, {ax1, yb, az1}, side, roof.a == M_PLAIN ? withMat(roof, M_ROOF) : roof, 1.f);
         if (solid) addPlat({ax0, ax1, az0, az1, yb, yb, ya - 1.f, 0, PK_BUILDING});
     };
     // vertical piers on every face, on the shader's window grid (3.0 m cells; 1.6 m for curtain wall)
@@ -88,14 +89,14 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
         }
         // a window-washing rig
         float rx = ax0 + w * 0.2f, rz = az0 + d * 0.2f;
-        m.box({rx, y - (pent ? 0.f : 0.f), rz}, {rx + 2.4f, y + 0.5f, rz + 1.2f}, col(90, 92, 98), 1.f);
-        m.beam({rx + 1.2f, y + 0.5f, rz + 0.6f}, {rx + 3.2f, y + 2.4f, rz + 0.6f}, 0.2f, 0.2f, col(110, 112, 118));
+        m.box({rx, y - (pent ? 0.f : 0.f), rz}, {rx + 2.4f, y + 0.5f, rz + 1.2f}, col(90, 92, 98, M_METAL), 1.f);
+        m.beam({rx + 1.2f, y + 0.5f, rz + 0.6f}, {rx + 3.2f, y + 2.4f, rz + 0.6f}, 0.2f, 0.2f, col(110, 112, 118, M_METAL));
     };
 
     // ------------------------------------------------------------ podium
     {
         Color pc = mat(podC, M_OFFICE);
-        m.box({x0, hmin - 1.5f, z0}, {x1, y0, z1}, pc, col(112, 112, 114), 0.78f);
+        m.box({x0, hmin - 1.5f, z0}, {x1, y0, z1}, pc, col(112, 112, 114, M_ROOF), 0.78f);
         addPlat({x0, x1, z0, z1, y0, y0, hmin - 1.5f, 0, PK_BUILDING});
         float baseY = hmax;
         // dark storefront band along the street, a heavy cornice and pilasters
@@ -111,8 +112,8 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
         // an entrance canopy on the long side
         bool alongX = W >= D;
         float ce = (alongX ? cx : cz) + tr.range(-3.f, 3.f);
-        if (alongX) { m.box({ce - 3.5f, baseY + 4.6f, z0 - 3.2f}, {ce + 3.5f, baseY + 4.85f, z0}, col(70, 76, 84), 1.f); m.box({ce - 3.3f, baseY + 4.55f, z0 - 3.0f}, {ce + 3.3f, baseY + 4.6f, z0 - 0.2f}, col(255, 236, 190, M_EMISSIVE), 1.f); }
-        else { m.box({x0 - 3.2f, baseY + 4.6f, ce - 3.5f}, {x0, baseY + 4.85f, ce + 3.5f}, col(70, 76, 84), 1.f); m.box({x0 - 3.0f, baseY + 4.55f, ce - 3.3f}, {x0 - 0.2f, baseY + 4.6f, ce + 3.3f}, col(255, 236, 190, M_EMISSIVE), 1.f); }
+        if (alongX) { m.box({ce - 3.5f, baseY + 4.6f, z0 - 3.2f}, {ce + 3.5f, baseY + 4.85f, z0}, col(70, 76, 84, M_METAL), 1.f); m.box({ce - 3.3f, baseY + 4.55f, z0 - 3.0f}, {ce + 3.3f, baseY + 4.6f, z0 - 0.2f}, col(255, 236, 190, M_EMISSIVE), 1.f); }
+        else { m.box({x0 - 3.2f, baseY + 4.6f, ce - 3.5f}, {x0, baseY + 4.85f, ce + 3.5f}, col(70, 76, 84, M_METAL), 1.f); m.box({x0 - 3.0f, baseY + 4.55f, ce - 3.3f}, {x0 - 0.2f, baseY + 4.6f, ce + 3.3f}, col(255, 236, 190, M_EMISSIVE), 1.f); }
     }
 
     float ins = tr.range(1.5f, 3.2f);
@@ -179,7 +180,7 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
             top = yb;
             if (t == 2 || ax1 - ax0 < 14.f) break;
         }
-        m.hip(cx - (tx1 - tx0) * 0.12f, cx + (tx1 - tx0) * 0.12f, cz - (tz1 - tz0) * 0.12f, cz + (tz1 - tz0) * 0.12f, top, 4.5f, scaleC(gran, 1.2f));
+        m.hip(cx - (tx1 - tx0) * 0.12f, cx + (tx1 - tx0) * 0.12f, cz - (tz1 - tz0) * 0.12f, cz + (tz1 - tz0) * 0.12f, top, 4.5f, withMat(scaleC(gran, 1.2f), M_ROOF));
         roofClutter(tx0 + 4, tz0 + 4, tx1 - 4, tz1 - 4, top + 4.5f, false);
         break;
     }
@@ -191,12 +192,12 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
         if (lowWing) wx1 = tx0 + (tx1 - tx0) * 0.6f;
         box(wx0, tz0, wx1, tz1, y0, top, mat(g, M_GLASS), col(176, 180, 184), true);
         if (lowWing) box(wx1, tz0 + 2.f, tx1, tz1 - 2.f, y0, hmax + H * 0.55f, mat(scaleC(g, 1.08f), M_GLASS), col(150, 154, 158), true);
-        corners(wx0, tz0, wx1, tz1, y0, top, col(184, 186, 190), 0.9f);
-        piers(wx0, tz0, wx1, tz1, y0, top, col(178, 180, 186), 4.8f, 0.12f, 0.18f);
+        corners(wx0, tz0, wx1, tz1, y0, top, col(184, 186, 190, M_METAL), 0.9f);
+        piers(wx0, tz0, wx1, tz1, y0, top, col(178, 180, 186, M_METAL), 4.8f, 0.12f, 0.18f);
         // sloped crown
         float rise = tr.range(8.f, 15.f);
         bool alongZ = tr.chance(0.5f);
-        m.slab(wx0, wx1, tz0, tz1, top, top + rise, alongZ ? 1 : 0, top, col(190, 194, 198), mat(g, M_GLASS));
+        m.slab(wx0, wx1, tz0, tz1, top, top + rise, alongZ ? 1 : 0, top, col(190, 194, 198, M_METAL), mat(g, M_GLASS));
         glowBand(wx0, tz0, wx1, tz1, top - 0.1f, col(150, 200, 255)); // blue LED line at the base of the crown
         addPlat({wx0, wx1, tz0, tz1, top + rise * 0.5f, top + rise * 0.5f, top - 1.f, 0, PK_BUILDING});
         roofClutter(wx0, tz0, wx1, tz1, top + rise, false);
@@ -215,7 +216,7 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
         box(cx - pw / 2, cz - pd / 2, cx + pw / 2, cz + pd / 2, top, top + ph, col(176, 178, 182), col(132, 134, 138), false);
         if (tr.chance(0.55f)) { // helipad on the flat part of the roof
             float hx = tx0 + 5.5f, hz = tz0 + 5.5f;
-            m.prism({hx, top + 0.05f, hz}, 20, 5.f, 5.f, 0.2f, col(70, 72, 76), col(80, 82, 86), 0.f, true, 1.f);
+            m.prism({hx, top + 0.05f, hz}, 20, 5.f, 5.f, 0.2f, col(70, 72, 76), col(80, 82, 86, M_ROOF), 0.f, true, 1.f);
             for (int k = 0; k < 12; k++) { float a = k * TAU_F / 12.f; m.box({hx + cosf(a) * 4.8f - 0.18f, top + 0.2f, hz + sinf(a) * 4.8f - 0.18f}, {hx + cosf(a) * 4.8f + 0.18f, top + 0.5f, hz + sinf(a) * 4.8f + 0.18f}, col(120, 255, 160, M_EMISSIVE), 1.f); }
             m.box({hx - 1.8f, top + 0.26f, hz - 0.3f}, {hx + 1.8f, top + 0.3f, hz + 0.3f}, col(240, 240, 235), 1.f);
             m.box({hx - 1.8f, top + 0.26f, hz - 2.0f}, {hx - 1.2f, top + 0.3f, hz + 2.0f}, col(240, 240, 235), 1.f);
@@ -229,8 +230,8 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
         float rad = std::min(tx1 - tx0, tz1 - tz0) * 0.4f;
         Color g = GLASS[tr.irange(0, 4)];
         float shaftH = (top - y0) * 0.84f;
-        m.prism({cx, y0, cz}, 8, rad, rad * 0.86f, shaftH, mat(g, M_GLASS), col(190, 194, 198), 0.39f, false, 1.f);
-        m.prism({cx, y0 + shaftH, cz}, 8, rad * 0.86f, 0.f, top - y0 - shaftH + 6.f, mat(scaleC(g, 1.1f), M_GLASS), col(190, 194, 198), 0.39f, true, 1.f);
+        m.prism({cx, y0, cz}, 8, rad, rad * 0.86f, shaftH, mat(g, M_GLASS), col(190, 194, 198, M_METAL), 0.39f, false, 1.f);
+        m.prism({cx, y0 + shaftH, cz}, 8, rad * 0.86f, 0.f, top - y0 - shaftH + 6.f, mat(scaleC(g, 1.1f), M_GLASS), col(190, 194, 198, M_METAL), 0.39f, true, 1.f);
         for (int k = 1; k <= 3; k++) // ring ribs
             m.prism({cx, y0 + shaftH * k / 4.f, cz}, 8, rad * (1.f - 0.14f * k / 4.f) + 0.25f, rad * (1.f - 0.14f * k / 4.f) + 0.25f, 0.5f, col(190, 225, 255, M_EMISSIVE), col(190, 225, 255, M_EMISSIVE), 0.39f, true, 1.f);
         float a = rad * 0.72f;
@@ -259,10 +260,10 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
         float wx = cx + tr.range(-3.f, 3.f), wz = cz + tr.range(-3.f, 3.f);
         for (int i = 0; i < 4; i++) {
             float ux = wx + ((i & 1) ? 1.4f : -1.4f), uz = wz + ((i & 2) ? 1.4f : -1.4f);
-            m.beam({ux, yt, uz}, {ux, yt + 3.0f, uz}, 0.18f, 0.18f, col(70, 66, 62));
+            m.beam({ux, yt, uz}, {ux, yt + 3.0f, uz}, 0.18f, 0.18f, col(70, 66, 62, M_METAL));
         }
-        m.prism({wx, yt + 3.0f, wz}, 10, 2.1f, 2.1f, 3.6f, col(122, 90, 62), col(96, 72, 50), 0.f, true, 1.f);
-        m.prism({wx, yt + 6.6f, wz}, 10, 2.25f, 0.f, 1.3f, col(86, 66, 48), col(86, 66, 48), 0.f, true, 1.f);
+        m.prism({wx, yt + 3.0f, wz}, 10, 2.1f, 2.1f, 3.6f, col(122, 90, 62, M_WOOD), col(96, 72, 50, M_WOOD), 0.f, true, 1.f);
+        m.prism({wx, yt + 6.6f, wz}, 10, 2.25f, 0.f, 1.3f, col(86, 66, 48, M_ROOF), col(86, 66, 48, M_ROOF), 0.f, true, 1.f);
         // a painted rooftop sign
         m.box({bx0 + 2.f, yt + 0.0f, cz - 0.15f}, {bx0 + 9.f, yt + 3.0f, cz + 0.15f}, col(255, 200, 120, M_EMISSIVE), 1.f);
         top = yt;

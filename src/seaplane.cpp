@@ -367,18 +367,20 @@ void Seaplanes::stunts(float dt, float pin, float rin, float dPitch, float dRoll
 
 // A floatplane: high wing on struts, two floats, a radial nose and a spinning prop. pos is the water line.
 static void drawPlane(Vector3 pos, Quaternion att, float prop, Color body, bool people, int seed) {
-    Color wht = {238, 238, 234, 255}, dark = {40, 42, 48, 255}, glass = {120, 160, 190, 255}, strut = {150, 152, 158, 255};
+    body = withMat(body, M_CARPAINT);
+    Color wht = col(238, 238, 234, M_CARPAINT), flt = col(224, 228, 234, M_METAL);
+    Color dark = col(46, 50, 58, M_METAL), glass = col(32, 46, 62, M_CARGLASS), strut = col(158, 162, 170, M_METAL);
     rlPushMatrix();
     rlTranslatef(pos.x, pos.y, pos.z);
     Vector3 ax; float an;
     QuaternionToAxisAngle(att, &ax, &an);
     rlRotatef(an * RAD2DEG, ax.x, ax.y, ax.z);    // yaw about Y, then pitch about z, then roll about x (positive: right wing down), or any attitude
     for (int s = -1; s <= 1; s += 2) {
-        DrawCube({0, 0.35f, s * 1.4f}, 5.4f, 0.5f, 0.55f, wht);                     // float
+        DrawCube({0, 0.35f, s * 1.4f}, 5.4f, 0.5f, 0.55f, flt);                     // float
         rlPushMatrix();
         rlTranslatef(2.85f, 0.45f, s * 1.4f);
         rlRotatef(20, 0, 0, 1);
-        DrawCube({0, 0, 0}, 0.7f, 0.32f, 0.5f, wht);                                // float bow, turned up
+        DrawCube({0, 0, 0}, 0.7f, 0.32f, 0.5f, flt);                                // float bow, turned up
         rlPopMatrix();
         DrawCube({0, 0.62f, s * 1.4f}, 5.0f, 0.06f, 0.6f, body);                    // stripe
         DrawCylinderEx({1.2f, 0.6f, s * 1.4f}, {1.0f, 1.6f, s * 0.45f}, 0.05f, 0.05f, 4, strut);
@@ -400,7 +402,7 @@ static void drawPlane(Vector3 pos, Quaternion att, float prop, Color body, bool 
     rlTranslatef(3.28f, 2.05f, 0);
     DrawCube({0, 0, 0}, 0.2f, 0.22f, 0.22f, dark);
     rlRotatef(prop * RAD2DEG, 1, 0, 0);
-    DrawCube({0.05f, 0, 0}, 0.05f, 2.3f, 0.16f, {60, 60, 64, 255});
+    DrawCube({0.05f, 0, 0}, 0.05f, 2.3f, 0.16f, col(70, 72, 78, M_METAL));
     rlPopMatrix();
     if (people) {   // pilot and a couple of passengers at the windows
         static const Color SKIN[] = {{240, 205, 175, 255}, {214, 170, 134, 255}, {170, 120, 85, 255}, {120, 80, 55, 255}};

@@ -177,7 +177,10 @@ struct World {
     ~World();
     // ---- generation ----
     void generate(void (*progress)(const char*, float));
-    void upload(const std::function<void()>& meanwhile = {});   // runs meanwhile() on this thread during the bake
+    // runs meanwhile() on this thread during the bake; asyncFarSouth lets far-south Peninsula/Menlo chunks finish in background
+    void upload(const std::function<void()>& meanwhile = {}, bool asyncFarSouth = false);
+    void pumpBackgroundUpload(double budgetSec);
+    void finishBackgroundUpload();
     // slim: position and color only (the far pass)
     void drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim);
     void drawWater(const Shader& sh, bool slim);
@@ -238,8 +241,11 @@ struct World {
     int zoneFlags(float x, float z, bool strict) const;
 
     // ---- data ----
+    static constexpr float PG_CELL = 24.f;
+    static constexpr float PG_X0 = PX0 - 100, PG_Z0 = PZ0 - 100;
     std::vector<float> hf; int hfW = 0, hfH = 0;
     std::vector<float> hf2; int hf2W = 0, hf2H = 0;  // detailed terrain around Menlo Park
+    std::vector<float> hf3; int hf3W = 0, hf3H = 0;  // Peninsula & Woodside gap cache (avoids analyticHeight fallbacks)
     // trees counted per 25 m cell (for the rustle of leaves and the birdsong around you)
     std::unordered_map<int, int> treeCells;
     float treesNear(float x, float z) const;   // trees within about 35 m, weighted toward the closest
@@ -306,13 +312,15 @@ struct World {
     MeshBuilder waterB;
     std::unordered_map<int, std::vector<LeafSrc>> leafScratch;   // per cell key, as generated
     bool keepFoliageMesh = false;    // also mesh the leaves into the detail layer while generating (headless checks)
-    // bake the far south (the Peninsula and Menlo Park) on worker threads as soon as generation is done with it, and
-    // hand it to the GPU between generation steps: needs a GL context on the thread that calls generate()
+    // bake finished regions on worker threads as soon as generation is done with them, and hand them to the GPU
+    // between generation steps: needs a GL context on the thread that calls generate()
     bool earlyBake = false;
     bool freezeEarly = false;   // headless checks: mark those cells done at the same point, without baking them
+    bool deferMap = false;      // let main.cpp run buildMap() concurrently with upload()
     int layer = LAYER_MAIN;          // which layer mb() builds into
     MeshBuilder& mb(float x, float z);
     MeshBuilder& mbKey(int key) { return builders[key]; }
+    void buildMap();
 
 private:
     void buildHeightfield();
@@ -332,7 +340,6 @@ private:
     void buildParks();
     void buildAlcatraz();
     void buildSkateSpots();
-    void buildMap();
     void buildMapImage(Image& img, float X0, float Z0, float X1, float Z1, float RES);
     void layMenloGrid();   // the town's street grid, laid before Caltrain so its platforms can stop short of the streets
     void buildCaltrain();
@@ -369,9 +376,10 @@ private:
     float deckHeightAt(const std::vector<Vector2>& prof, float s) const;
 
     struct BakeJobs;
-    void startEarlyBake();   // freeze (and with earlyBake, bake) the cells nothing more will be built in
-    void uploadReady();      // hand what is baked so far to the GPU
-    std::unique_ptr<BakeJobs> bake;   // declared after builders, so its threads are stopped before they go
+    void startEarlyBake();              // Peninsula/Menlo Park (z >= 2900)
+    void startEarlyBakeStage(int stage); // 0: backdrop+water+seabed, 1: bridges, 2: Peninsula/Menlo, 3: all remaining after parks
+    void uploadReady();                 // hand what is baked so far to the GPU
+    std::unique_ptr<BakeJobs> bake;     // declared after builders, so its threads are stopped before they go
 };
 
 // Zone flags

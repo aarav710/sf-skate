@@ -1,7 +1,12 @@
 CXX      ?= clang++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter
 CXXFLAGS += $(shell pkg-config --cflags raylib)
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
 LDFLAGS  += $(shell pkg-config --libs raylib) -framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo
+else
+LDFLAGS  += $(shell pkg-config --libs raylib) -lGL -lm -lpthread -ldl -lrt -lX11
+endif
 
 SRC := $(wildcard src/*.cpp)
 OBJ := $(SRC:src/%.cpp=build/%.o)

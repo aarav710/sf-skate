@@ -16,8 +16,14 @@
 #include <cstdio>
 #include <chrono>
 #include <thread>
+#ifdef __APPLE__
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
+#else
+#define GL_GLEXT_PROTOTYPES
+#include <GL/gl.h>
+#include <GL/glext.h>
+#endif
 
 // ---------------------------------------------------------------- frame pacing
 // "Max" (the default): vsync alone paces frames. (macOS's OpenGL vsync lets up to two frames through per display
@@ -100,6 +106,10 @@ static Vector3 gMapFocus; // where the maps are centred (the skater, or the trai
 static const MapView& curMap() { return gMaps[gMapFocus.z > 3400 ? 1 : 0]; }
 
 static void loadingScreen(const char* msg, float frac) {
+    static double lastDraw = -1.0;
+    double now = GetTime();
+    if (frac > 0.f && frac < 0.98f && lastDraw >= 0.0 && now - lastDraw < 0.05) return;
+    lastDraw = now;
     BeginDrawing();
     ClearBackground({18, 22, 30, 255});
     int w = GetScreenWidth(), h = GetScreenHeight();
@@ -278,18 +288,34 @@ static void airTraffic(float t, Jet out[2]) {
 // ---------------------------------------------------------------- main
 int main() {
     // no MSAA on the window itself: the 3D scene is drawn multisampled into its own target (see render.cpp)
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
+    // keep vsync off during loading so progress draws never stall on display refreshes; re-enabled before the loop
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
     InitWindow(1600, 900, "SF Skate");
     SetWindowFocused();   // take the keyboard from the terminal that launched us (see the first-frame note below)
     SetTargetFPS(0);   // no raylib frame limiter: see "frame pacing" above
     updateFramePeriod();
-    S.init();
+    double startT0 = GetTime();
+    S.startAsyncInit();   // synthesize procedural PCM sounds on a background thread while the city generates
 
     loadingScreen("Starting up", 0);
     double genT0 = GetTime();
-    W.earlyBake = true;   // bake and upload the Peninsula while the city is generated (the GL context is up)
+    W.earlyBake = true;   // bake and upload finished regions while the city is generated (the GL context is up)
+    W.deferMap = true;    // build minimap concurrently with GPU upload
     W.generate(loadingScreen);
     TraceLog(LOG_INFO, "SFSKATE: generated in %.2fs", GetTime() - genT0);
+
+    bool asyncFarSouth = getenv("SFSKATE_BAKEHASH") == nullptr;
+    bool manyCores = std::thread::hardware_concurrency() >= 4;
+    std::thread actorsTh;
+    auto runActors = [&] {
+        T.init(W);
+        JS.place(W);
+        SP.place(W);
+        GO.init(W);
+        BI.init(W);
+    };
+    if (manyCores) actorsTh = std::thread(runActors);
+
     W.upload([] {   // shaders and render targets don't need the world: set them up while its meshes bake
         if (getenv("SFSKATE_QUALITY")) R.quality = clampf((float)atoi(getenv("SFSKATE_QUALITY")), 0, 2); // test hook
         double rT0 = GetTime();
@@ -297,30 +323,54 @@ int main() {
         inst::init();
         TraceLog(LOG_INFO, "SFSKATE: renderer init in %.3fs", GetTime() - rT0);
         WX.init();
-    });
+    }, asyncFarSouth);
     if (getenv("SFSKATE_BAKEHASH")) bakeHash(getenv("SFSKATE_BAKEHASH")); // test hook
+
+    // Build minimap and (on 2-core CPUs) actors concurrently right after foreground upload finishes so R.init isn't starved
+    std::thread mapTh([&] { W.buildMap(); });
+    if (!manyCores) runActors();
     // raylib's default render batch has a single vertex buffer, so the HUD's first draw after the 3D scene waited
     // ~11 ms a frame for the GPU to finish reading it. With 8 buffers in rotation the CPU fills one while the GPU
     // still reads the others. (Made after inst::init, whose mesh capture switches batches; see inst::setFrameBatch.)
     rlRenderBatch frameBatch = rlLoadRenderBatch(8, 8192);   // 8192 quads per buffer, as in raylib's default
     rlSetRenderBatchActive(&frameBatch);
     inst::setFrameBatch(&frameBatch);
+
+    // soft radial contact shadow texture for the skater (32x32 Gaussian falloff, <0.1 ms)
+    Texture2D softShadowTex{};
+    {
+        Image img = GenImageColor(32, 32, {0, 0, 0, 0});
+        Color* px = (Color*)img.data;
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) {
+                float dx = (x + 0.5f) / 16.f - 1.f, dy = (y + 0.5f) / 16.f - 1.f;
+                float r2 = dx * dx + dy * dy;
+                float a = r2 < 1.f ? expf(-r2 * 3.2f) * (1.f - r2) : 0.f;
+                px[y * 32 + x] = {0, 0, 0, (unsigned char)clampf(a * 255.f, 0.f, 255.f)};
+            }
+        softShadowTex = LoadTextureFromImage(img);
+        UnloadImage(img);
+        SetTextureFilter(softShadowTex, TEXTURE_FILTER_BILINEAR);
+    }
+
+    mapTh.join();
     gMaps[0] = {LoadTextureFromImage(W.mapImg), -1700, -3300, 4};
     gMaps[1] = {LoadTextureFromImage(W.mapImg2), 1000, 8500, 4};
+    UnloadImage(W.mapImg);  W.mapImg = {};
+    UnloadImage(W.mapImg2); W.mapImg2 = {};
     for (auto& m : gMaps) SetTextureFilter(m.tex, TEXTURE_FILTER_BILINEAR);
-    loadingScreen("Waking up the city", 0.98f);
-    T.init(W);
-    JS.place(W);
-    SP.place(W);
+
+    if (actorsTh.joinable()) actorsTh.join();
+    S.finishInit();
+    SetWindowState(FLAG_VSYNC_HINT);
+
     TraceLog(LOG_INFO, "SFSKATE: %d seaplanes moored", (int)SP.moored.size());
     if (getenv("SFSKATE_SKI")) for (auto& s : SP.moored) TraceLog(LOG_INFO, "SFSKATE: seaplane at %.0f,%.0f yaw %.2f", s.pos.x, s.pos.z, s.yaw); // test hook
-    GO.init(W);
     TraceLog(LOG_INFO, "SFSKATE: %d gondola lines, %d cabins", (int)W.gondolas.size(), (int)GO.cabins.size());
     if (getenv("SFSKATE_SKI")) for (auto& g : W.gondolas) TraceLog(LOG_INFO, "SFSKATE: gondola from %.0f,%.0f len %.0f", g.path[0].x, g.path[0].z, g.len);
     TraceLog(LOG_INFO, "SFSKATE: %d jet skis moored along the shore", (int)JS.skis.size());
     if (getenv("SFSKATE_SKI")) for (auto& s : JS.skis) TraceLog(LOG_INFO, "SFSKATE: ski at %.0f,%.0f yaw %.2f", s.pos.x, s.pos.z, s.yaw); // test hook
 
-    BI.init(W);
     if (getenv("SFSKATE_RAIN")) WX.raining = true, WX.rain = WX.wet = 1; // test hook: start in the rain
     const Shader& sh = R.city;
     rlDisableBackfaceCulling();
@@ -349,14 +399,6 @@ int main() {
     int pickIdx = 0;
     const char* lastDistrict = "";
     float districtT = 0;
-    std::vector<Vector3> stars;
-    {
-        RNG r(5);
-        for (int i = 0; i < 400; i++) {
-            float a = r.range(0, TAU_F), e = asinf(r.range(0.05f, 1.0f));
-            stars.push_back({cosf(a) * cosf(e), sinf(e), sinf(a) * cosf(e)});
-        }
-    }
     float titleT = 0, landKick = 0, squeezeYaw = 0;
     float airT = 0;   // clock for the SFO jets and the AirTrain: stands still while paused, on the map or in the picker
     if (getenv("SFSKATE_NIGHT")) preset = 2; // test hook: start at night
@@ -374,8 +416,8 @@ int main() {
     }
     int atFrame = 0, atSpot = -1;
     double atFpsSum = 0; int atFpsN = 0;
-    TraceLog(LOG_INFO, "SFSKATE: world ready. chunks=%d platforms=%d rails=%d cars=%d peds=%d",
-             (int)W.chunks.size(), (int)W.plats.size(), (int)W.rails.size(), (int)T.cars.size(), (int)T.peds.size());
+    TraceLog(LOG_INFO, "SFSKATE: world ready in %.2fs. chunks=%d platforms=%d rails=%d cars=%d peds=%d",
+             GetTime() - startT0, (int)W.chunks.size(), (int)W.plats.size(), (int)W.rails.size(), (int)T.cars.size(), (int)T.peds.size());
 
     while (!WindowShouldClose()) {
         float dt = std::min(GetFrameTime(), 1.f / 30.f);
@@ -438,6 +480,7 @@ int main() {
             if (SP.riding) { SP.riding = false; SP.cur = -1; }
         };
         auto startAt = [&](int idx) {
+            if (W.spots[idx].pos.z > 2400.f) W.finishBackgroundUpload();
             justStarted = true;
             leaveVehicles();
             P.spawn(W.spots[idx].pos, W.spots[idx].yaw);
@@ -1017,6 +1060,7 @@ int main() {
         look.roll = sky.roll;
         look.fogH = heavyFog ? 70.f : 300.f - 120.f * rainK;
         look.wet = WX.wet;
+        look.skyTop = heavyFog ? Vector3Lerp(lit.top, fogC, 0.7f) : lit.top;
         R.setLook(look);
         // street lamps: at night every lamp whose pool of light can show on screen lights the street, out to
         // LAMP_END from the camera. A lamp lights up to LAMP_REACH around it (lampLight() in the shader), so the ones
@@ -1063,6 +1107,10 @@ int main() {
             }
             R.setLamps(lamps, m);
         }
+
+        // finish any background far-south Peninsula/Menlo Park chunk uploads smoothly (or immediately if heading south)
+        if (cam.position.z > 2400.f || ride.on) W.finishBackgroundUpload();
+        else W.pumpBackgroundUpload(4e-3);
 
         // house rooms near the camera: a millisecond or two of meshing a frame, nearest first
         {
@@ -1119,8 +1167,9 @@ int main() {
                 R.beginCascade(k);
                 W.drawCasters(R.lightView[k], R.half[k], 2600.f, R.depth);
                 BeginShaderMode(R.depth);
-                Vector3 c = Vector3Add(cam.position, Vector3Scale(Vector3Normalize({camFwd.x, 0, camFwd.z}), k == 0 ? 38.f : 150.f));
-                T.drawCasters(c, k == 0 ? 75.f : 230.f, k == 0 ? 60.f : 0.f);
+                float ahead = k == 0 ? (nc == 1 ? 70.f : 38.f) : 150.f;
+                Vector3 c = Vector3Add(cam.position, Vector3Scale(Vector3Normalize({camFwd.x, 0, camFwd.z}), ahead));
+                T.drawCasters(c, k == 0 ? (nc == 1 ? 115.f : 75.f) : 230.f, k == 0 ? 60.f : 0.f);
                 T.drawTrains(W, cam.position);
                 GO.draw(W, cam.position);
                 if (k == 0) {
@@ -1141,7 +1190,7 @@ int main() {
         }
         R.beginScene(toColor(fogC));
         {
-            // the sky: gradient, haze, sun or moon, clouds (see render.cpp)
+            // the sky: Rayleigh/Mie scattering, haze, sun or moon, procedural stars, volumetric-feel clouds (see render.cpp)
             float fogK = clampf((fogDen - 0.00011f) / (0.0022f - 0.00011f), 0, 1);
             SkyLook sl;
             sl.fwd = camFwd;
@@ -1158,15 +1207,6 @@ int main() {
             sl.rain = rainK;
             sl.fogK = fogK;
             R.drawSky(sl);
-            // stars on clear nights, hidden behind the clouds
-            if (rainK < 0.5f && sky.night > 0.6f && !heavyFog)
-                for (auto& st : stars) {
-                    if (Vector3DotProduct(st, camFwd) < 0.2f) continue;
-                    float a = (150 + (int)(st.x * 1000) % 100) * (1.f - R.cloudAt(st));
-                    if (a < 8) continue;
-                    Vector2 p = GetWorldToScreen(Vector3Add(cam.position, Vector3Scale(st, 1000)), cam);
-                    DrawPixelV(p, {255, 255, 240, (unsigned char)a});
-                }
         }
 
         // everything opaque draws with the city shader, which writes the bloom mask into alpha
@@ -1244,13 +1284,26 @@ int main() {
         SP.drawFx();
         WX.drawSteam(cam, W, now, sky.night);
         WX.drawRain(cam, W, now, sky.night, R.quality);
-        // a soft contact blob under the skater helps judge landings (the sun's shadow can fall far away)
+        // a soft contact shadow under the skater helps judge landings (the sun's shadow can fall far away)
         if (!title && !ride.on && !JS.riding && !SP.riding && !(P.state == Player::BAIL && P.splashed)) {
             Vector3 sp = P.state == Player::BAIL ? P.boardPos : P.pos;
             float gy = W.skaterGround(sp.x, sp.z, P.pos.y + 0.1f);
             float hgt = P.pos.y - gy;
-            float k = R.nCasc > 0 ? 0.6f : 1.f;
-            if (hgt < 12) DrawCylinder({sp.x, gy + 0.12f, sp.z}, 0.6f, 0.6f, 0.01f, 14, {0, 0, 0, (unsigned char)(55 * k * clampf(1 - hgt / 8, 0.25f, 1))});
+            float k = R.nCasc > 0 ? 0.65f : 1.f;
+            if (hgt < 12) {
+                float r = 0.72f + clampf(hgt * 0.05f, 0.f, 0.45f);
+                unsigned char al = (unsigned char)(110.f * k * clampf(1.f - hgt / 9.f, 0.18f, 1.f));
+                float y = gy + 0.06f;
+                rlSetTexture(softShadowTex.id);
+                rlBegin(RL_QUADS);
+                rlColor4ub(0, 0, 0, al);
+                rlTexCoord2f(0, 0); rlVertex3f(sp.x - r, y, sp.z - r);
+                rlTexCoord2f(0, 1); rlVertex3f(sp.x - r, y, sp.z + r);
+                rlTexCoord2f(1, 1); rlVertex3f(sp.x + r, y, sp.z + r);
+                rlTexCoord2f(1, 0); rlVertex3f(sp.x + r, y, sp.z - r);
+                rlEnd();
+                rlSetTexture(0);
+            }
         }
         if (R.nCasc == 0) {   // without sun shadows, blobs keep everything grounded
             T.drawShadows(cam.position);

@@ -1,4 +1,5 @@
-#include "instance.h"
+#include "instance_internal.h"
+#include "gfx_util.h"
 #ifdef __APPLE__
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
@@ -8,11 +9,13 @@
 #include <GL/glext.h>
 #endif
 #include <functional>
+#include <unordered_map>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 
 namespace inst {
-
-// One queued shape: the rows of its 3x4 world matrix (unit mesh -> world) and its color (alpha = material code).
-struct Inst { float r[12]; unsigned char c[4]; };
 
 // A unit mesh and the instances queued for it this pass. The key says which raylib call it stands for.
 struct Kind {
@@ -21,12 +24,44 @@ struct Kind {
     int type = 0;
     int a = 0, b = 0;
     float k = 0, y = 0;
-    unsigned vao = 0, vbo = 0, ibo = 0;
+    unsigned vao = 0, vbo = 0;
     int verts = 0;
-    size_t cap = 0;          // instance buffer size
     std::vector<Inst> q;
 };
 static std::vector<Kind> kinds;
+
+// One shared 4-segment fenced ring buffer for ALL dynamic mover instances across all passes:
+// eliminates ~40 per-frame glBufferData orphan allocations that bloat Apple GL-on-Metal IOAccelerator pools.
+struct DynSpan { size_t kindIdx; size_t relByte; int count; };
+struct DynRing {
+    static constexpr int SEGS = 4;
+    unsigned ibo = 0;
+    size_t segBytes = 512 * 1024;   // 512 KB/segment = 2 MB total (~40K instances across 4 segments)
+    int seg = 0;
+    size_t off = 0;
+    GLsync fences[SEGS]{};
+    std::vector<Inst> stage;
+    std::vector<DynSpan> spans;
+} gDyn;
+
+static void ensureDynRing(size_t needBytes) {
+    if (gDyn.ibo && needBytes <= gDyn.segBytes) return;
+    if (!gDyn.ibo) glGenBuffers(1, &gDyn.ibo);
+    for (int i = 0; i < DynRing::SEGS; i++) {
+        if (gDyn.fences[i]) { glDeleteSync(gDyn.fences[i]); gDyn.fences[i] = nullptr; }
+    }
+    while (gDyn.segBytes < needBytes) gDyn.segBytes *= 2;
+    gDyn.seg = 0;
+    gDyn.off = 0;
+    glBindBuffer(GL_ARRAY_BUFFER, gDyn.ibo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(DynRing::SEGS * gDyn.segBytes), nullptr, GL_DYNAMIC_DRAW);
+}
+
+void bindInstAttribsBytes(size_t baseByte) {
+    for (int i = 0; i < 3; i++)
+        glVertexAttribPointer(11 + i, 4, GL_FLOAT, GL_FALSE, sizeof(Inst), (void*)(baseByte + (size_t)i * 16));
+    glVertexAttribPointer(14, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Inst), (void*)(baseByte + offsetof(Inst, c)));
+}
 
 // the transform stack: row-major 3x4 (rotation / scale in columns 0-2, translation in column 3)
 struct Xf { float m[12]; };
@@ -80,6 +115,17 @@ static std::vector<float> capture(const std::function<void()>& draw) {
 // cylinders are told apart by how much they taper (end radius / start radius), to 4 decimals
 static float taper(float r0, float r1) { return roundf(r1 / r0 * 1e4f) * 1e-4f; }
 
+// Compact 16-byte dynamic mover vertex: vec3 pos + snorm8x4 analytical smooth normal (nw = 127 -> explicit).
+struct DynVert {
+    float px, py, pz;
+    signed char nx, ny, nz, nw;
+};
+static_assert(sizeof(DynVert) == 16, "compact DynVert");
+
+static inline signed char packSnorm8(float x) {
+    return (signed char)clampf(roundf(x * 127.f), -127.f, 127.f);
+}
+
 static Kind& kind(int type, int a, int b, float k, float y = 0) {
     for (auto& K : kinds)
         if (K.type == type && K.a == a && K.b == b && K.k == k && K.y == y) return K;
@@ -89,26 +135,65 @@ static Kind& kind(int type, int a, int b, float k, float y = 0) {
         else if (type == 2) DrawCylinderEx({0, 0, 0}, {0, 0, 1}, 1, k, a, WHITE);
         else DrawCylinderEx({0, y, -1}, {0, y, 1}, k, k, a, WHITE);
     });
+    int nv = (int)v.size() / 3;
+    std::vector<DynVert> dv(nv);
+    for (int i = 0; i + 2 < nv; i += 3) {
+        Vector3 p[3] = {
+            {v[(i + 0) * 3], v[(i + 0) * 3 + 1], v[(i + 0) * 3 + 2]},
+            {v[(i + 1) * 3], v[(i + 1) * 3 + 1], v[(i + 1) * 3 + 2]},
+            {v[(i + 2) * 3], v[(i + 2) * 3 + 1], v[(i + 2) * 3 + 2]}
+        };
+        Vector3 fn = Vector3CrossProduct(Vector3Subtract(p[1], p[0]), Vector3Subtract(p[2], p[0]));
+        float fl = Vector3Length(fn);
+        fn = fl > 1e-6f ? Vector3Scale(fn, 1.f / fl) : V3(0, 1, 0);
+        Vector3 cen = Vector3Scale(Vector3Add(Vector3Add(p[0], p[1]), p[2]), 1.f / 3.f);
+        if (type == 0 && Vector3DotProduct(fn, cen) < 0.f) fn = Vector3Negate(fn);
+        for (int j = 0; j < 3; j++) {
+            Vector3 n = fn;
+            if (type == 1) {
+                float rl = Vector3Length(p[j]);
+                n = rl > 1e-5f ? Vector3Scale(p[j], 1.f / rl) : V3(0, 1, 0);
+            } else if (type == 2) {
+                if (fabsf(fn.z) > 0.85f) {
+                    n = {0, 0, cen.z < 0.5f ? -1.f : 1.f};
+                } else {
+                    float rl = sqrtf(p[j].x * p[j].x + p[j].y * p[j].y);
+                    Vector3 rad = rl > 1e-5f ? V3(p[j].x / rl, p[j].y / rl, 1.f - k) : V3(0, 1, 0);
+                    n = Vector3Normalize(rad);
+                }
+            } else if (type == 3) {
+                if (fabsf(fn.z) > 0.85f) {
+                    n = {0, 0, cen.z < 0.f ? -1.f : 1.f};
+                } else {
+                    float dy = p[j].y - y;
+                    float rl = sqrtf(p[j].x * p[j].x + dy * dy);
+                    n = rl > 1e-5f ? V3(p[j].x / rl, dy / rl, 0.f) : V3(0, 1, 0);
+                }
+            }
+            dv[i + j] = {p[j].x, p[j].y, p[j].z, packSnorm8(n.x), packSnorm8(n.y), packSnorm8(n.z), 127};
+        }
+    }
     Kind K;
     K.type = type; K.a = a; K.b = b; K.k = k; K.y = y;
-    K.verts = (int)v.size() / 3;
+    K.verts = nv;
     glGenVertexArrays(1, &K.vao);
     glBindVertexArray(K.vao);
     glGenBuffers(1, &K.vbo);
     glBindBuffer(GL_ARRAY_BUFFER, K.vbo);
-    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, dv.size() * sizeof(DynVert), dv.data(), GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);   // vertexPosition
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
-    glGenBuffers(1, &K.ibo);
-    glBindBuffer(GL_ARRAY_BUFFER, K.ibo);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(DynVert), (void*)offsetof(DynVert, px));
+    glEnableVertexAttribArray(2);   // vertexNormal (4 x snorm8, normalized)
+    glVertexAttribPointer(2, 4, GL_BYTE, GL_TRUE, sizeof(DynVert), (void*)offsetof(DynVert, nx));
+    ensureDynRing(1);
+    glBindBuffer(GL_ARRAY_BUFFER, gDyn.ibo);
     for (int i = 0; i < 3; i++) {   // instRow0..2 at locations 11..13, instCol at 14 (see PACKED_POS in render.cpp)
         glEnableVertexAttribArray(11 + i);
-        glVertexAttribPointer(11 + i, 4, GL_FLOAT, GL_FALSE, sizeof(Inst), (void*)(size_t)(i * 16));
         glVertexAttribDivisor(11 + i, 1);
     }
     glEnableVertexAttribArray(14);
-    glVertexAttribPointer(14, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Inst), (void*)offsetof(Inst, c));
     glVertexAttribDivisor(14, 1);
+    bindInstAttribsBytes(0);
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     kinds.push_back(std::move(K));
@@ -121,10 +206,11 @@ void init() {
     rlRenderBatch cap = rlLoadRenderBatch(1, 4096);
     rlSetRenderBatchActive(&cap);
     captureBatch = &cap;
-    // every shape the movers use, built up front (anything else is built on first use)
+    // every shape the movers and skater use, built up front (anything else is built on first use)
     kind(0, 0, 0, 0);
-    for (auto rs : {std::pair{5, 8}, {4, 8}, {4, 6}, {5, 6}}) kind(1, rs.first, rs.second, 0);
+    for (auto rs : {std::pair{5, 8}, {4, 8}, {4, 6}, {5, 6}, {6, 8}}) kind(1, rs.first, rs.second, 0);
     kind(3, 6, 0, 0.08f, 1.43f);                // shoulders
+    kind(2, 6, 0, taper(1, 0.9f));              // skater limbs
     kind(2, 5, 0, taper(1, 0.85f));             // pedal bus riders' limbs
     kind(2, 4, 0, taper(0.035f, 0.02f));        // dog's tail
     kind(2, 4, 0, taper(0.022f, 0.016f));       // cat's tail
@@ -214,31 +300,66 @@ void zcylinder(float y, float h, float r, int sides, Color k) {
 }
 
 void flush(const Shader& s) {
-    bool any = false;
-    for (auto& K : kinds) any |= !K.q.empty();
-    if (!any) return;
+    size_t total = 0;
+    for (auto& K : kinds) total += K.q.size();
+    if (total == 0) return;
     rlDrawRenderBatchActive();   // whatever immediate-mode drawing came first goes first
-    static unsigned lastId = 0;
-    static int locOn = -1;
-    if (s.id != lastId) { lastId = s.id; locOn = glGetUniformLocation(s.id, "instOn"); }
+
+    gDyn.spans.clear();
+    gDyn.stage.clear();
+    gDyn.stage.reserve(total);
+    for (size_t ki = 0; ki < kinds.size(); ki++) {
+        auto& K = kinds[ki];
+        if (K.q.empty()) continue;
+        gDyn.spans.push_back({ki, gDyn.stage.size() * sizeof(Inst), (int)K.q.size()});
+        gDyn.stage.insert(gDyn.stage.end(), K.q.begin(), K.q.end());
+        K.q.clear();
+    }
+
+    size_t bytes = gDyn.stage.size() * sizeof(Inst);
+    ensureDynRing(bytes);
+    if (gDyn.off + bytes > gDyn.segBytes) {
+        if (gDyn.fences[gDyn.seg]) glDeleteSync(gDyn.fences[gDyn.seg]);
+        gDyn.fences[gDyn.seg] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gDyn.seg = (gDyn.seg + 1) % DynRing::SEGS;
+        gDyn.off = 0;
+        if (gDyn.fences[gDyn.seg]) {
+            glClientWaitSync(gDyn.fences[gDyn.seg], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+            glDeleteSync(gDyn.fences[gDyn.seg]);
+            gDyn.fences[gDyn.seg] = nullptr;
+        }
+    }
+    size_t writeOff = (size_t)gDyn.seg * gDyn.segBytes + gDyn.off;
+    glBindBuffer(GL_ARRAY_BUFFER, gDyn.ibo);
+    void* mapped = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)writeOff, (GLsizeiptr)bytes,
+                                    GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    if (mapped) {
+        memcpy(mapped, gDyn.stage.data(), bytes);
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+    } else {
+        glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)writeOff, (GLsizeiptr)bytes, gDyn.stage.data());
+    }
+    gDyn.off += (bytes + 63u) & ~size_t(63u);
+
+    static UniformLocCache<4> onCache, vnCache;
+    int locOn = onCache.get(s.id, [](unsigned id) { return glGetUniformLocation(id, "instOn"); });
+    int locVN = vnCache.get(s.id, [](unsigned id) { return glGetUniformLocation(id, "useVN"); });
+
     Matrix mvp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     glUseProgram(s.id);
     glUniformMatrix4fv(s.locs[SHADER_LOC_MATRIX_MVP], 1, GL_FALSE, MatrixToFloatV(mvp).v);
     glUniform1i(locOn, 1);
-    for (auto& K : kinds) {
-        if (K.q.empty()) continue;
-        size_t bytes = K.q.size() * sizeof(Inst);
-        glBindBuffer(GL_ARRAY_BUFFER, K.ibo);
-        if (bytes > K.cap) K.cap = bytes * 2;
-        glBufferData(GL_ARRAY_BUFFER, K.cap, nullptr, GL_STREAM_DRAW);   // orphan: the last pass may still be reading it
-        glBufferSubData(GL_ARRAY_BUFFER, 0, bytes, K.q.data());
+    if (locVN >= 0) glUniform1i(locVN, 1);
+    for (const DynSpan& sp : gDyn.spans) {
+        const Kind& K = kinds[sp.kindIdx];
         glBindVertexArray(K.vao);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, K.verts, (int)K.q.size());
-        K.q.clear();
+        bindInstAttribsBytes(writeOff + sp.relByte);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, K.verts, sp.count);
     }
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (locVN >= 0) glUniform1i(locVN, 0);
     glUniform1i(locOn, 0);
 }
 
-}   // namespace inst
+} // namespace inst

@@ -67,29 +67,48 @@ inline uint32_t hashu(int x, int z, int s = 0) {
     return h ^ (h >> 16);
 }
 inline float hash01(int x, int z, int s = 0) { return (hashu(x, z, s) & 0xFFFFFF) / 16777216.0f; }
+// Smooth 2D value noise at spatial frequency invCell (1 / cellSize).
+inline float vnoise2(float x, float z, float invCell, int seed) {
+    float fx = x * invCell, fz = z * invCell;
+    int i = (int)fx - (fx < (int)fx);
+    int j = (int)fz - (fz < (int)fz);
+    float tx = fx - i, tz = fz - j;
+    tx = tx * tx * (3.f - 2.f * tx);
+    tz = tz * tz * (3.f - 2.f * tz);
+    return lerpf(lerpf(hash01(i, j, seed), hash01(i + 1, j, seed), tx),
+                 lerpf(hash01(i, j + 1, seed), hash01(i + 1, j + 1, seed), tx), tz);
+}
 
-// Material codes are stored in the vertex alpha channel and decoded by the shader.
+// Material codes: single source of truth shared between C++ (255 - id * MAT_STRIDE) and GLSL (#define MAT_*).
+static constexpr int MAT_STRIDE = 12;
+static constexpr int MAT_MAX_ID = 20;
+#define MAT_CODE_LIST(X) \
+    X(PLAIN,            0)  /* regular lit surface */ \
+    X(OFFICE,           1)  /* office facade with window grid */ \
+    X(HOUSE,            2)  /* residential facade with smaller windows */ \
+    X(WATER,            3)  /* animated water */ \
+    X(EMISSIVE,         4)  /* glows at night (lamps, headlights, bridge lights, neon signs) */ \
+    X(GROUND,           5)  /* ground with noise detail */ \
+    X(GLASS,            6)  /* glass curtain wall */ \
+    X(HOUSE1,           7)  /* M_HOUSE variants shifted up 1-3 quarter-storeys (see World::addBuilding) */ \
+    X(HOUSE2,           8)  \
+    X(HOUSE3,           9)  \
+    X(INTERIOR,         10) /* inside a house: lit by lamps and window light, not by the sun */ \
+    X(SEA,              11) /* the bay: vertex red channel is seabed depth */ \
+    X(CARPAINT,         12) /* glossy automotive/vessel paint with clearcoat specular & sky reflection */ \
+    X(METAL,            13) /* painted/anodized steel, bridge towers, rails, poles, aircraft aluminum */ \
+    X(CARGLASS,         14) /* dark tinted vehicle/vessel glass with crisp Fresnel reflection */ \
+    X(FOLIAGE,          15) /* tree leaves, palm fronds, shrubs: wind sway & backlit translucency */ \
+    X(ROOF,             16) /* building roofs: gravel/tar/shingle procedural relief */ \
+    X(WOOD,             17) /* timber piers, benches, decks, warm brick/wood accents */ \
+    X(SHOPGLASS,        18) /* clear reflective storefront glass over 3D parallax retail interior */ \
+    X(SHOPGLASS_SMOKED, 19) /* smoked tinted storefront glass (bars/banks) */ \
+    X(STREET,          20) /* asphalt aligned with a city street grid */
+
 enum : unsigned char {
-    M_PLAIN = 255,    // regular lit surface
-    M_OFFICE = 240,   // office facade with window grid
-    M_HOUSE = 225,    // residential facade with smaller windows
-    M_WATER = 210,    // animated water
-    M_EMISSIVE = 195, // glows at night (lamps, headlights, bridge lights)
-    M_GROUND = 180,   // ground with noise detail
-    M_GLASS = 165,    // glass curtain wall
-    // M_HOUSE variants whose window rows are shifted up by 1-3 quarters of a storey, so each rowhouse can
-    // line its floors up with its own entry level (see World::addBuilding).
-    M_HOUSE1 = 150,
-    M_HOUSE2 = 135,
-    M_HOUSE3 = 120,
-    M_INTERIOR = 105, // inside a house: lit by lamps and window light, not by the sun
-    M_SEA = 90,       // the bay: water whose vertex red channel is the depth of the seabed below it (see World::buildTerrainMesh)
-    M_CARPAINT = 75,  // glossy automotive/vessel paint with clearcoat specular & sky reflection
-    M_METAL = 60,     // painted/anodized steel, bridge towers, rails, poles, aircraft aluminum
-    M_CARGLASS = 45,  // dark tinted vehicle/vessel glass with crisp Fresnel reflection
-    M_FOLIAGE = 30,   // tree leaves, palm fronds, shrubs: gentle wind sway & backlit translucency
-    M_ROOF = 15,      // building roofs: gravel/tar/shingle procedural relief
-    M_WOOD = 0,       // timber piers, benches, decks, warm brick/wood accents
+#define MAT_ENUM_ITEM(name, id) M_##name = (unsigned char)(255 - (id) * MAT_STRIDE),
+    MAT_CODE_LIST(MAT_ENUM_ITEM)
+#undef MAT_ENUM_ITEM
 };
 
 inline Color col(int r, int g, int b, unsigned char m = M_PLAIN) {
@@ -105,3 +124,49 @@ inline Color mixC(Color a, Color b, float t) {
                  (unsigned char)lerpf(a.b, b.b, t), a.a};
 }
 inline Color jitterC(Color c, RNG& r, float amt) { return scaleC(c, 1.0f + r.range(-amt, amt)); }
+
+// Shared cell bounds for instanced facade signs (World::signCells and Renderer::signCells).
+struct SignCell { Vector3 mn, mx; uint32_t first, count; };
+
+// Enterable commercial storefront interior kinds (0 = residential house).
+enum ShopKind : uint8_t {
+    SHOP_NONE      = 0,
+    SHOP_CAFE      = 1,
+    SHOP_BAKERY    = 2,
+    SHOP_BOOKSTORE = 3,
+    SHOP_RECORD    = 4,
+    SHOP_SKATE     = 5,
+};
+
+// Static GPU-instanced prop categories shared between World::staticProps and inst::uploadStatic.
+namespace inst {
+enum StaticPropKind : uint8_t {
+    SP_LAMP = 0,
+    SP_CAR,
+    SP_PALM,
+    SP_TREE0,
+    SP_TREE1,
+    SP_TREE3,
+    SP_TREE4,
+    SP_TREE5,
+    SP_FLOWER,
+    SP_HYDRANT,
+    SP_TRASHCAN,
+    SP_NEWSBOX,
+    SP_BIKERACK,
+    SP_BIKE,
+    SP_SCOOTER,
+    SP_SHELTER,
+    SP_SIGNAL,
+    SP_STOPSIGN,
+    SP_MANHOLE,
+    SP_PICKET,
+    SP_FAR_BLOB,
+    SP_CAFETABLE,
+    SP_PARKLET,
+    SP_MENU_AFRAME,
+    SP_PLANTER,
+    SP_LANTERN,
+    SP_COUNT
+};
+}

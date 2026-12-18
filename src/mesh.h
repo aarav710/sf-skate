@@ -8,7 +8,7 @@
 // freed builder arrays that left several hundred MB of dead memory resident at the startup peak.
 template <class T> struct OsAlloc {
     using value_type = T;
-    static constexpr size_t BIG = 64 * 1024;
+    static constexpr size_t BIG = 16 * 1024;
     OsAlloc() = default;
     template <class U> OsAlloc(const OsAlloc<U>&) {}
     T* allocate(size_t n) {
@@ -53,7 +53,7 @@ struct LeafSrc {
     uint32_t rng;
     uint16_t count;
     bool withCore;
-    size_t verts() const { return (withCore ? 108 : 0) + (size_t)count * 6; }   // vertices leafCloud() emits
+    size_t verts() const { return (withCore ? 72 : 0) + (size_t)count * 6; }   // vertices leafCloud() emits
 };
 
 struct MeshBuilder {
@@ -61,11 +61,10 @@ struct MeshBuilder {
     BigVec<MeshRun> c, n;                // colors (rgba), normals (xyz + smoothing flag), run-length coded
     signed char smooth = SMOOTH_CRISP;   // smoothing for the vertices that follow
     const Vector3* volN = nullptr;       // leaf(): explicit normal for a leaf in a canopy
-    // leafCloud() puts a low-poly blob in farB (drawn further out) and its leaves, drawn up close, in leafSrc as a
-    // source to mesh them from later (and in detailB too, if set: the headless checks compare the two)
-    std::vector<LeafSrc>* leafSrc = nullptr;
+    // leafCloud() records its canopy source in leafSrc (GPU-instanced stand-in blobs far out, meshed up close);
+    // when detailB is also set (keepFoliageMesh headless checks), leaves are meshed straight into detailB.
+    BigVec<LeafSrc>* leafSrc = nullptr;
     MeshBuilder* detailB = nullptr;
-    MeshBuilder* farB = nullptr;
     bool frozen = false;   // handed to the bake (World::upload, or early in World::generate): nothing may add to it
     [[noreturn]] static void frozenWrite();   // stops the program: geometry would be lost, or race with the bake
 
@@ -122,8 +121,8 @@ struct MeshBuilder {
     void box(Vector3 mn, Vector3 mx, Color k, float ao = 1.f) { box(mn, mx, k, k, ao); }
     // Box rotated by yaw (and pitch) around its center. half = half extents (x fwd, y up, z right).
     void obox(Vector3 center, Vector3 half, float yaw, float pitch, Color k);
-    // Rectangular beam between two points.
-    void beam(Vector3 a, Vector3 b, float w, float h, Color k);
+    // Rectangular beam between two points. caps = false omits the 2 end faces (12 verts) on internal/buried segments.
+    void beam(Vector3 a, Vector3 b, float w, float h, Color k, bool caps = true);
     // n-sided prism / cone / tapered column standing on base.
     void prism(Vector3 base, int n, float r0, float r1, float height, Color side, Color top,
                float rot = 0.f, bool cap = true, float ao = 1.f);
@@ -140,13 +139,28 @@ struct MeshBuilder {
     void leafCloud(Vector3 c, Vector3 r, int count, float len, float width, Color base, RNG& rng, bool withCore = true, float autumn = 0.f);
     void leafCloud(const LeafSrc& s) { RNG r(1); r.s = s.rng; leafCloud(s.c, s.rad, s.count, s.len, s.width, s.base, r, s.withCore, s.autumn); }
     // the generator draws of leafCloud(), without making anything: rng ends up exactly where leafCloud() leaves it
-    static void skipLeafCloud(int count, float autumn, RNG& rng);
+    static inline void skipLeafCloud(int count, float autumn, RNG& rng) {
+        uint32_t s = rng.s;
+        auto step = [&]() -> uint32_t { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; };
+        constexpr float INV_HALF = 1.f / 8388608.0f;
+        for (int i = 0; i < count; i++) {
+            float l2;
+            do {
+                float dx = (float)((int)(step() & 0xFFFFFFu) - 0x800000) * INV_HALF;
+                float dy = (float)((int)(step() & 0xFFFFFFu) - 0x800000) * INV_HALF;
+                float dz = (float)((int)(step() & 0xFFFFFFu) - 0x800000) * INV_HALF;
+                l2 = dx * dx + dy * dy + dz * dz;
+            } while (l2 > 1.f || l2 < 0.01f);
+            step(); step(); step(); step();
+            if (autumn > 0.f) step();
+            step(); step(); step(); step(); step();
+        }
+        rng.s = s;
+    }
     // Tapered trunk or limb between two points (n-sided).
     void limb(Vector3 a, Vector3 b, float r0, float r1, Color k, int n = 6);
     // A palm frond (arched midrib with paired leaflets) rooted at p heading along dir (horizontal unit vector).
     void frond(Vector3 p, Vector3 dir, float len, float droop, Color k, RNG& rng);
-    // A small flower: stem, leaves and a ring of petals around a center.
-    void flower(Vector3 p, float h, Color petal, Color center, RNG& rng);
     // Gable roof over a rectangle, ridge running along axis (0 = x, 1 = z).
     void gable(float x0, float x1, float z0, float z1, float y, float rise, int axis, Color roof, Color wall);
 };

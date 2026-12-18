@@ -12,6 +12,8 @@ struct Weather {
     // translucent: call with depth writes off, after the opaque passes
     void drawRain(const Camera3D& cam, const World& w, float now, float night, int quality) const;
     void drawSteam(const Camera3D& cam, const World& w, float now, float night) const;
+    Texture2D puffTex() const { return puff; }
+
 private:
     Texture2D puff{};   // a soft round blob, made in code
 };

@@ -54,7 +54,7 @@ int JetSkis::nearest(const Vector3& p, float maxD) const {
 void JetSkis::mount(int i, Player& p) {
     cur = i; riding = true;
     yaw = skis[i].yaw; speed = 0; vel = {}; lean = pitch = throttle = 0;
-    spray.clear(); trail.clear();
+    spray.clear(); wake.samples.clear();
     p.state = Player::RIDE;
     p.pos = skis[i].pos; p.yaw = yaw; p.speed = 0;
     p.combo.clear(); p.comboPts = 0;
@@ -125,12 +125,10 @@ void JetSkis::update(float dt, const Input& in, bool boost, Player& p, const Wor
             Vector3 v = {-fwdX * speed * 0.15f - fwdZ * side * sr.range(1, 3), sr.range(1.5f, 3.5f) + speed * 0.06f, -fwdZ * speed * 0.15f + fwdX * side * sr.range(1, 3)};
             spray.push_back({{back.x + fwdZ * side * 0.3f, 0.2f, back.z - fwdX * side * 0.3f}, v, sr.range(0.5f, 0.9f)});
         }
-        if (trail.empty() || Vector3Distance(trail.back().pos, back) > 1.4f) trail.push_back({back, 0});
     }
     for (auto& s : spray) { s.life -= dt; s.vel.y -= 9.f * dt; s.pos = Vector3Add(s.pos, Vector3Scale(s.vel, dt)); }
     spray.erase(std::remove_if(spray.begin(), spray.end(), [](const Spray& s) { return s.life <= 0 || s.pos.y < 0; }), spray.end());
-    for (auto& f : trail) f.age += dt;
-    trail.erase(std::remove_if(trail.begin(), trail.end(), [](const Foam& f) { return f.age > 5.f; }), trail.end());
+    wake.update({np.x - fwdX * 1.3f, .05f, np.z - fwdZ * 1.3f}, yaw, speed > 4, dt);
 }
 
 static void drawSki(const Vector3& pos, float yaw, float lean, float pitch, float bobT, int color, bool rider, float steerLean) {
@@ -186,11 +184,7 @@ void JetSkis::draw(float now, const Vector3& cam) const {
 }
 
 void JetSkis::drawFx(const Vector3& cam) const {
-    for (auto& f : trail) {   // fading foam patches left behind
-        float a = clampf(1.f - f.age / 5.f, 0, 1);
-        float r = 0.6f + f.age * 0.45f;
-        DrawCylinder({f.pos.x, 0.04f, f.pos.z}, r, r, 0.01f, 10, {235, 245, 250, (unsigned char)(60 * a)});
-    }
+    if (!riding) return;
     for (auto& s : spray) {
         float a = clampf(s.life / 0.7f, 0, 1);
         DrawSphereEx(s.pos, 0.05f + 0.05f * (1 - a), 4, 4, {240, 248, 255, (unsigned char)(170 * a)});

@@ -1,6 +1,7 @@
 // Caltrain down the Peninsula and Menlo Park at the end of the line.
 #include "world_internal.h"
 #include "models.h"
+#include "instance.h"
 
 // ---------------------------------------------------------------- Caltrain
 void World::buildCaltrain() {
@@ -24,7 +25,7 @@ void World::buildCaltrain() {
                 Vector3 c = Vector3Lerp(a, b, q / 5);
                 m.beam(P(c, tr - 1.3f, 0.08f), P(c, tr + 1.3f, 0.08f), 0.3f, 0.16f, tie);
             }
-            for (float o : {-0.72f, 0.72f}) m.beam(P(a, tr + o, 0.25f), P(b, tr + o, 0.25f), 0.09f, 0.16f, steel);
+            for (float o : {-0.72f, 0.72f}) m.beam(P(a, tr + o, 0.25f), P(b, tr + o, 0.25f), 0.09f, 0.16f, steel, false);
         }
     }
     // electrified: portal poles and contact wires
@@ -45,7 +46,7 @@ void World::buildCaltrain() {
         float s1 = std::min(s + 25, L);
         for (float tr : tracks) {
             Vector3 a = trackPoint(s, tr, nullptr), b = trackPoint(s1, tr, nullptr);
-            mb(a.x, a.z).beam({a.x, a.y + 6.2f, a.z}, {b.x, b.y + 6.2f, b.z}, 0.04f, 0.04f, wire);
+            mb(a.x, a.z).beam({a.x, a.y + 6.2f, a.z}, {b.x, b.y + 6.2f, b.z}, 0.04f, 0.04f, wire, false);
         }
     }
     // stations
@@ -209,9 +210,13 @@ void World::addEstate(float x0, float z0, float x1, float z1, int facing, RNG& r
         float cz = (fz + streetZ) / 2 + out * 1.5f, cxx = (gx0 + gx1) / 2;
         int type = r.chance(0.5f) ? CT_SUV : CT_SEDAN;
         const CarModel& cm = carModel(type);
-        float y = terrain(cxx, cz) + 0.08f;
-        addCarToMesh(m, type, randomCarColor(r), {cxx, y, cz}, facing == 0 ? -PI / 2 : PI / 2, 0);
-        addPlat({cxx - cm.halfWid, cxx + cm.halfWid, cz - cm.halfLen, cz + cm.halfLen, y + cm.height - 0.1f, y + cm.height - 0.1f, y - 0.5f, 0, PK_CAR});
+        float y = 0.f, pitch = 0.f, roll = 0.f;
+        float yaw = facing == 0 ? -PI / 2 : PI / 2;
+        auto H = [&](float hx, float hz) { return terrain(hx, hz) + 0.08f; };
+        fitVehicleSlope(cxx, cz, yaw, cm.halfLen * 0.72f, cm.halfWid * 0.85f, H, y, pitch, roll);
+        Color carC = randomCarColor(r);
+        addStaticProp({inst::SP_CAR, (uint8_t)type, packPropRoll(roll), cxx, y, cz, yaw, pitch, 1.f, carC});
+        addPlat({cxx - cm.halfWid, cxx + cm.halfWid, cz - cm.halfLen, cz + cm.halfLen, y + cm.height - 0.1f, y + cm.height - 0.1f, y - 0.8f, 0, PK_CAR});
     }
     // hedge or white picket fence along the front, with gaps for the walk and driveway
     float lineZ = facing == 0 ? z0 + 0.6f : z1 - 0.6f;
@@ -221,11 +226,17 @@ void World::addEstate(float x0, float z0, float x1, float z1, int facing, RNG& r
         float y = terrain(x + 1, lineZ);
         if (hedge) {
             addPlat({x, x + 2, lineZ - 0.6f, lineZ + 0.6f, y + 1.2f, y + 1.2f, y - 0.3f, 0, PK_PROP});
-            for (int k = 0; k < 2; k++) addShrub(x + 0.5f + k, lineZ, 1.5f, r, false);   // clipped hedge of clumped leaves
+            // One s=1.5 shrub (2.25 m core diameter, 3.9 m outer spread) per 2 m segment forms a continuous clipped
+            // hedge without 300% overlap; advance RNG for the skipped second shrub so downstream estates stay identical.
+            addShrub(x + 1.0f, lineZ, 1.5f, r, false);
+            if (terrain(x + 1.5f, lineZ) >= 0.8f) {
+                r.next();
+                int nn = r.irange(2, 3);
+                for (int kk = 0; kk < nn; kk++) { r.next(); MeshBuilder::skipLeafCloud(16, 0.f, r); }
+            }
         }
         else {
-            mb(x, lineZ).box({x, y + 0.5f, lineZ - 0.05f}, {x + 2, y + 0.65f, lineZ + 0.05f}, col(246, 246, 242));
-            for (float px = x; px < x + 2; px += 0.4f) mb(x, lineZ).box({px, y - 0.1f, lineZ - 0.04f}, {px + 0.12f, y + 1.0f, lineZ + 0.04f}, col(246, 246, 242));
+            addStaticProp({inst::SP_PICKET, 0, 0, x, y, lineZ, 0.f, 0.f, 1.f, WHITE});
             addPlat({x, x + 2, lineZ - 0.1f, lineZ + 0.1f, y + 1.0f, y + 1.0f, y - 0.5f, 0, PK_PROP});
         }
     }
@@ -293,8 +304,15 @@ void World::buildMenlo() {
     for (int side = -1; side <= 1; side += 2) {
         groundPad(*this, dx0, side < 0 ? SCA - 9.5f : SCA + 5, dx1, side < 0 ? SCA - 5 : SCA + 9.5f, 0.12f, sidewalk);
         for (float x = dx0 + 9; x < dx1 - 5; x += 16) {
-            if (fabsf(x - ECR) < 14) continue;
-            addTree(x, SCA + side * 7.6f, 0, 0.85f, r, true);
+            if (fabsf(x - ECR) < 15.f) continue;
+            // Keep curb trees clear of N-S cross-street intersections (mp.roadHalf=5, walkOff=6.8)
+            bool cross = false;
+            for (int k = 3; k <= 7; k++)
+                if (fabsf(x - mp.node(k, 0).x) < 11.f) { cross = true; break; }
+            if (cross) continue;
+            // Curb-edge strip at SCA +- 5.7 m: 0.46 m off road asphalt (+-5.0), 0.86 m off walk line (+-6.8),
+            // and 1.60 m clear of 1.7 m shop awnings reaching SCA +- 7.3 m from facades at SCA +- 9.0 m.
+            addTree(x, SCA + side * 5.7f, 0, 0.80f, r, true, true);
         }
         for (float x = dx0 + 17; x < dx1 - 5; x += 32) {
             if (fabsf(x - ECR) < 14) continue;
@@ -318,7 +336,7 @@ void World::buildMenlo() {
                 float x = bx0;
                 while (x < bx1 - 6) {
                     float w = std::min(r.range(9, 17), bx1 - x);
-                    addBuilding(x + 0.1f, sz0, x + w - 0.1f, sz1, r.range(4.5f, 8.5f), withMat(SHOP[r.irange(0, 7)], M_HOUSE),
+                    addBuilding(x + 0.1f, sz0, x + w - 0.1f, sz1, r.range(5.4f, 8.8f), withMat(SHOP[r.irange(0, 7)], M_HOUSE),
                                 col(150, 120, 100), BS_WHARF, facing, r);
                     x += w;
                 }
@@ -327,9 +345,14 @@ void World::buildMenlo() {
                 for (float px = bx0 + 8; px < bx1 - 8; px += 3.2f) {
                     if (!r.chance(0.45f)) continue;
                     float cz = (pz0 + pz1) / 2 + (r.chance(0.5f) ? -6.f : 6.f);
-                    float y = terrain(px, cz) + 0.08f;
-                    addCarToMesh(mb(px, cz), r.chance(0.3f) ? CT_SUV : CT_SEDAN, randomCarColor(r), {px, y, cz}, PI / 2, 0);
-                    addPlat({px - 0.95f, px + 0.95f, cz - 2.3f, cz + 2.3f, y + 1.4f, y + 1.4f, y - 0.5f, 0, PK_CAR});
+                    int type = r.chance(0.3f) ? CT_SUV : CT_SEDAN;
+                    const CarModel& cm = carModel(type);
+                    float y = 0.f, pitch = 0.f, roll = 0.f;
+                    auto H = [&](float hx, float hz) { return terrain(hx, hz) + 0.08f; };
+                    fitVehicleSlope(px, cz, PI / 2, cm.halfLen * 0.72f, cm.halfWid * 0.85f, H, y, pitch, roll);
+                    Color carC = randomCarColor(r);
+                    addStaticProp({inst::SP_CAR, (uint8_t)type, packPropRoll(roll), px, y, cz, PI / 2, pitch, 1.f, carC});
+                    addPlat({px - 0.95f, px + 0.95f, cz - 2.3f, cz + 2.3f, y + 1.4f, y + 1.4f, y - 0.8f, 0, PK_CAR});
                 }
                 continue;
             }
@@ -340,7 +363,7 @@ void World::buildMenlo() {
                     float w = std::min(r.range(24, 40), bz1 - z);
                     float s;
                     if (railDistance(bx0 + 25, z + w / 2, &s) > 22)
-                        addBuilding(bx0, z + 1, bx0 + 26, z + w - 1, r.range(5, 10), withMat(SHOP[r.irange(0, 7)], M_OFFICE),
+                        addBuilding(bx0, z + 1, bx0 + 26, z + w - 1, r.range(5.4f, 10.f), withMat(SHOP[r.irange(0, 7)], M_OFFICE),
                                     col(140, 140, 138), BS_WHARF, 2, r);
                     z += w;
                 }

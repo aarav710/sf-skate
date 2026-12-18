@@ -28,33 +28,43 @@ make run
 
 `make test` runs the headless gameplay checks (physics, tricks, grinds, collisions, spawn points).
 
+On macOS, `make test-shaders` compiles and links all 13 OpenGL programs without opening a game window.
+
 ## Controls
 
 | Key | Action |
 |---|---|
 | W / ↑ | push |
-| S / ↓ | brake |
-| A / D | steer (spin while in the air) |
+| S / ↓ | brake (hold with A / D at speed to powerslide) |
+| Ctrl / X | powerslide / speed-check drift |
+| A / D | steer (spin in the air; balance on rails or while skitching) |
 | Shift | tuck (less drag, faster downhill) |
-| Space | ollie / jump off a rail |
+| Space | ollie / jump off a rail / slingshot-launch off a skitch |
 | J / K / L | kickflip / heelflip / pop shove-it (in the air) |
 | I (hold) | grab |
 | Right mouse + drag | look around; wheel zooms; C changes the camera |
 | Tab | choose a landmark and time of day (also shown at start) |
-| E | ride Caltrain (at a station), or hop on / off a jet ski |
+| E | ride Caltrain (at a station), hop on / off a jet ski or seaplane, or skitch behind a moving vehicle |
 | M | map |
 | 1–0 | teleport to a landmark (SFO Airport is in the Tab menu) |
 | T, or F1 / F2 / F3 | time of day (day, golden hour, night), anytime while skating |
 | F | Karl the Fog |
 | G | rain on / off (the streets take a while to soak and to dry) |
 | V | graphics quality: High (two sun-shadow cascades, bloom), Medium (one cascade plus the cached far one), Low (no sun shadows or bloom, fastest) |
+| U | cycle 3D render scale between 100%, 75% and 50% of native width and height |
+| B | toggle speed blur at the screen edges |
+| N | cycle sharpening between Normal, Strong and Off |
 | R | reset to the last safe spot |
 | P | pause |
 | H | show/hide help |
 
 Land on rails, ledges, ramp coping, or the bridge railings to grind; tap A/D to keep your balance. Every trick in a combo adds to the multiplier. If you land sideways, finish a flip too late, or hit a car, you bail. There are gold tokens at landmarks around the city.
 
-**Landing:** hard landings bounce: the board pops back up in a small hop that you can flip out of. A clean, lined-up landing is a STOMP (+15% on the combo); a crooked or high one is sketchy (-20%, and you lose speed). The camera dips on a hard landing.
+**Landing:** hard landings bounce: the board pops back up in a small hop that you can flip out of. A clean, lined-up landing is a STOMP (+15% on the combo); a crooked or high one is sketchy (-20%, and you lose speed). The camera dips on a hard landing and big stomps trigger a brief impact hitstop.
+
+**Powerslides:** hold S / Down with A / D (or hold Ctrl / X) at speed to kick the board sideways into a speed-check drift. Powerslides scrub downhill speed much faster than plain braking, throw urethane dust and skid marks on dry asphalt (or water spray on wet streets), and add a Speed Check / Powerslide bonus to your line.
+
+**Skitching:** pull up behind a moving car, taxi, Muni bus, cable car, or streetcar and tap or hold E to grab the rear bumper and hitch a ride up San Francisco's hills. Tap A / D to weave and keep the balance bar centered; press E again (or release E if held) to slingshot forward with a speed boost, press Space to slingshot-ollie into a combo, or tap S to drop off cleanly.
 
 **Houses:** about nine in ten Victorian and Edwardian houses (13,900 of them) have an open front door. On hills they have tall front steps, and on the steepest streets a flight of stairs with a handrail runs along the front up to a landing at the door. Inside there's a hall, a front room with a sofa, fireplace, TV and bookshelf, and a back room with a table, kitchen counter, fridge and stove, with wainscoting, curtains, lamps and a ceiling you can bonk your head on. Rooms are warm and lit, brighter at night. In a tight room the camera swings round to the side with the most space. Houses with a closed door are on very narrow lots or the steepest ground.
 
@@ -74,6 +84,12 @@ Land on rails, ledges, ramp coping, or the bridge railings to grind; tap A/D to 
 They chain into one combo (the score is the points times the number of stunts), which banks when you touch down, or by itself once nothing new has happened for 5 seconds. A crash loses it. The chase camera follows through loops and inverted flight.
 
 ## Look and atmosphere
+
+On a 2× Retina display the scene starts at 75% of native resolution. The HUD stays at native resolution. Press **U** for 50% if frame rates drop or cycle to 100% for maximum detail. **B** disables speed blur entirely. The default keeps the center sharp while skating downhill.
+
+To launch with full resolution, no blur and strong sharpening, run `SFSKATE_SCALE=100 SFSKATE_BLUR=0 SFSKATE_SHARPEN=2 ./sfskate`. Sharpening levels 0, 1 and 2 correspond to Off, Normal and Strong.
+
+High quality approximates the reflected skyline from the camera position and viewing direction. Ground and lamp bounce are estimated. Material detail is generated procedurally and requires no texture downloads.
 
 - **Sun shadows**: buildings, trees, lamps, cars, people and the skater cast real shadows from the sun, long and warm at golden hour and faint blue moon shadows at night. Two shadow cascades follow the camera (a sharp one close up, a wider one out to about 250 m).
 - **Lighting**: hills, tree trunks, domes and palm fronds shade smoothly while buildings keep crisp edges; tree canopies are lit as soft volumes. Walls, poles, trunks and parked cars darken where they meet the ground.

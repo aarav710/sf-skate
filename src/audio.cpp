@@ -1,8 +1,16 @@
 #include "audio.h"
+#include "world.h"
+#include "traffic.h"
+#include "models.h"
+#include "seaplane.h"
+#include "birds.h"
+#include "weather.h"
 #include <atomic>
 #include <thread>
 
-static std::atomic<float> aRoll{0}, aGrind{0}, aWind{0};
+static std::atomic<float> aRoll{0}, aGrind{0}, aWind{0}, aGrindSpd{0};
+static std::atomic<float> aSlideInt{0}, aSlideSpd{0}, aSlideWet{0};
+static std::atomic<float> aSkitchInt{0}, aSkitchSpd{0};
 // ambience levels set by the game each frame, read by the audio thread
 enum { A_TRAFFIC, A_WAVES, A_SEAL, A_WINDHI, A_MUSIC, A_RAIN, A_CHAT, A_VOICES, A_LEAVES, A_BIRDS, A_CRICKETS, A_COUNT };
 static std::atomic<float> aLv[A_COUNT];
@@ -234,41 +242,126 @@ struct Ambience {
 };
 static Ambience gAmb;
 
-static void loopCallback(void* buffer, unsigned int frames) {
-    static uint32_t seed = 12345;
-    static float lp = 0, lp2 = 0, lpw = 0, ph = 0, ph2 = 0, rollS = 0, grindS = 0, windS = 0;
-    short* out = (short*)buffer;
-    float tr = aRoll.load(), tg = aGrind.load(), tw = aWind.load();
-    float lv[A_COUNT];
-    for (int k = 0; k < A_COUNT; k++) lv[k] = aLv[k].load(std::memory_order_relaxed);
-    for (unsigned i = 0; i < frames; i++) {
-        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
-        float white = (seed & 0xFFFF) / 32768.f - 1.f;
-        rollS += (tr - rollS) * 0.0005f;
-        grindS += (tg - grindS) * 0.002f;
-        windS += (tw - windS) * 0.0005f;
-        // rolling: low rumble with a slow wobble
-        lp += (white - lp) * (0.02f + 0.06f * rollS);
-        lp2 += (lp - lp2) * 0.3f;
-        ph += 2 * PI * (28 + 40 * rollS) / SR;
-        float roll = (lp2 * 3.0f) * (0.75f + 0.25f * sinf(ph)) * rollS;
-        // grind: bright metallic hiss with a ringing tone
-        ph2 += 2 * PI * 1450 / SR;
-        float grind = (white * 0.35f + sinf(ph2) * 0.12f + sinf(ph2 * 1.51f) * 0.08f) * grindS;
-        // wind
-        lpw += (white - lpw) * 0.01f;
-        float wind = lpw * 4.0f * windS;
-        float amb = gAmb.sample(lv);
-        float v = clampf((roll + grind + wind + amb) * 0.6f, -1, 1);
-        out[i] = (short)(v * 30000);
+// Resettable continuous-loop synthesis state (rolling, grind sparks, powerslide screech/spray, skitch rattle, wind).
+struct LoopSynth {
+    uint32_t seed = 12345;
+    float lp = 0, lp2 = 0, lpw = 0, ph = 0, ph2 = 0, rollS = 0, grindS = 0, windS = 0;
+    float gSpdS = 0, gHpLp = 0, sparkEnv = 0, gSpPh = 0;
+    float slideI = 0, slideV = 0, slideW = 0;
+    float sL = 0, sB = 0, slideGrPh = 0, slideSqPh = 0, sWlp = 0, sWlp2 = 0, slideDrop = 0;
+    float skitchI = 0, skitchV = 0, skPh = 0, skLp = 0, skLp2 = 0;
+
+    void reset() { *this = LoopSynth{}; }
+
+    void process(short* out, unsigned int frames) {
+        float tr = aRoll.load(std::memory_order_relaxed);
+        float tg = aGrind.load(std::memory_order_relaxed);
+        float tw = aWind.load(std::memory_order_relaxed);
+        float tgs = aGrindSpd.load(std::memory_order_relaxed);
+        float tsi = aSlideInt.load(std::memory_order_relaxed);
+        float tsv = aSlideSpd.load(std::memory_order_relaxed);
+        float tsw = aSlideWet.load(std::memory_order_relaxed);
+        float tki = aSkitchInt.load(std::memory_order_relaxed);
+        float tkv = aSkitchSpd.load(std::memory_order_relaxed);
+        float lv[A_COUNT];
+        for (int k = 0; k < A_COUNT; k++) lv[k] = aLv[k].load(std::memory_order_relaxed);
+        for (unsigned i = 0; i < frames; i++) {
+            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+            float white = (seed & 0xFFFF) / 32768.f - 1.f;
+            rollS += (tr - rollS) * 0.0005f;
+            grindS += (tg - grindS) * 0.002f;
+            windS += (tw - windS) * 0.0005f;
+            gSpdS += (tgs - gSpdS) * 0.0015f;
+            slideI += (tsi - slideI) * 0.0025f;
+            slideV += (tsv - slideV) * 0.001f;
+            slideW += (tsw - slideW) * 0.0008f;
+            skitchI += (tki - skitchI) * 0.0015f;
+            skitchV += (tkv - skitchV) * 0.001f;
+
+            lp += (white - lp) * (0.02f + 0.06f * rollS);
+            lp2 += (lp - lp2) * 0.3f;
+            ph += TAU_F * (28.f + 40.f * rollS) / SR;
+            float roll = (lp2 * 3.0f) * (0.75f + 0.25f * sinf(ph)) * rollS;
+
+            float grind = 0.f;
+            if (grindS > 0.002f) {
+                ph2 += TAU_F * (1380.f + 340.f * gSpdS) / SR;
+                gHpLp += (white - gHpLp) * 0.52f;
+                float gHi = white - gHpLp;
+                float spProb = 0.0012f + 0.0085f * gSpdS * gSpdS;
+                if (((seed >> 7) & 65535) * (1.f / 65536.f) < spProb)
+                    sparkEnv = std::max(sparkEnv, 0.55f + 0.45f * ((seed & 255) * (1.f / 255.f)));
+                sparkEnv *= 0.972f;
+                gSpPh += TAU_F * (5200.f + 1600.f * gSpdS) / SR;
+                float spScale = smooth01(0.05f, 0.85f, gSpdS);
+                float sparkLayer = (gHi * (0.14f * gSpdS + 0.78f * sparkEnv) + sinf(gSpPh) * 0.14f * sparkEnv) * spScale;
+                grind = (white * 0.30f + sinf(ph2) * 0.11f + sinf(ph2 * 1.51f) * 0.075f + sparkLayer) * grindS;
+            } else {
+                sparkEnv *= 0.96f;
+            }
+
+            float slide = 0.f;
+            if (slideI > 0.002f) {
+                slideGrPh += TAU_F * (24.f + 34.f * slideV) / SR;
+                float fBand = clampf(1050.f + 950.f * slideV + 160.f * sinf(slideGrPh), 800.f, 2800.f);
+                float f = TAU_F * fBand / SR;
+                sL += f * sB;
+                float sH = white - sL - 0.28f * sB;
+                sB += f * sH;
+                float grit = 0.72f + 0.28f * sinf(slideGrPh) * (0.6f + 0.4f * sinf(slideGrPh * 1.73f));
+                float sqFreq = 760.f + 560.f * slideV + 45.f * sinf(slideGrPh * 0.61f);
+                slideSqPh += TAU_F * sqFreq / SR;
+                float squeal = (sinf(slideSqPh + sB * 0.45f) * 0.10f + sinf(slideSqPh * 1.49f) * 0.045f) * smooth01(0.22f, 1.0f, slideV);
+                float dryK = 1.f - slideW * 0.85f;
+                float drySlide = (sB * 0.55f * grit + squeal) * dryK;
+                sWlp += (white - sWlp) * 0.28f;
+                float sprayHp = white - sWlp;
+                sWlp2 += (sprayHp - sWlp2) * 0.45f;
+                if (((seed >> 5) & 511) == 0) slideDrop = 0.6f + 0.4f * ((seed & 255) * (1.f / 255.f));
+                slideDrop *= 0.994f;
+                float wetK = smooth01(0.08f, 0.95f, slideW);
+                float wetSlide = (sprayHp * (0.28f + 0.22f * slideV) + sWlp2 * 0.35f + slideDrop * white * 0.22f) * wetK;
+                slide = (drySlide + wetSlide) * slideI * clampf(0.35f + 0.75f * slideV, 0.f, 1.35f);
+            } else {
+                sL *= 0.98f; sB *= 0.98f; slideDrop *= 0.98f;
+            }
+
+            float skitch = 0.f;
+            if (skitchI > 0.002f) {
+                skPh += TAU_F * (44.f + 34.f * skitchV) / SR;
+                skLp += (white - skLp) * 0.06f;
+                skLp2 += (skLp - skLp2) * 0.18f;
+                float rat = 0.6f + 0.4f * sinf(skPh * 0.27f) * sinf(skPh * 0.41f + 1.2f);
+                skitch = (sinf(skPh) * 0.14f + sinf(skPh * 2.01f) * 0.06f + (skLp - skLp2) * 1.4f * rat) * skitchI * (0.45f + 0.65f * skitchV);
+            }
+
+            lpw += (white - lpw) * 0.01f;
+            float wind = lpw * 4.0f * windS;
+            float amb = gAmb.sample(lv);
+            float v = clampf((roll + grind + slide + skitch + wind + amb) * 0.6f, -1.f, 1.f);
+            out[i] = (short)(v * 30000);
+        }
+        auto wrapPh = [](float& p, float lim) { if (p > lim) p = fmodf(p, TAU_F); };
+        wrapPh(ph, TAU_F);
+        wrapPh(ph2, TAU_F * 100.f);
+        wrapPh(gSpPh, TAU_F * 100.f);
+        wrapPh(slideGrPh, TAU_F * 100.f);
+        wrapPh(slideSqPh, TAU_F * 100.f);
+        wrapPh(skPh, TAU_F * 100.f);
     }
-    if (ph > 2 * PI) ph -= 2 * PI;
-    if (ph2 > 2 * PI * 100) ph2 = fmodf(ph2, 2 * PI);
+};
+static LoopSynth gLoop;
+
+static void loopCallback(void* buffer, unsigned int frames) {
+    gLoop.process((short*)buffer, frames);
 }
 
 static float rnd(uint32_t& s) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (s & 0xFFFF) / 32768.f - 1.f; }
 
-enum { SFX_POP, SFX_LAND, SFX_CLACK, SFX_BAIL, SFX_SPLASH, SFX_HONK, SFX_TOKEN, SFX_GULL, SFX_FLUTTER, SFX_BELL, SFX_COO, SFX_COUNT };
+enum {
+    SFX_POP, SFX_LAND, SFX_CLACK, SFX_BAIL, SFX_SPLASH, SFX_HONK, SFX_TOKEN, SFX_GULL, SFX_FLUTTER, SFX_BELL, SFX_COO,
+    SFX_SKITCH_GRAB, SFX_SKITCH_RELEASE, SFX_STOMP, SFX_COUNT
+};
 static std::vector<short> gPcm[SFX_COUNT];
 static std::thread gSynthThread;
 static bool gSynthStarted = false;
@@ -350,6 +443,33 @@ static void synthAllWaves() {
         lp += (o + rnd(s) * 0.05f - lp) * 0.2f;
         return lp * 0.5f;
     });
+    // skitch bumper grab: punchy low thud + brief damped metallic bumper clunk (150 ms = ~13.2 KB)
+    synthWave(SFX_SKITCH_GRAB, 0.15f, [](float t, float& st, uint32_t& s) {
+        st += (rnd(s) - st) * 0.32f;
+        float thud = sinf(TAU_F * (115.f * t - 32.f * t * t / 0.15f)) * expf(-t * 28.f) * 0.85f;
+        float clunk = (sinf(TAU_F * 340.f * t) * 0.26f + sinf(TAU_F * 590.f * t) * 0.14f) * expf(-t * 42.f);
+        float slap = st * 0.75f * expf(-t * 62.f);
+        return (thud + clunk + slap) * std::min(1.f, t * 400.f);
+    });
+    // skitch slingshot release: snappy pop + rising airy acceleration whoosh (190 ms = ~16.8 KB)
+    synthWave(SFX_SKITCH_RELEASE, 0.19f, [](float t, float& st, uint32_t& s) {
+        float w = rnd(s);
+        st += (w - st) * (0.14f + 0.35f * (t / 0.19f));
+        float snap = sinf(TAU_F * (240.f * t + 700.f * t * t)) * expf(-t * 48.f) * 0.55f;
+        float u = t / 0.19f;
+        float whooshEnv = sinf(PI * u) * (0.45f + 0.55f * (1.f - u));
+        float whoosh = (w - st * 0.55f) * 0.52f * whooshEnv;
+        return snap + whoosh;
+    });
+    // big stomp landing: deep maple board slap + low bass thump + crisp urethane wheel chirp (170 ms = ~15.0 KB)
+    synthWave(SFX_STOMP, 0.17f, [](float t, float& st, uint32_t& s) {
+        st += (rnd(s) - st) * 0.38f;
+        float bass = sinf(TAU_F * (96.f * t - 26.f * t * t / 0.17f)) * expf(-t * 19.f) * 0.95f;
+        float slap = st * 0.95f * expf(-t * 52.f);
+        float tc = t - 0.012f;
+        float chirp = tc > 0.f ? sinf(TAU_F * (1180.f * tc - 1300.f * tc * tc)) * expf(-tc * 48.f) * 0.24f : 0.f;
+        return (bass + slap + chirp) * std::min(1.f, t * 500.f);
+    });
 }
 
 static Sound uploadPcm(std::vector<short>& buf) {
@@ -370,8 +490,10 @@ void Sfx::finishInit() {
     InitAudioDevice();
     ok = IsAudioDeviceReady();
     if (ok) {
-        Sound* dst[SFX_COUNT] = {&pop, &land, &clack, &bail, &splash, &honk, &token, &gull, &flutter, &bell, &coo};
+        Sound* dst[SFX_COUNT] = {&pop, &land, &clack, &bail, &splash, &honk, &token, &gull, &flutter, &bell, &coo,
+                                 &skitchGrab, &skitchRelease, &stomp};
         for (int i = 0; i < SFX_COUNT; i++) *dst[i] = uploadPcm(gPcm[i]);
+        gLoop.reset();
         SetAudioStreamBufferSizeDefault(2048);
         loop = LoadAudioStream(SR, 16, 1);
         SetAudioStreamCallback(loop, loopCallback);
@@ -385,10 +507,37 @@ void Sfx::init() {
     finishInit();
 }
 
-void Sfx::setLevels(float roll, float grind, float wind) {
-    aRoll = clampf(roll, 0, 1);
-    aGrind = clampf(grind, 0, 1);
-    aWind = clampf(wind, 0, 1);
+void Sfx::setLevels(float roll, float grind, float wind, float grindSpeed) {
+    float g = clampf(grind, 0.f, 1.f);
+    aRoll.store(clampf(roll, 0.f, 1.f), std::memory_order_relaxed);
+    aGrind.store(g, std::memory_order_relaxed);
+    aWind.store(clampf(wind, 0.f, 1.f), std::memory_order_relaxed);
+    float gs = grindSpeed >= 0.f ? clampf((grindSpeed - 3.f) / 14.f, 0.f, 1.f) : clampf((g - 0.25f) / 0.75f, 0.f, 1.f);
+    aGrindSpd.store(gs, std::memory_order_relaxed);
+}
+
+void Sfx::setSlide(float intensity, float speed, float wetness) {
+    aSlideInt.store(clampf(intensity, 0.f, 1.f), std::memory_order_relaxed);
+    aSlideSpd.store(clampf(speed / 14.f, 0.f, 1.5f), std::memory_order_relaxed);
+    aSlideWet.store(clampf(wetness, 0.f, 1.f), std::memory_order_relaxed);
+}
+
+void Sfx::setSkitch(float intensity, float speed) {
+    aSkitchInt.store(clampf(intensity, 0.f, 1.f), std::memory_order_relaxed);
+    aSkitchSpd.store(clampf(speed / 18.f, 0.f, 1.5f), std::memory_order_relaxed);
+}
+
+void Sfx::playSkitchGrab() {
+    play(skitchGrab, 0.95f, 0.96f + GetRandomValue(0, 8) / 100.f);
+}
+
+void Sfx::playSkitchRelease() {
+    play(skitchRelease, 0.90f, 0.97f + GetRandomValue(0, 8) / 100.f);
+}
+
+void Sfx::playStomp(float strength) {
+    float k = clampf(strength, 0.f, 1.f);
+    play(stomp, 0.65f + 0.35f * k, 1.06f - 0.14f * k);
 }
 
 void Sfx::setAmbience(const Ambience& a) {
@@ -409,7 +558,92 @@ void Sfx::shutdown() {
     for (auto& buf : gPcm) std::vector<short>().swap(buf);
     if (!ok) return;
     UnloadAudioStream(loop);
-    for (Sound* s : {&pop, &land, &bail, &splash, &honk, &token, &clack, &gull, &flutter, &bell, &coo}) UnloadSound(*s);
+    gLoop.reset();
+    for (Sound* s : {&pop, &land, &bail, &splash, &honk, &token, &clack, &gull, &flutter, &bell, &coo,
+                     &skitchGrab, &skitchRelease, &stomp}) UnloadSound(*s);
     CloseAudioDevice();
     ok = false;
+}
+
+void AmbienceDriver::update(float dt, bool title, bool onTrain, Vector3 ear, float skyNight,
+                            const World& w, const Traffic& t, const Seaplanes& sp,
+                            const Birds& bi, const Weather& wx, Sfx& sfx) {
+    if ((waterT -= dt) <= 0.f) {
+        waterT = 0.25f;
+        treeK = smooth01(0.5f, 8.f, w.treesNear(ear.x, ear.z));
+        float wsum = 0;
+        for (int k = 0; k < 12; k++) {
+            float a = k * TAU_F / 12, r = (k % 3 + 1) * 28.f;
+            if (w.isWater(ear.x + cosf(a) * r, ear.z + sinf(a) * r, 0.3f))
+                wsum += (k % 3 == 0 ? 1.6f : k % 3 == 1 ? 1.f : 0.6f);
+        }
+        waterK = clampf(wsum / 7.f, 0, 1);
+    }
+    float traffic = 0, music = 0, talk = 0, bellD = 1e9f;
+    for (const auto& c : t.cars) {
+        float d2 = sq(c.pos.x - ear.x) + sq(c.pos.z - ear.z);
+        if (d2 > 160 * 160) continue;
+        float d = sqrtf(d2);
+        if (c.type == CT_PEDALBUS) {
+            music = std::max(music, 1.f - smooth01(10.f, 75.f, d));
+            talk += 2.5f * (1.f - smooth01(5.f, 45.f, d));
+        }
+        if (c.type == CT_CABLECAR || c.type == CT_STREETCAR || c.type == CT_LRV)
+            talk += 1.2f * (1.f - smooth01(4.f, 28.f, d));
+        if (c.type == CT_CABLECAR) bellD = std::min(bellD, d);
+        traffic += (0.3f + c.speed / 15.f) / (1.f + d2 / 900.f);
+    }
+    for (const auto& pd : t.peds) {
+        float d2 = sq(pd.pos.x - ear.x) + sq(pd.pos.z - ear.z);
+        if (d2 > 30 * 30 || fabsf(pd.pos.y - ear.y) > 12) continue;
+        float k = 1.f - sqrtf(d2) / 30.f;
+        float chatty = pd.carry == CARRY_LAPTOP ? 0.1f : pd.mode == 3 ? 0.3f : pd.mode != 2 ? 0.35f
+                     : pd.idle == IDLE_CHAT ? 1.6f : pd.idle == IDLE_CALL ? 1.f : 0.5f;
+        talk += k * k * chatty;
+    }
+    if (onTrain) talk += 0.8f;
+    float above = ear.y - w.terrain(ear.x, ear.z);
+    float high = std::max(w.onBridge(ear.x, ear.z) ? 0.75f : 0.f, smooth01(70.f, 200.f, ear.y));
+    if (sp.riding) high = std::max(high, smooth01(5.f, 60.f, above) * 0.9f);
+    float seal = 1.f - smooth01(40.f, 260.f, Vector2Distance({ear.x, ear.z}, {975, -1255}));
+    bool inside = w.houseAt(ear.x, ear.z, ear.y) >= 0;
+    float muffle = inside ? 0.35f : 1.f;
+    float quiet = title ? 0.f : 1.f;
+    float dark = smooth01(0.3f, 0.8f, skyNight), dry = 1.f - smooth01(0.1f, 0.6f, wx.rain);
+    Sfx::Ambience am;
+    am.traffic = clampf(traffic / 3.5f, 0, 0.8f) * muffle * quiet;
+    am.waves = waterK * 0.9f * muffle * quiet;
+    am.sealions = seal * quiet;
+    am.windHigh = high * 0.8f * quiet;
+    am.music = music * 0.8f * muffle * quiet;
+    am.rain = wx.rain * (inside ? 0.4f : 0.85f) * quiet;
+    am.chatter = clampf(talk / 2.5f, 0, 0.9f) * muffle * quiet;
+    am.voices = clampf(talk / 5.f, 0, 1);
+    am.leaves = treeK * (0.55f + 0.45f * std::max(high, wx.rain)) * muffle * quiet;
+    am.birds = treeK * (1.f - dark) * dry * 0.8f * muffle * quiet;
+    am.crickets = treeK * dark * dry * 0.7f * muffle * quiet;
+    sfx.setAmbience(am);
+    if ((gullT -= dt) <= 0.f) {
+        gullT = 2.5f + GetRandomValue(0, 60) / 10.f;
+        for (const auto& b : bi.birds)
+            if (b.gull && Vector3Distance(b.pos, ear) < 90.f) {
+                sfx.play(sfx.gull, clampf(1.1f - Vector3Distance(b.pos, ear) / 90.f, 0.15f, 0.7f) * quiet,
+                         0.9f + GetRandomValue(0, 25) / 100.f);
+                break;
+            }
+    }
+    if ((cooT -= dt) <= 0.f) {
+        cooT = 1.5f + GetRandomValue(0, 40) / 10.f;
+        for (const auto& b : bi.birds)
+            if (!b.gull && b.state == 0 && Vector3Distance(b.pos, ear) < 25.f) {
+                sfx.play(sfx.coo, clampf(1.f - Vector3Distance(b.pos, ear) / 25.f, 0.1f, 0.6f) * muffle * quiet,
+                         0.92f + GetRandomValue(0, 16) / 100.f);
+                break;
+            }
+    }
+    if ((bellT -= dt) <= 0.f) {
+        bellT = 4.f + GetRandomValue(0, 50) / 10.f;
+        if (bellD < 80.f) sfx.play(sfx.bell, clampf(1.f - bellD / 80.f, 0.1f, 0.7f) * muffle * quiet,
+                                   0.97f + GetRandomValue(0, 6) / 100.f);
+    }
 }

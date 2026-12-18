@@ -2,6 +2,7 @@
 #pragma once
 #include "common.h"
 #include "mesh.h"
+#include "spatial.h"
 #include <unordered_map>
 #include <functional>
 #include <memory>
@@ -24,6 +25,40 @@ constexpr float BLOCK_INSET = 11.0f; // road half width + sidewalk
 inline float gx(int i) { return -1375.f + 110.f * i; }
 inline float gz(int j) { return -1095.f + 110.f * j; }
 
+// Lombard Street ("the crookedest street"): smooth 8-hairpin red-brick S-curve between Hyde (gx(16)) and Leavenworth (gx(17)).
+constexpr float LOMBARD_X0 = -1375.f + 110.f * 16 + 10.5f;   // 395.5: east edge of Hyde St crosswalk
+constexpr float LOMBARD_X1 = -1375.f + 110.f * 17 - 10.5f;   // 484.5: west edge of Leavenworth St crosswalk
+constexpr float LOMBARD_ZC = -1095.f + 110.f * 3;            // -765.0
+constexpr float LOMBARD_AMP = 4.60f;                         // centerline hairpin lateral amplitude
+constexpr float LOMBARD_ROAD_HALF = 1.95f;                   // 3.90 m wide single-lane red-brick roadway
+constexpr float LOMBARD_GUTTER_W = 0.12f;                    // pale stone gutter width beside brick roadway
+constexpr float LOMBARD_CURB_T = 0.28f;                      // curved red-brick retaining wall thickness
+constexpr float LOMBARD_WALL_Z = 7.45f;                      // inner brick parapet separating terraced gardens from side stairs
+constexpr float LOMBARD_STAIR_OUT = 9.15f;                   // outer edge of pedestrian stairs (clear of house stoops at ~9.6..11)
+constexpr int LOMBARD_CURVE_N = 160;
+
+// Smooth C2 phase-eased 8-hairpin S-curve centerline z(x): all 8 hairpins reach full amplitude with
+// generous rounded inner curb radii (~0.96 m, zero cusps) and square entry/exit (dz/dx = 0) at both crosswalks.
+inline float lombardPhaseU(float u) {
+    constexpr float ew = 0.07f;
+    constexpr float tot = 1.f - ew;
+    auto rampInt = [](float t) { return t * t * t - 0.5f * t * t * t * t; }; // integral of 3t^2 - 2t^3
+    if (u <= 0.f) return 0.f;
+    if (u >= 1.f) return 1.f;
+    if (u < ew) return (ew * rampInt(u / ew)) / tot;
+    if (u <= 1.f - ew) return (0.5f * ew + (u - ew)) / tot;
+    float r = (1.f - u) / ew;
+    return (tot - ew * rampInt(r)) / tot;
+}
+inline float lombardCenterZ(float x) {
+    float u = (x - LOMBARD_X0) / (LOMBARD_X1 - LOMBARD_X0);
+    if (u <= 0.f || u >= 1.f) return LOMBARD_ZC;
+    float ph = 8.f * PI * lombardPhaseU(u);
+    constexpr float c3 = 0.035f;
+    float wave = (sinf(ph) + c3 * sinf(3.f * ph)) * (1.f / (1.f - c3));
+    return LOMBARD_ZC + LOMBARD_AMP * wave;
+}
+
 enum PlatKind : uint8_t { PK_BUILDING, PK_DECK, PK_RAILING, PK_PROP, PK_POLE, PK_CAR, PK_PIER };
 
 // An axis-aligned solid whose top may slope along one axis. Used for buildings,
@@ -43,17 +78,22 @@ struct Platform {
     }
 };
 
-struct Rail { Vector3 a, b; const char* name; };
+struct Rail {
+    Vector3 a, b;
+    const char* name = nullptr;
+    int nextA = -1, nextB = -1;
+    int8_t nextADir = 1, nextBDir = 1;
+};
 
 // The roof of a vehicle out in traffic, for the skater to land and ride on (Traffic publishes the ones near the
 // skater every frame; parked cars are plain PK_CAR platforms instead). The footprint is a box around (x, z) facing
 // (fx, fz), and the roof rises `slope` per m forward from height y over the center (cars pitch on SF's hills).
 struct VehicleTop {
-    float x, z, fx, fz, halfLen, halfWid, y, slope;
+    float x, z, fx, fz, halfLen, halfWid, y, slope, rSlope = 0.f;
     // roof height over (px, pz), or -1e9 outside the footprint
     float at(float px, float pz) const {
         float dx = px - x, dz = pz - z, lx = dx * fx + dz * fz, lz = -dx * fz + dz * fx;
-        return fabsf(lx) <= halfLen && fabsf(lz) <= halfWid ? y + lx * slope : -1e9f;
+        return fabsf(lx) <= halfLen && fabsf(lz) <= halfWid ? y + lx * slope + lz * rSlope : -1e9f;
     }
 };
 
@@ -86,7 +126,11 @@ struct Path {
     std::vector<Vector2> p;
     std::vector<float> cum;
     float len = 0;
+    float spacing = 11.f;      // metres per walker along the path
+    float laneHalf = 1.0f;     // lateral spread (+/- from centerline)
     bool onDeck = false;
+    bool keepRight = false;    // narrow/stair paths: walkers keep to their right (positive lane)
+    bool stairs = false;       // steep stairways: slower pace, no dogs on narrow treads
     void finish();
     Vector2 at(float s, Vector2* dir = nullptr) const;
 };
@@ -121,27 +165,108 @@ constexpr Basin SALT_PONDS[] = {
     {3630, 10080, 3740, 10310, 3.0f}, {3770, 10080, 3850, 10310, 2.4f}, {3630, 10340, 3740, 10570, 3.0f}, {3770, 10340, 3850, 10570, 2.4f}};
 
 // Static geometry is split into layers per 400 m cell: the main layer is always drawn; foliage detail (every leaf)
-// only up close, swapped for low-poly canopy blobs further out; house interiors only near the camera.
-enum : int { LAYER_MAIN, LAYER_DETAIL, LAYER_FAR, LAYER_INTERIOR };
+// only up close, swapped for low-poly canopy blobs further out; static close-range detail (Lombard shrubs/florets)
+// only in the near pass (and tiny florets cast no shadow); house interiors only near the camera.
+enum : int { LAYER_MAIN, LAYER_DETAIL, LAYER_INTERIOR, LAYER_DETAIL_STATIC, LAYER_DETAIL_NOSHADOW };
 constexpr int LAYER_STRIDE = 10000000;
-constexpr float DETAIL_DIST = 650.f, INTERIOR_DIST = 110.f;
+constexpr float DETAIL_DIST = 320.f, INTERIOR_DIST = 75.f;
 // tree leaves are meshed per piece of a cell once the camera (or the skater) comes within FOLIAGE_LOAD of the cell,
 // and freed past FOLIAGE_DROP; until all of a cell's pieces are in, the cell keeps its low-poly canopies
-constexpr float FOLIAGE_LOAD = 700.f, FOLIAGE_DROP = 800.f;
+constexpr float FOLIAGE_LOAD = 370.f, FOLIAGE_DROP = 450.f;
 constexpr size_t FOLIAGE_PIECE = 65536;   // most vertices in one piece: 16-bit indices, and a millisecond or two to mesh
 // house rooms are meshed one house at a time once the camera comes within INTERIOR_LOAD, and freed past INTERIOR_DROP
-constexpr float INTERIOR_LOAD = 200.f, INTERIOR_DROP = 225.f;
+constexpr float INTERIOR_LOAD = 80.f, INTERIOR_DROP = 95.f;
 // count is the index count; packed chunks store 1/1024 m steps from org (w = 1), see the city shader
 constexpr int PACKED_LOC = 10;
 struct Chunk {
+    static constexpr size_t PACKED_QA_BYTES = 12;
+    static constexpr size_t PACKED_QB_BYTES = 4;
     unsigned vao = 0, vaoFar = 0, vboA = 0, vboB = 0, ebo = 0;
     int count = 0;
+    int vertCount = 0;           // number of unique vertices in this chunk's slice
+    int baseVertex = 0;          // base vertex for glDrawElementsBaseVertex inside shared arena
+    uint32_t idxByteOff = 0;     // byte offset into shared EBO
+    int arena = -1;              // >= 0: owned by a StaticArena (do not individually delete GL buffers)
+    int poolSlot = -1;           // >= 0: slot in dynamic foliage/interior buffer pool
     bool packed = false, idx32 = false;
     Vector4 org{0, 0, 0, 0};
     Vector3 mn{}, mx{};
     int layer = 0;
     Vector2 c0{}, c1{};
-    int fol = -1;   // LAYER_FAR: the cell's index in World::folCells (its leaves stand in for this up close)
+};
+
+// Shader-decoded bitmap/SDF text sign (replaces ~4.49M pixel-quad vertices with 1 instanced quad per sign).
+// Horizontal (!(flags & SIGN_VERTICAL)): uAxis has length (textLen*6 - 1)*px, vAxis has length 7*px.
+// Vertical (flags & SIGN_VERTICAL): chars stacked top-to-bottom along +vAxis, origin = bottom-left,
+// uAxis has length 5*px, vAxis has length (textLen*8 - 1)*px.
+// Glyph indices in World::signChars: 0..38 = A-Z0-9&-', 39..42 = .!/:, 48..63 = 16 Chinese storefront glyphs, 255 = space.
+enum SignFlags : uint16_t {
+    SIGN_SANS       = 0,
+    SIGN_SERIF      = 1,
+    SIGN_NEON       = 2,
+    SIGN_STYLE_MASK = 3,
+    SIGN_VERTICAL   = 4,
+};
+struct FacadeSign {
+    Vector3 origin;
+    Vector3 uAxis;
+    Vector3 vAxis;
+    Color color;
+    uint32_t textOff;
+    uint16_t textLen;
+    uint16_t flags;
+};
+static_assert(sizeof(FacadeSign) == 48, "compact FacadeSign");
+
+// Static GPU-instanced prop (replaces baked static triangles for repeated lamps, parked cars, palms, flowers, clutter, signals, manholes).
+struct StaticPropInst {
+    inst::StaticPropKind kind; // prop category enum (defined in common.h)
+    uint8_t variant;           // sub-variant / CarType / clutter kind / seed variant
+    int16_t rollQ;             // fixed-point roll (rollQ * 1e-4 rad, 0 for upright props)
+    float x, y, z;
+    float yaw, pitch, scale;
+    Color tint;       // RGBA tint (alpha = 255 for tinted body/cap/petal, 0 = unused)
+};
+static_assert(sizeof(StaticPropInst) == 32, "compact StaticPropInst");
+inline int16_t packPropRoll(float rad) { return (int16_t)lroundf(clampf(rad, -3.2f, 3.2f) * 10000.f); }
+inline float unpackPropRoll(int16_t q) { return q * 1e-4f; }
+
+using PlatGrid = CellCSR;
+
+// Flat mmap-backed hash multimap for generation-only door approach segments (avoids 131K Malloc Small nodes).
+struct DoorMap {
+    struct Node { int key; uint32_t next; Vector4 val; };
+    BigVec<uint32_t> head;
+    BigVec<Node> nodes;
+
+    bool empty() const { return nodes.empty(); }
+    void reserve(size_t n) {
+        nodes.reserve(n);
+        size_t cap = 1024;
+        while (cap < n * 2) cap <<= 1;
+        if (head.size() < cap) rehash(cap);
+    }
+    void rehash(size_t newCap) {
+        head.assign(newCap, UINT32_MAX);
+        size_t mask = newCap - 1;
+        for (uint32_t i = 0; i < (uint32_t)nodes.size(); i++) {
+            size_t b = ((uint32_t)nodes[i].key * 2654435761u) & mask;
+            nodes[i].next = head[b];
+            head[b] = i;
+        }
+    }
+    void emplace(int key, Vector4 val) {
+        if (head.empty()) head.assign(4096, UINT32_MAX);
+        else if (nodes.size() * 2 >= head.size()) rehash(head.size() * 2);
+        size_t b = ((uint32_t)key * 2654435761u) & (head.size() - 1);
+        uint32_t ni = (uint32_t)nodes.size();
+        nodes.push_back({key, head[b], val});
+        head[b] = ni;
+    }
+    void release() {
+        BigVec<uint32_t>().swap(head);
+        BigVec<Node>().swap(nodes);
+    }
 };
 
 // A house you can walk into: its ground floor is a real room behind an open door.
@@ -153,15 +278,16 @@ struct House {
     // the way in from the street, for anyone on foot: waypoints ending just inside the door. A front stair that
     // runs along the facade (steep streets) adds waypoints at its foot and along it.
     bool sideStair = false;
+    ShopKind shopKind = SHOP_NONE; // SHOP_NONE = residential house, SHOP_CAFE..SHOP_SKATE = enterable shop
     Vector2 route[4]{};
     int nRoute = 0;
 };
 
-// What it takes to build a house's room again: the house, its shell heights, the door and its generator then.
-struct InteriorSrc { House h; float base, top, doorU; RNG hr; };
-// The leaves of one 400 m cell, as leafCloud() sources (World::leafSrcs[first, first + n)), meshed in pieces of
+// What it takes to build a house's room (and lazy interior collision) again: index into World::houses + shell/RNG.
+struct InteriorSrc { int houseIdx; float base, top, doorU; RNG hr; };
+// The leaves of one 400 m cell, as leafCloud() sources (World::leafSrcs[s0, s1)), meshed in pieces of
 // up to FOLIAGE_PIECE vertices: pieces [p0, p0 + np) of World::folPieces. ready: every piece is on the GPU.
-struct FoliageCell { int key; Vector2 c0, c1; int p0, np, loaded = 0; bool ready() const { return loaded == np; } };
+struct FoliageCell { int key; Vector2 c0, c1; int p0, np, loaded = 0; int s0 = 0, s1 = 0; bool ready() const { return loaded == np; } };
 struct FoliagePiece {
     int cell, s0, s1;      // its sources
     Vector3 mn, mx;        // bounds of the leaves (from the sources: a little generous)
@@ -169,7 +295,7 @@ struct FoliagePiece {
     int state = 0;         // 0 not meshed, 1 queued, being meshed or waiting for the GPU, 3 on the GPU
     Chunk ch;
 };
-struct FoliageStats { double ms = 0, worstBake = 0, gpuMB = 0; int uploaded = 0, freed = 0, loaded = 0, wanted = 0, cellsReady = 0, cellsNear = 0; };
+struct FoliageStats { double ms = 0, worstBake = 0, gpuMB = 0, reservedMB = 0; int uploaded = 0, freed = 0, loaded = 0, wanted = 0, cellsReady = 0, cellsNear = 0; };
 struct InteriorStats { double ms = 0; int built = 0, cached = 0, missingNear = 0; };   // missingNear: within 30 m, not yet built
 
 struct World {
@@ -177,16 +303,26 @@ struct World {
     ~World();
     // ---- generation ----
     void generate(void (*progress)(const char*, float));
-    // runs meanwhile() on this thread during the bake; asyncFarSouth lets far-south Peninsula/Menlo chunks finish in background
+    // runs meanwhile() on this thread during the bake; asyncFarSouth spills far-south Peninsula/Menlo chunks for on-demand streaming
     void upload(const std::function<void()>& meanwhile = {}, bool asyncFarSouth = false);
     void pumpBackgroundUpload(double budgetSec);
     void finishBackgroundUpload();
+    bool backgroundUploadDone() const { return !bake; }
+    // On-demand streaming/unloading of Far-South Peninsula/Menlo GPU arenas based on camera Z (and Caltrain/teleport)
+    void updateFarSouth(float camZ, bool forceLoad = false);
+    // Upload minimap texture directly from an mmap-backed BigVec<Color> (avoids 9.14 MB Malloc Large retention)
+    Texture2D loadMapTexture(bool peninsula);
+    // Release generation-only CPU caches (doorWays) and compact spatial/heightfield tables
+    void finalizeCollision();
+    void compactHeightfields();
+    bool hasPendingBake() const;
     // slim: position and color only (the far pass)
     void drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim);
     void drawWater(const Shader& sh, bool slim);
+    bool hasNearWater(Vector3 cam, float rad) const;
     // shadow maps: draw every chunk inside the light's box (lightView space: |x|,|y| < half, -zFar < z < 0).
-    // far: for the wide far cascade, with the low-poly canopies in place of every leaf
-    int drawCasters(Matrix lightView, float half, float zFar, const Shader& sh, bool far = false);
+    // far: skip far-culled detail layers (Cascade 1/2); coarseFoliage: use low-poly canopies in place of every leaf
+    int drawCasters(Matrix lightView, float half, float zFar, const Shader& sh, bool far = false, bool coarseFoliage = false);
     // build the rooms near the camera (nearest first, for about budget seconds) and free the far ones
     InteriorStats updateInteriors(Vector3 cam, double budget);
     void freeInteriors();
@@ -194,6 +330,7 @@ struct World {
     // frame handing them to the GPU, more while the camera's own surroundings are still bare) and free the far ones
     FoliageStats updateFoliage(Vector3 cam, Vector3 player, double budget);
     void freeFoliage();   // stops the workers too
+    void shutdown();      // stop workers and release all GPU resources while GL context is still alive
     // which pieces should be meshed for these two viewpoints, nearest cell first (load), and which may go (drop)
     void foliagePlan(Vector3 cam, Vector3 player, std::vector<int>& load, std::vector<int>& drop) const;
     void meshFoliage(const FoliagePiece& p, MeshBuilder& out) const;   // the piece's leaves, exactly as generated
@@ -243,9 +380,58 @@ struct World {
     // ---- data ----
     static constexpr float PG_CELL = 24.f;
     static constexpr float PG_X0 = PX0 - 100, PG_Z0 = PZ0 - 100;
-    std::vector<float> hf; int hfW = 0, hfH = 0;
-    std::vector<float> hf2; int hf2W = 0, hf2H = 0;  // detailed terrain around Menlo Park
-    std::vector<float> hf3; int hf3W = 0, hf3H = 0;  // Peninsula & Woodside gap cache (avoids analyticHeight fallbacks)
+    struct HeightPatch {
+        BigVec<float> data;
+        int w = 0, h = 0;
+        float x0 = 0, z0 = 0, res = 1.f, invRes = 1.f;
+
+        bool empty() const { return data.empty(); }
+        void alloc(float ox, float oz, float step, int W, int H) {
+            x0 = ox; z0 = oz; res = step; invRes = 1.f / step; w = W; h = H;
+            data.assign((size_t)w * h, 0.f);
+        }
+        void clear() { BigVec<float>().swap(data); w = h = 0; }
+        bool sampleBilinear(float x, float z, float& out) const {
+            if (data.empty()) return false;
+            float fx = (x - x0) * invRes, fz = (z - z0) * invRes;
+            if (fx < 0.f || fz < 0.f || fx >= (float)(w - 1) || fz >= (float)(h - 1)) return false;
+            int i = (int)fx, j = (int)fz;
+            float tx = fx - i, tz = fz - j;
+            const float* r0 = &data[(size_t)j * w + i];
+            const float* r1 = r0 + w;
+            out = lerpf(lerpf(r0[0], r0[1], tx), lerpf(r1[0], r1[1], tx), tz);
+            return true;
+        }
+        static float meshTri(float h00, float h10, float h01, float h11, float tx, float tz) {
+            return tx >= tz ? h00 + (h10 - h00) * tx + (h11 - h10) * tz
+                            : h00 + (h11 - h01) * tx + (h01 - h00) * tz;
+        }
+        float sampleMeshTri(float x, float z) const {
+            float gx = (x - x0) * invRes, gz = (z - z0) * invRes;
+            int ix = std::clamp((int)floorf(gx), 0, w - 2);
+            int iz = std::clamp((int)floorf(gz), 0, h - 2);
+            const float* r0 = &data[(size_t)iz * w + ix];
+            const float* r1 = r0 + w;
+            return meshTri(r0[0], r0[1], r1[0], r1[1], clampf(gx - ix, 0.f, 1.f), clampf(gz - iz, 0.f, 1.f));
+        }
+        template <class Fn>
+        void resample(float ox, float oz, float step, int W, int H, Fn&& fn) {
+            x0 = ox; z0 = oz; res = step; invRes = 1.f / step; w = W; h = H;
+            data.resize((size_t)w * h);
+            for (int j = 0; j < h; j++) {
+                float z = z0 + j * res;
+                float* row = &data[(size_t)j * w];
+                for (int i = 0; i < w; i++) row[i] = fn(x0 + i * res, z);
+            }
+        }
+    };
+    HeightPatch hf;       // 4 m San Francisco heightfield (freed after compaction)
+    HeightPatch hf2;      // 4 m Menlo Park patch
+    HeightPatch hf3;      // 12 m Peninsula & Woodside gap cache
+    HeightPatch hf10;     // post-upload 10 m SF ground-mesh corner cache
+    HeightPatch hf2_10;   // post-upload 10 m Menlo ground-mesh corner cache
+    HeightPatch hfAz;     // post-upload 4 m Alcatraz ground-mesh corner cache
+    bool hfCompacted = false;
     // trees counted per 25 m cell (for the rustle of leaves and the birdsong around you)
     std::unordered_map<int, int> treeCells;
     float treesNear(float x, float z) const;   // trees within about 35 m, weighted toward the closest
@@ -257,16 +443,52 @@ struct World {
     Vector3 trackPoint(float s, float lateral, Vector2* dir) const; // lateral > 0 = west side going south
     float railDistance(float x, float z, float* s) const;
     Vector3 caltrainDropoff(int station, float* yaw) const;        // a clear spot on the platform to step off the train
-    Image mapImg2{};                 // Peninsula / Menlo Park map
-    std::vector<House> houses;
+    BigVec<House> houses;
     int rowhouseCount = 0, houseTooSteep = 0, houseTooHigh = 0, bayBoxes = 0;   // generation stats: street fronts built, and why some stay closed
+    int wStat[4]{};   // closed fronts that could hold a room: [0] no margin, [1] rise > 6.5m, [2] narrow high door, [3] steep stair
     std::vector<std::pair<int, Vector2>> bayPlats;   // bay-window collision boxes: index into plats, and the way the bay faces (sim checks)
-    std::unordered_multimap<int, Vector4> doorWays; // coarse grid of door approach segments (ax, az, bx, bz)
+    DoorMap doorWays; // coarse grid of door approach segments (ax, az, bx, bz), mmap-backed & freed after generate()
     static constexpr float STOOP_REACH = 3.f;   // how far round a stoop stoopDetour can move a walker (clearance + ease)
     struct Stoop { float x0, x1, z0, z1; Vector2 out; };   // a house's front-step collision box, and the way to the street
-    std::unordered_multimap<int, Stoop> stoops;     // same coarse grid, in every cell within STOOP_REACH of the box
-    std::vector<Platform> plats;
-    std::vector<std::vector<int>> pgrid; int pgW = 0, pgH = 0;
+    // Compact CSR-backed stoop lookup by 16 m cell.
+    struct StoopMap {
+        BigVec<Stoop> list;
+        BigVec<int> keys;
+        BigVec<uint32_t> off;
+        BigVec<uint32_t> idx;
+        BigVec<std::pair<int, uint32_t>> buildPairs;
+        bool frozen = false;
+
+        bool empty() const { return frozen ? idx.empty() : buildPairs.empty(); }
+        size_t size() const { return frozen ? idx.size() : buildPairs.size(); }
+        void reserve(size_t n) { buildPairs.reserve(n); }
+        void finalize();
+        template <class F>
+        void forEach(int cell, F&& fn) const {
+            if (!frozen || keys.empty()) return;
+            auto it = std::lower_bound(keys.begin(), keys.end(), cell);
+            if (it == keys.end() || *it != cell) return;
+            size_t k = (size_t)(it - keys.begin());
+            for (uint32_t j = off[k], e = off[k + 1]; j < e; j++) fn(list[idx[j]]);
+        }
+    };
+    StoopMap stoops;
+    void addStoop(float sx0, float sx1, float sz0, float sz1, Vector2 out);
+    BigVec<Platform> plats;
+    PlatGrid pgrid; int pgW = 0, pgH = 0;
+    // Flat CSR grid over World::houses (same 24 m cells as pgrid) for lazy house-interior collision
+    CellCSR houseGrid;
+    int addHouse(const House& h, InteriorSrc src);
+    // Shader-decoded 5x7 facade signs (replaces ~4.49M pixel-quad vertices)
+    std::vector<FacadeSign> signs;
+    std::vector<uint8_t> signChars;
+    std::vector<SignCell> signCells;
+    void addSign(Vector3 origin, Vector3 uAxis, Vector3 vAxis, Color color, const char* str, uint16_t flags = 0);
+    void finalizeSigns();
+    // Static GPU-instanced props (populated by world_city / world_peninsula / models, uploaded & drawn by inst::)
+    std::vector<StaticPropInst> staticProps;
+    void addStaticProp(const StaticPropInst& p);
+    int addPlat(const Platform& p);
     // Aerial obstacles: thin or open things only an aircraft can hit (bridge cables and suspenders, radio and lattice
     // towers, tall poles). Capsules, a segment a-b swollen by r. Not platforms, so a skater never meets them (a
     // suspender runs down to the deck, a pole's plat is a box).
@@ -297,30 +519,41 @@ struct World {
     std::vector<SignalHead> signalHeads;
     std::vector<Vector3> steamVents; // manholes letting off steam
     std::vector<Vector3> lamps;      // street lamp heads (they light the street at night)
-    Image mapImg{};
-    std::vector<Chunk> chunks;
+    Vector2 lombardCurve[LOMBARD_CURVE_N + 1]{};
+    bool lombardReady = false;
+    bool lombardClosest(float x, float z, float& outD, Vector2* outN = nullptr) const;
+    float lombardGround(float x, float z, float baseH, float yRef, float stepUp, const Vector2* lipAt) const;
+    bool lombardCollide(Vector3& p, float r, float feetY, float height, Vector2* nrm, float* size, float stepUp, const Vector2* lipAt) const;
+    bool lombardSolidAt(Vector3 p) const;
+    BigVec<Chunk> chunks;
     Chunk water{};
-    std::vector<InteriorSrc> interiorSrc;
+    float waterX0 = 0, waterZ0 = 0, waterBlk = 160.f;
+    int waterBx = 0, waterBz = 0;
+    std::vector<uint8_t> waterHas;   // 1 if the 160 m block contains bay/ocean water (for near-pass inland culling)
+    BigVec<InteriorSrc> interiorSrc;
+    // Index by centre in all regions, including houses outside the collision grid.
+    std::unordered_map<uint64_t, std::vector<int>> roomCells;
+    std::vector<std::pair<float, int>> roomQueue;
+    void nearbyRooms(Vector3 cam, std::vector<std::pair<float, int>>& out) const;
     std::unordered_map<int, Chunk> interiorMesh;   // index into interiorSrc -> its room
-    std::vector<LeafSrc> leafSrcs;      // every canopy's leaves, cell by cell
-    std::vector<FoliageCell> folCells;
-    std::vector<FoliagePiece> folPieces;
-    std::unordered_map<int, int> folCellAt;   // cell key -> index in folCells
+    BigVec<LeafSrc> leafSrcs;      // every canopy's leaves, cell by cell
+    BigVec<FoliageCell> folCells;
+    BigVec<FoliagePiece> folPieces;
 
     // generation scratch
     std::unordered_map<int, MeshBuilder> builders;
     MeshBuilder waterB;
-    std::unordered_map<int, std::vector<LeafSrc>> leafScratch;   // per cell key, as generated
+    std::unordered_map<int, BigVec<LeafSrc>> leafScratch;   // per cell key, as generated
     bool keepFoliageMesh = false;    // also mesh the leaves into the detail layer while generating (headless checks)
     // bake finished regions on worker threads as soon as generation is done with them, and hand them to the GPU
     // between generation steps: needs a GL context on the thread that calls generate()
     bool earlyBake = false;
     bool freezeEarly = false;   // headless checks: mark those cells done at the same point, without baking them
-    bool deferMap = false;      // let main.cpp run buildMap() concurrently with upload()
     int layer = LAYER_MAIN;          // which layer mb() builds into
     MeshBuilder& mb(float x, float z);
     MeshBuilder& mbKey(int key) { return builders[key]; }
-    void buildMap();
+    // Build room mesh for an enterable house/shop (pure const, used by streaming and headless checks).
+    void buildHouseInteriorMesh(const House& h, float base, float top, float doorU, RNG& hr, MeshBuilder& geo) const;
 
 private:
     void buildHeightfield();
@@ -340,7 +573,7 @@ private:
     void buildParks();
     void buildAlcatraz();
     void buildSkateSpots();
-    void buildMapImage(Image& img, float X0, float Z0, float X1, float Z1, float RES);
+    void renderMapPixels(Color* px, int W, int H, float X0, float Z0, float RES);
     void layMenloGrid();   // the town's street grid, laid before Caltrain so its platforms can stop short of the streets
     void buildCaltrain();
     void buildMenlo();
@@ -351,14 +584,18 @@ private:
     void buildMeta();
     void planFoliage();   // leafScratch -> leafSrcs, folCells, folPieces
 
-    int addPlat(const Platform& p);
     void addBox(float x0, float z0, float x1, float z1, float base, float top, uint8_t kind,
                 Color side, Color topC, float ao = 0.8f);
     void addBridgePier(MeshBuilder& m, float x0, float z0, float x1, float z1, float lo, float hi, Color c);
     void addBuilding(float x0, float z0, float x1, float z1, float height, Color side, Color roof, int style, int facing, RNG& r);
-    void addTower(float x0, float z0, float x1, float z1, float H, RNG& r);
-    // geo null: collision only (the city build); otherwise the mesh only, into geo
-    void addHouseInterior(const House& h, float base, float top, float doorU, RNG& hr, MeshBuilder* geo);
+    void addTower(float x0, float z0, float x1, float z1, float H, RNG& r, uint8_t shopMask = 0);
+    // Build collision platforms for an enterable house/shop (no mutable state or const_cast).
+    void buildHouseInteriorCollision(const House& h, float base, float top, float doorU, RNG& hr,
+                                     std::vector<Platform>& outPlats) const;
+    // Materialize or fetch cached lazy interior platforms for houseIdx (into internal thread-local LRU)
+    const std::vector<Platform>& getHouseInteriorPlats(int houseIdx) const;
+    template <class F>
+    bool forEachPlatformInCell(size_t cell, float x, float z, float pad, F&& fn) const;
     void addTree(float x, float z, int type, float scale, RNG& r, bool solid = true, bool streetOK = false);   // streetOK: may stand on a street (the Embarcadero median)
     void addShrub(float x, float z, float scale, RNG& r, bool flowering = false);
     void addFlowerBed(float x0, float z0, float x1, float z1, int count, RNG& r);
@@ -375,11 +612,30 @@ private:
                       Color sideCol, Color railCol, const char* railName, int mbKeyBase);
     float deckHeightAt(const std::vector<Vector2>& prof, float s) const;
 
+    struct GenLocks;
+    struct DrawScratch;
     struct BakeJobs;
+    struct StaticArena;
+    struct DynPool;
+    struct FolWork;
+    struct FarSouthSpill;
+    struct DynPoolDeleter { void operator()(DynPool* p) const; };
+    struct FolWorkDeleter { void operator()(FolWork* p) const; };
+    void initGenLocks();
+    void destroyGenLocks();
+    void ensureSpatialGrid();
+    void finishBakeAndCompact(const char* label);
     void startEarlyBake();              // Peninsula/Menlo Park (z >= 2900)
     void startEarlyBakeStage(int stage); // 0: backdrop+water+seabed, 1: bridges, 2: Peninsula/Menlo, 3: all remaining after parks
     void uploadReady();                 // hand what is baked so far to the GPU
+    std::unique_ptr<GenLocks> genLocks;
+    std::unique_ptr<DrawScratch> drawScratch;
     std::unique_ptr<BakeJobs> bake;     // declared after builders, so its threads are stopped before they go
+    std::vector<std::unique_ptr<StaticArena>> arenas; // shared GPU megabuffers for static chunks
+    std::unique_ptr<DynPool, DynPoolDeleter> folPool; // reusable GL buffer pool for dynamic foliage pieces
+    std::unique_ptr<DynPool, DynPoolDeleter> intPool; // reusable GL buffer pool for dynamic house interiors
+    std::unique_ptr<FolWork, FolWorkDeleter> folWork; // per-World foliage worker pool (stopped in ~World)
+    std::unique_ptr<FarSouthSpill> farSpill;          // unlinked temp-file spill for on-demand Far-South streaming
 };
 
 // Zone flags

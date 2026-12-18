@@ -1,0 +1,69 @@
+// HUD, minimap, full map, landmark/time picker, and loading screen overlays.
+#pragma once
+#include "common.h"
+#include "camera_rig.h"
+#include "traffic.h"
+
+struct World;
+struct Player;
+struct JetSkis;
+struct Seaplanes;
+struct Weather;
+struct Renderer;
+
+inline constexpr const char* PRESET_NAMES[3] = {"Day", "Golden Hour", "Night"};
+
+struct HudParams {
+    const World& w;
+    const Player& p;
+    const Traffic& t;
+    const JetSkis& js;
+    const Seaplanes& sp;
+    const Weather& wx;
+    const Renderer& r;
+    const CaltrainRide& ride;
+    Vector3 camTarget{};
+    SkitchTarget skitchHint{};
+    int tokensGot = 0;
+    int preset = 0;
+    int pickIdx = 0;
+    int nearStation = -1;
+    int nearSki = -1;
+    int nearPlane = -1;
+    int menloStation = 0;
+    bool title = false;
+    bool picker = false;
+    bool showHelp = false;
+    bool showMap = false;
+    bool paused = false;
+    bool running = false;
+    bool cap60 = true;
+};
+
+struct PickerAction {
+    bool confirmed = false;
+    bool closed = false;
+};
+
+struct Hud {
+    struct MapView { Texture2D tex{}; float x0 = 0, z0 = 0, res = 4; };
+    MapView maps[2]{};
+    int activeMap = -1;
+    Vector3 mapFocus{};
+    const char* lastDistrict = "";
+    float districtT = 0;
+
+    static void drawLoading(const char* msg, float frac);
+    PickerAction updatePicker(int sw, int sh, int spotCount, bool title, int& pickIdx, int& preset) const;
+    void updateActiveMap(World& w, Vector3 focus);
+    void unload();
+    void draw(float dt, int sw, int sh, const HudParams& hp);
+
+private:
+    const MapView& curMap() const { return maps[activeMap < 0 ? 0 : activeMap]; }
+    void drawMinimap(int x, int y, int size, const World& w, const Player& p, const Traffic& t) const;
+    void drawBigMap(int sw, int sh, const World& w, const Player& p) const;
+    void drawPicker(int sw, int sh, const HudParams& hp) const;
+    void drawControlsHelp(int sw, int sh, const HudParams& hp) const;
+    void drawCaltrainBanner(int sw, const HudParams& hp) const;
+};

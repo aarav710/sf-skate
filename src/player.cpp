@@ -128,9 +128,18 @@ void Player::spawnAshore(World& w, Vector3 shore, float inland) {
 
 void Player::spawn(Vector3 p, float y) {
     pos = p; yaw = y; speed = 0; vel = {0, 0, 0}; vy = 0; rideVy = 0;
+    brakePose = pushAmt = lean = 0.f;
+    crouch = .12f;
     parked = true;   // several spots (Twin Peaks, Union Square...) are on steep hills: don't roll off before the first input
     state = RIDE; flipT = shoveT = -1; flipAngle = shoveAngle = 0; combo.clear(); comboPts = 0;
     rail = -1; splashed = false; airClip = false; bailT = 0; pitch = 0;
+    grindIntensity = 0; grindTruckPos = p; grindDir = fwd();
+    slide = {};
+    slide.wheelFront = slide.wheelRear = p;
+    skitch = {};
+    skitch.handPos = p;
+    fx = {};
+    ev = {};
     safePos = p; safeYaw = y;
 }
 
@@ -162,9 +171,18 @@ void Player::bankCombo() {
 
 void Player::bail(const char* why) {
     if (state == BAIL) return;
+    float preSpd = hspeed();
     airClip = false;
     // grinding: fall along the rail travel, not back up it (fakie 50-50) or off its side (boardslide)
     if (state == GRIND) yaw = atan2f(railTravel.y, railTravel.x);
+    if (state == SKITCH) {
+        skitch.lastCar = skitch.car;
+        skitch.car = -1;
+        skitch.graceT = 0.65f;
+        skitch.cooldown = 0.22f;
+    }
+    slide.clear();
+    grindIntensity = 0;
     Vector3 f = state == AIR ? vel : Vector3Scale(fwd(), speed);
     float kick = state != AIR && speed < 0 ? -1.5f : 1.5f; // rolling backwards: travel is opposite the facing
     if (state == AIR) {
@@ -184,7 +202,8 @@ void Player::bail(const char* why) {
     combo.clear();
     comboPts = 0;
     rail = -1;
-    evBail = true;
+    ev.bail = true;
+    if (!splashed && preSpd > 6.5f) fx.hitstopT = std::max(fx.hitstopT, 0.040f);
 }
 
 void Player::ollie(float strength) {
@@ -195,21 +214,123 @@ void Player::ollie(float strength) {
     spinAccum = 0;
     grabbed = false;
     grabT = 0;
+    slide.clear();
     addTrick("Ollie", 100);
-    evPop = true;
+    ev.pop = true;
 }
 
-void Player::update(float dt, const Input& in, World& w) {
+void Player::beginSkitch(int carIdx, Vector3 p, Vector3 handPos, float y, float pt, float carSpeed, const char* label, bool fromPress) {
+    state = SKITCH;
+    parked = false;
+    slide.clear();
+    grindIntensity = 0;
+    skitch.car = carIdx;
+    skitch.lastCar = carIdx;
+    skitch.t = 0.f;
+    skitch.weave = 0.f;
+    skitch.speed = carSpeed;
+    skitch.handPos = handPos;
+    skitch.label = label ? label : "Vehicle";
+    skitch.release = fromPress ? SkitchReleaseMode::ToggleArmed : SkitchReleaseMode::HoldOnly;
+    pos = p;
+    yaw = y;
+    pitch = pt;
+    speed = carSpeed;
+    vel = Vector3Scale(fwd(), speed);
+    vy = 0;
+    rideVy = sinf(pt) * carSpeed;
+    balance = 0.f;
+    balanceVel = (GetRandomValue(0, 1) ? 1.f : -1.f) * 0.22f;
+    addTrick("Skitch", 150);
+    ev.skitchGrab = true;
+}
+
+void Player::syncSkitchPose(Vector3 p, Vector3 handPos, float y, float pt, float carSpeed, bool carValid, World& w) {
+    if (state != SKITCH) return;
+    if (!carValid) {
+        endSkitch(w, false, false);
+        return;
+    }
+    pos = p;
+    skitch.handPos = handPos;
+    yaw = y;
+    pitch = pt;
+    speed = carSpeed;
+    skitch.speed = carSpeed;
+    vel = Vector3Scale(fwd(), speed);
+    rideVy = sinf(pt) * carSpeed;
+    updateTelemetry(w);
+}
+
+void Player::endSkitch(World& w, bool boost, bool jump) {
+    if (state != SKITCH) return;
+    skitch.lastCar = skitch.car;
+    skitch.car = -1;
+    skitch.graceT = 0.65f;
+    skitch.cooldown = 0.22f;
+    float baseSpd = std::max(speed, skitch.speed);
+    if (boost) {
+        float extra = clampf(3.8f + skitch.t * 2.2f, 3.8f, 8.0f);
+        speed = clampf(baseSpd + extra, 6.f, 36.f);
+        addTrick("Skitch Launch", 300);
+        fx.hitstopT = std::max(fx.hitstopT, 0.032f);
+    } else {
+        speed = clampf(baseSpd * 0.9f, 0.f, 36.f);
+    }
+    ev.skitchRelease = true;
+    state = RIDE;
+    float g = w.skaterGround(pos.x, pos.z, pos.y + 0.5f);
+    if (fabsf(g - pos.y) < 0.8f) pos.y = g;
+    rideVy = surfaceRate(w, pos, pos.y, fwd(), speed);
+    if (jump) {
+        ollie(7.6f + clampf(fabsf(speed) * 0.03f, 0.f, 0.7f));
+        vy += std::max(rideVy, 0.f);
+    } else {
+        bankCombo();
+    }
+    updateTelemetry(w);
+}
+
+void Player::updateTelemetry(const World& w) {
+    float byaw = activeBoardYaw();
+    float cp = cosf(pitch), sp = sinf(pitch);
+    Vector3 bf = {cosf(byaw) * cp, sp, sinf(byaw) * cp};
+    slide.wheelFront = {pos.x + bf.x * 0.26f, pos.y + 0.03f + bf.y * 0.26f, pos.z + bf.z * 0.26f};
+    slide.wheelRear = {pos.x - bf.x * 0.26f, pos.y + 0.03f - bf.y * 0.26f, pos.z - bf.z * 0.26f};
+    if (state == GRIND && rail >= 0 && rail < (int)w.rails.size()) {
+        grindIntensity = clampf((fabsf(speed) - 1.5f) / 14.f, 0.2f, 1.f);
+        grindTruckPos = {pos.x, pos.y + 0.05f, pos.z};
+        const Rail& r = w.rails[rail];
+        Vector3 d = Vector3Subtract(r.b, r.a);
+        float L = Vector3Length(d);
+        grindDir = L > 1e-4f ? Vector3Scale(d, (float)railDir / L) : fwd();
+    } else {
+        grindIntensity = 0.f;
+    }
+}
+
+void Player::update(float dt, const Input& in, World& w, float wetness) {
+    float braking = state == RIDE && in.brake ? clampf(speed * 0.25f, -1.f, 1.f) : 0.f;
+    brakePose = lerpf(brakePose, braking, 1.f - expf(-dt * 9.f));
     popupT -= dt;
-    evPop = evLand = evBail = evSplash = evGrindStart = false;
+    if (skitch.graceT > 0.f) skitch.graceT = std::max(0.f, skitch.graceT - dt);
+    if (skitch.cooldown > 0.f) skitch.cooldown = std::max(0.f, skitch.cooldown - dt);
+    if (fx.hitstopT > 0.f) fx.hitstopT = std::max(0.f, fx.hitstopT - dt);
+    fx.stompAmt = 0.f;
+    fx.landImpact = 0.f;
+    ev = {};
     Vector3 before = pos;
     if (state != AIR) bouncing = ollieQueued = grabbing = false;
+    if (state == RIDE && flipT < 0) flipAngle = 0;
+    if (state != RIDE) slide.clear();
     switch (state) {
-    case RIDE: ride(dt, in, w); break;
+    case RIDE: ride(dt, in, w, wetness); break;
     case AIR: air(dt, in, w); break;
     case GRIND: grind(dt, in, w); break;
     case BAIL: bailUpdate(dt, w); break;
+    case SKITCH: skitchUpdate(dt, in, w); break;
     }
+    updateTelemetry(w);
     // keep inside the playable world
     if (!w.inPlay(pos.x, pos.z) && w.inPlay(before.x, before.z)) {
         pos.x = before.x; pos.z = before.z;
@@ -240,36 +361,81 @@ void Player::update(float dt, const Input& in, World& w) {
     }
 }
 
-void Player::ride(float dt, const Input& in, World& w) {
+void Player::ride(float dt, const Input& in, World& w, float wetness) {
     float spd = fabsf(speed);
+    // powerslide / speed-check drift: brake + steer at speed, or dedicated slide key
+    bool wasSliding = slide.active;
+    bool wantSlide = !parked && ((in.brake && fabsf(in.steer) > 0.15f) || in.slide);
+    if (!slide.active) {
+        if (wantSlide && spd > 5.5f) {
+            slide.active = true;
+            slide.dir = fabsf(in.steer) > 0.1f ? (in.steer > 0.f ? 1.f : -1.f) : (slide.dir != 0.f ? (slide.dir > 0.f ? 1.f : -1.f) : 1.f);
+            slide.t = 0.f;
+            slide.peakSpeed = spd;
+            slide.scored = false;
+            ev.slideStart = true;
+        }
+    } else if (!wantSlide || spd < 2.0f) {
+        slide.active = false;
+    }
+    if (slide.active) {
+        if (fabsf(in.steer) > 0.15f) {
+            float targetDir = in.steer > 0.f ? 1.f : -1.f;
+            slide.dir = lerpf(slide.dir, targetDir, 1 - expf(-dt * 10));
+        }
+        slide.t += dt;
+        slide.peakSpeed = std::max(slide.peakSpeed, spd);
+        float targetAmt = clampf((spd - 1.5f) / 5.5f, 0.25f, 1.f);
+        slide.amt = lerpf(slide.amt, targetAmt, 1 - expf(-dt * 12));
+    } else {
+        if (wasSliding && !slide.scored && slide.t >= 0.35f && slide.peakSpeed >= 8.0f) {
+            slide.scored = true;
+            if (slide.t >= 0.70f && slide.peakSpeed >= 10.5f) addTrick("Powerslide", 250);
+            else addTrick("Speed Check", 150);
+            if (!in.ollie) bankCombo();
+        }
+        slide.amt = lerpf(slide.amt, 0.f, 1 - expf(-dt * 11));
+        if (slide.amt < 0.01f) slide.amt = 0.f;
+    }
+    slide.angle = slide.dir * slide.amt * (72.f * DEG2RAD);
+    slide.speed = spd * slide.amt;
+
     float turnRate = spd < 0.6f ? 2.4f : lerpf(2.6f, 1.1f, clampf(spd / 34.f, 0, 1));
+    turnRate *= lerpf(1.f, 0.42f, slide.amt);
     yaw = wrapPi(yaw + in.steer * turnRate * dt);
-    lean = lerpf(lean, in.steer * clampf(spd / 6.f, 0, 1), 1 - expf(-dt * 8));
+    float targetLean = lerpf(in.steer * clampf(spd / 6.f, 0, 1), -slide.dir * (0.65f + 0.3f * slide.amt), slide.amt);
+    lean = lerpf(lean, targetLean, 1 - expf(-dt * 8));
 
     Vector3 f = fwd();
     float slope = boardSlope(w, pos, f);
     pitch = lerpf(pitch, atanf(slope), 1 - expf(-dt * 14));
     float acc = -9.8f * slope / sqrtf(1 + slope * slope);
-    bool pushing = in.push && speed < 17.f && speed > -1.f;
+    bool pushing = in.push && !slide.active && speed < 17.f && speed > -1.f;
     if (pushing) acc += 8.0f;
     pushAmt = lerpf(pushAmt, pushing ? 1.f : 0.f, 1 - expf(-dt * 6));
     if (pushAmt > 0.05f) pushPhase += dt * 5.5f;
-    // a fresh spawn stays put until the rider asks to go (steering only aims the board); anything that has
-    // already given the board speed (a scripted run) lets go too
     if (parked && (in.push || in.tuck || in.ollie || in.ollieHeld || in.kickflip || in.heelflip || in.shove || in.grab || speed != 0))
         parked = false;
     if (parked) speed = acc = 0;
+    float wet = clampf(wetness, 0.f, 1.f);
     if (in.brake) {
-        if (fabsf(speed) < 0.5f) speed = acc = 0;   // held: no creep from the slope
-        else acc += speed > 0 ? -8.f : 8.f;
+        if (fabsf(speed) < 0.5f) speed = acc = 0;
+        else acc += speed > 0 ? -8.f * lerpf(1.f, 0.78f, wet * slide.amt) : 8.f * lerpf(1.f, 0.78f, wet * slide.amt);
+    }
+    if (slide.amt > 0.02f && fabsf(speed) > 0.5f) {
+        float wetK = lerpf(1.0f, 0.55f, wet);
+        float extraBrake = in.brake ? 0.f : 6.f * slide.amt * wetK;
+        float scrub = (11.5f * sinf(fabsf(slide.angle)) * slide.amt + 0.014f * speed * speed * slide.amt) * wetK + extraBrake;
+        acc += speed > 0 ? -scrub : scrub;
     }
     float drag = (in.tuck ? 0.0010f : 0.0026f) * speed * speed + 0.15f;
     float speed0 = speed;
     speed += acc * dt;
     if (fabsf(speed) > 0.01f) speed -= copysignf(std::min(drag * dt, fabsf(speed)), speed);
-    // fakie never builds past 9, but a fast 180 landed fakie carries its speed on and lets drag wear it down
     speed = clampf(speed, std::max(-40.f, std::min(-9.f, speed0)), 40);
-    crouch = lerpf(crouch, in.tuck ? 0.85f : (in.ollieHeld ? 0.6f : 0.12f), 1 - expf(-dt * 10));
+    float targetCrouch = in.tuck ? 0.85f : (in.ollieHeld ? 0.6f : 0.12f);
+    targetCrouch = std::max(targetCrouch, slide.amt * 0.76f);
+    crouch = lerpf(crouch, targetCrouch, 1 - expf(-dt * 10));
 
     // a rolling board only rides up curb-sized lips (ROLL_UP): stair risers and ledges are walls until you ollie.
     // `feet` is how high it can roll to over this frame's move and the collision radius beyond it (up a ramp, onto
@@ -304,6 +470,7 @@ void Player::ride(float dt, const Input& in, World& w) {
         airTime = 0;
         spinAccum = 0;
         grabbed = false;   // rolling fakie keeps its yaw: the air and the landing read it from yaw vs velocity
+        slide.clear();
         return;
     }
     // (the slope the board is on: a lip ahead it can't roll up isn't a climb, and the edge rule keeps the climb off
@@ -314,15 +481,56 @@ void Player::ride(float dt, const Input& in, World& w) {
 
     if (w.isWater(pos.x, pos.z, pos.y)) {
         splashed = true;
-        evSplash = true;
+        ev.splash = true;
         bail(("Splash! Into the " + std::string(w.waterKind(pos.x, pos.z, pos.y))).c_str());
         return;
     }
     if (in.ollie && fabsf(speed) < 40) {
+        if (slide.active && !slide.scored && slide.t >= 0.30f && slide.peakSpeed >= 7.5f) {
+            slide.scored = true;
+            addTrick("Powerslide", 200);
+        }
         ollie(7.4f + clampf(fabsf(speed) * 0.03f, 0, 0.6f));
-        // going uphill, pop off the slope rather than off flat ground: keep the climb the board already had,
-        // or a fast ollie up a steep hill leaves the skater inside the rising hillside
         vy += std::max(rideVy, 0.f);
+    }
+}
+
+void Player::skitchUpdate(float dt, const Input& in, World& w) {
+    skitch.t += dt;
+    crouch = lerpf(crouch, 0.54f, 1 - expf(-dt * 10));
+    comboPts += (180.f + skitch.speed * 12.f) * dt;
+
+    if (fabsf(in.steer) > 0.05f) skitch.weave = clampf(skitch.weave + in.steer * 1.55f * dt, -1.f, 1.f);
+    else skitch.weave *= expf(-dt * 1.5f);
+
+    float speedFactor = clampf(skitch.speed / 10.f, 0.45f, 1.4f);
+    float bump = (GetRandomValue(-100, 100) / 100.f) * 1.55f * speedFactor;
+    balanceVel += (bump + balance * 1.9f + in.steer * 4.0f) * dt;
+    balanceVel *= expf(-dt * 0.6f);
+    balance += balanceVel * dt;
+    lean = clampf(balance * 0.85f, -1.f, 1.f);
+    if (fabsf(balance) > 1.f) {
+        bail("Lost balance skitching!");
+        return;
+    }
+
+    if (!in.skitch && skitch.release == SkitchReleaseMode::ToggleArmed && skitch.t < 0.28f)
+        skitch.release = SkitchReleaseMode::ToggleLatched;
+    bool releaseByHold = !in.skitch &&
+                         (skitch.release == SkitchReleaseMode::HoldOnly ||
+                          (skitch.release == SkitchReleaseMode::ToggleArmed && skitch.t >= 0.28f));
+    bool releaseByToggle = skitch.release == SkitchReleaseMode::ToggleLatched && in.skitchPressed;
+    if (in.ollie) {
+        endSkitch(w, true, true);
+        return;
+    }
+    if (releaseByHold || releaseByToggle) {
+        endSkitch(w, true, false);
+        return;
+    }
+    if (in.brake) {
+        endSkitch(w, false, false);
+        return;
     }
 }
 
@@ -435,7 +643,7 @@ void Player::air(float dt, const Input& in, World& w) {
                 if (halves > 0) addTrick(std::string(spinAccum > 0 ? "FS " : "BS ") + std::to_string(halves * 180), 300.f * halves);
             }
             pos = {lerpf(r.a.x, r.b.x, t), ry, lerpf(r.a.z, r.b.z, t)};
-            evGrindStart = true;
+            ev.grindStart = true;
             return;
         }
     }
@@ -460,7 +668,7 @@ void Player::land(World& w, float g, bool brake, bool hop) {
     pos.y = g;
     if (w.isWater(pos.x, pos.z, g)) {
         splashed = true;
-        evSplash = true;
+        ev.splash = true;
         bail(("Splash! Into the " + std::string(w.waterKind(pos.x, pos.z, g))).c_str());
         return;
     }
@@ -499,12 +707,22 @@ void Player::land(World& w, float g, bool brake, bool hop) {
     if (stomp) { comboPts *= 1.15f; landNote = "STOMPED +15%"; }
     else if (sketchy) { comboPts *= 0.8f; landNote = "sketchy landing -20%"; }
     landShake = clampf(impact / 18.f, 0.f, 1.f);
+    if (!hop) {
+        fx.landImpact = clampf(impact / 16.f, 0.f, 1.f);
+        if (stomp) {
+            fx.stompAmt = clampf((impact - 3.f) / 11.f, 0.25f, 1.f);
+            if (impact > 8.8f || airTime > 1.0f) {
+                ev.bigStomp = true;
+                fx.hitstopT = std::max(fx.hitstopT, clampf(0.030f + std::max(impact - 8.8f, 0.f) * 0.0018f, 0.030f, 0.045f));
+            }
+        }
+    }
     if (fakie && !combo.empty()) combo.back() += " to Fakie";
     speed = hv * cosf(diff) * (sketchy ? 0.78f : 0.97f);
-    rideVy = surfaceRate(w, pos, g, fwd(), speed);   // already rolling with the slope: on a downhill ride() mustn't read the next frame as a drop
+    rideVy = surfaceRate(w, pos, g, fwd(), speed);
     state = RIDE;
     crouch = clampf(0.75f + impact / 40.f, 0.75f, 1.f);
-    evLand = true;
+    ev.land = true;
     bool onlyOllie = combo.size() == 1 && combo[0] == "Ollie";
     if (onlyOllie) {
         score += stomp ? 150 : 100;
@@ -563,6 +781,19 @@ void Player::grind(float dt, const Input& in, World& w) {
     if (!boardslide) yaw = wrapPi(atan2f(dir.y * railDir, dir.x * railDir) + (railFakie ? PI : 0.f));
     railT += railDir * speed * dt / Lxz;
     if (railT >= 1.f || railT <= 0.f) {
+        float over = (railT >= 1.f ? (railT - 1.f) : -railT) * Lxz;
+        int nextRail = railT >= 1.f ? r.nextB : r.nextA;
+        int nextDir = railT >= 1.f ? r.nextBDir : r.nextADir;
+        if (nextRail >= 0 && nextRail < (int)w.rails.size()) {
+            const Rail& q = w.rails[nextRail];
+            Vector3 qd = Vector3Subtract(q.b, q.a);
+            float nextLxz = std::max(0.05f, sqrtf(qd.x * qd.x + qd.z * qd.z));
+            rail = nextRail;
+            railDir = nextDir;
+            railT = nextDir > 0 ? clampf(over / nextLxz, 0.f, 0.99f) : clampf(1.f - over / nextLxz, 0.01f, 1.f);
+            pos = Vector3Lerp(q.a, q.b, railT);
+            return;
+        }
         railT = clampf(railT, 0, 1);
         pos = Vector3Lerp(r.a, r.b, railT);
         state = AIR;
@@ -582,7 +813,7 @@ void Player::grind(float dt, const Input& in, World& w) {
         if (boardslide) yaw = atan2f(vel.z, vel.x);
         airTime = 0; spinAccum = 0; grabbed = false;
         pos.y += 0.05f;
-        evPop = true;
+        ev.pop = true;
     }
 }
 
@@ -610,7 +841,7 @@ void Player::bailUpdate(float dt, World& w) {
         np.y = pos.y + vy * dt;
         if (np.y < g) { np.y = g; vy = 0; }
         pos = np;
-        if (w.isWater(pos.x, pos.z, pos.y)) { splashed = true; evSplash = true; }
+        if (w.isWater(pos.x, pos.z, pos.y)) { splashed = true; ev.splash = true; }
     } else {
         pos.y = std::max(pos.y - dt * 2, -1.5f);
     }
@@ -626,117 +857,4 @@ void Player::bailUpdate(float dt, World& w) {
             flipAngle = shoveAngle = 0;
         }
     }
-}
-
-// ---------------------------------------------------------------- drawing
-static void limb(Vector3 a, Vector3 b, float r, Color c) { DrawCylinderEx(a, b, r, r * 0.9f, 6, c); }
-
-void Player::draw() const {
-    Color skin = {214, 170, 134, 255}, shirt = {40, 110, 190, 255}, pants = {50, 52, 60, 255};
-    Color shoe = {235, 235, 235, 255}, cap = {200, 40, 40, 255};
-    Color deck = {30, 30, 32, 255}, deckBottom = {210, 120, 40, 255}, wheel = {240, 238, 225, 255}, truck = {150, 150, 155, 255};
-
-    auto drawBoard = [&]() {
-        DrawCube({0, 0.11f, 0}, 0.82f, 0.03f, 0.21f, deck);
-        DrawCube({0, 0.093f, 0}, 0.8f, 0.01f, 0.2f, deckBottom);
-        DrawCube({0.37f, 0.125f, 0}, 0.1f, 0.03f, 0.2f, deck); // kick tails
-        DrawCube({-0.37f, 0.125f, 0}, 0.1f, 0.03f, 0.2f, deck);
-        for (int i = -1; i <= 1; i += 2) {
-            DrawCube({i * 0.26f, 0.075f, 0}, 0.05f, 0.03f, 0.18f, truck);
-            for (int s = -1; s <= 1; s += 2) DrawCube({i * 0.26f, 0.035f, s * 0.1f}, 0.06f, 0.06f, 0.04f, wheel);
-        }
-    };
-
-    if (state == BAIL) {
-        // board on its own
-        rlPushMatrix();
-        rlTranslatef(boardPos.x, boardPos.y + 0.03f, boardPos.z);
-        rlRotatef(-boardYaw * RAD2DEG, 0, 1, 0);
-        rlRotatef(bailT * 400.f * (bailT < 0.6f ? 1.f : 0.f), 1, 0, 0);
-        drawBoard();
-        rlPopMatrix();
-        if (splashed && bailT > 0.3f) return;
-        // rider tumbling to the ground
-        float fall = clampf(bailT / 0.35f, 0, 1);
-        rlPushMatrix();
-        rlTranslatef(pos.x, pos.y + 0.05f, pos.z);
-        rlRotatef(-yaw * RAD2DEG, 0, 1, 0);
-        rlRotatef(-85.f * fall, 0, 0, 1);
-        limb({0, 0, -0.12f}, {0, 0.9f, -0.1f}, 0.07f, pants);
-        limb({0, 0, 0.12f}, {0.1f, 0.85f, 0.1f}, 0.07f, pants);
-        limb({0, 0.9f, 0}, {0, 1.45f, 0}, 0.16f, shirt);
-        limb({0, 1.35f, -0.2f}, {0.3f, 1.0f, -0.5f}, 0.05f, shirt);
-        limb({0, 1.35f, 0.2f}, {-0.2f, 1.1f, 0.55f}, 0.05f, shirt);
-        DrawSphereEx({0, 1.65f, 0}, 0.13f, 6, 8, skin);
-        DrawCube({0, 1.76f, 0}, 0.26f, 0.08f, 0.26f, cap);
-        rlPopMatrix();
-        return;
-    }
-
-    rlPushMatrix();
-    rlTranslatef(pos.x, pos.y + 0.04f, pos.z);
-    rlRotatef(-yaw * RAD2DEG, 0, 1, 0);
-    rlRotatef(lean * -10.f, 1, 0, 0);
-
-    float lift = (flipT >= 0 || shoveT >= 0) ? 0.25f * sinf(PI * clampf((flipT >= 0 ? flipT / flipDur : shoveT / shoveDur), 0, 1)) : 0.f;
-    // board (with flip / shove-it rotation)
-    rlPushMatrix();
-    rlRotatef(pitch * RAD2DEG, 0, 0, 1);   // the board lies along the slope; the rider stays upright over it
-    rlTranslatef(0, 0.1f + lift * 0.4f, 0);
-    rlRotatef(shoveAngle, 0, 1, 0);
-    rlRotatef(flipAngle, 1, 0, 0);
-    rlTranslatef(0, -0.1f, 0);
-    drawBoard();
-    rlPopMatrix();
-
-    // rider: stands sideways, facing the board's right side (+z)
-    float c = crouch;
-    float hipY = 0.98f - 0.38f * c + lift;
-    float footY = 0.13f + lift;
-    Vector3 hipF = {0.1f, hipY, 0}, hipB = {-0.1f, hipY, 0};
-    Vector3 footF = {0.24f, footY, 0.0f}, footB = {-0.22f, footY, 0.0f};
-    if (pushAmt > 0.05f && state == RIDE) {
-        // back foot pushes along the ground
-        float ph = sinf(pushPhase);
-        footB = {lerpf(-0.22f, -0.35f + ph * 0.35f, pushAmt), lerpf(footY, 0.02f + std::max(0.f, -ph) * 0.12f, pushAmt), lerpf(0.f, 0.18f, pushAmt)};
-    }
-    // on a slope the feet ride up or down with the board (and the pushing foot with the ground)
-    float tp = tanf(pitch);
-    footF.y += footF.x * tp;
-    footB.y += footB.x * tp;
-    // legs keep their length: a foot that would land out of reach (the pushing foot on a steep climb reached a
-    // metre below the hip) stops at full stretch, and the knee bends forward by however much the leg is folded
-    auto legIK = [](Vector3 hip, Vector3& foot, float side) {
-        const float SEG = 0.43f;   // thigh and shin
-        Vector3 d = Vector3Subtract(foot, hip);
-        float dist = Vector3Length(d);
-        if (dist > 2 * SEG - 0.005f) { d = Vector3Scale(d, (2 * SEG - 0.005f) / dist); dist = 2 * SEG - 0.005f; foot = Vector3Add(hip, d); }
-        Vector3 axis = Vector3Scale(d, 1.f / std::max(dist, 1e-4f));
-        Vector3 hint = {0.08f * side, 0.f, 1.f};   // knees point out the front of the rider
-        Vector3 bend = Vector3Normalize(Vector3Subtract(hint, Vector3Scale(axis, Vector3DotProduct(hint, axis))));
-        float h = sqrtf(std::max(0.f, SEG * SEG - dist * dist * 0.25f));
-        return Vector3Add(Vector3Add(hip, Vector3Scale(d, 0.5f)), Vector3Scale(bend, h));
-    };
-    Vector3 kneeF = legIK(hipF, footF, 1.f);
-    Vector3 kneeB = legIK(hipB, footB, -1.f);
-    limb(footF, kneeF, 0.065f, pants); limb(kneeF, hipF, 0.075f, pants);
-    limb(footB, kneeB, 0.065f, pants); limb(kneeB, hipB, 0.075f, pants);
-    DrawCube({footF.x, footF.y + 0.02f, footF.z}, 0.12f, 0.06f, 0.26f, shoe);
-    DrawCube({footB.x, footB.y + 0.02f, footB.z}, 0.12f, 0.06f, 0.26f, shoe);
-    Vector3 hip = {0, hipY, 0};
-    Vector3 chest = {0.03f, hipY + 0.55f - 0.08f * c, 0.06f + 0.16f * c};
-    limb(hip, chest, 0.16f, shirt);
-    DrawSphereEx({chest.x + 0.04f, chest.y + 0.2f, chest.z + 0.02f}, 0.12f, 6, 8, skin);
-    DrawCube({chest.x + 0.04f, chest.y + 0.31f, chest.z + 0.02f}, 0.25f, 0.07f, 0.25f, cap);
-    DrawCube({chest.x + 0.17f, chest.y + 0.29f, chest.z + 0.02f}, 0.12f, 0.02f, 0.2f, cap); // brim points forward
-    // arms out for balance, or grabbing the board
-    float armWave = sinf((float)GetTime() * 2.f) * 0.05f;
-    Vector3 shF = {chest.x + 0.16f, chest.y - 0.02f, chest.z}, shB = {chest.x - 0.16f, chest.y - 0.02f, chest.z};
-    Vector3 handF = {0.55f, chest.y - 0.3f + armWave + lean * 0.2f, 0.12f};
-    Vector3 handB = {-0.55f, chest.y - 0.25f - armWave - lean * 0.2f, 0.05f};
-    if (state == AIR && grabbing && flipT < 0 && shoveT < 0) handF = {0.08f, 0.16f + lift, 0.11f};
-    if (pushAmt > 0.05f && state == RIDE) handB = {-0.35f, chest.y - 0.45f, 0.25f};
-    limb(shF, handF, 0.05f, shirt);
-    limb(shB, handB, 0.05f, shirt);
-    rlPopMatrix();
 }

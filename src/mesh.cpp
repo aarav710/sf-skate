@@ -46,7 +46,7 @@ void MeshBuilder::obox(Vector3 c, Vector3 h, float yaw, float pitch, Color k) {
     smooth = was;
 }
 
-void MeshBuilder::beam(Vector3 a, Vector3 b, float w, float h, Color k) {
+void MeshBuilder::beam(Vector3 a, Vector3 b, float w, float h, Color k, bool caps) {
     Vector3 d = Vector3Subtract(b, a);
     float L = Vector3Length(d);
     if (L < 1e-4f) return;
@@ -61,7 +61,15 @@ void MeshBuilder::beam(Vector3 a, Vector3 b, float w, float h, Color k) {
     }
     signed char was = smooth;
     if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
-    hexa(p, k, k, 1.f, true);
+    if (caps) {
+        hexa(p, k, k, 1.f, true);
+    } else {
+        // 4 long sides only; omit s=0 ({0,4,6,2}) and s=L ({1,5,7,3}) end caps
+        quad(p[0], p[1], p[3], p[2], k);
+        quad(p[4], p[5], p[7], p[6], k);
+        quad(p[2], p[3], p[7], p[6], k);
+        quad(p[0], p[1], p[5], p[4], k);
+    }
     smooth = was;
 }
 
@@ -220,18 +228,7 @@ void MeshBuilder::leaf(Vector3 p, Vector3 n, float len, float width, float roll,
 }
 
 void MeshBuilder::leafCloud(Vector3 c, Vector3 rad, int count, float len, float width, Color base, RNG& rng, bool withCore, float autumn) {
-    if (leafSrc || (detailB && detailB != this)) {   // leaves go to the detail layer; far away the canopy is a five-sided blob
-        if (farB) {
-            Color k = withMat(scaleC(base, 0.9f), M_FOLIAGE);
-            for (int j = 0; j < 5; j++) {
-                float a0 = TAU_F * j / 5, a1 = TAU_F * (j + 1) / 5;
-                Vector3 e0 = {cosf(a0), 0.1f, sinf(a0)}, e1 = {cosf(a1), 0.1f, sinf(a1)};
-                auto P = [&](Vector3 d) { return V3(c.x + d.x * rad.x * 0.88f, c.y + d.y * rad.y * 0.88f, c.z + d.z * rad.z * 0.88f); };
-                Vector3 up = {0, 1, 0}, dn = {0, -0.8f, 0};
-                farB->vertN(P(up), scaleC(k, 1.1f), up); farB->vertN(P(e0), k, e0); farB->vertN(P(e1), k, e1);
-                farB->vertN(P(dn), scaleC(k, 0.7f), dn); farB->vertN(P(e1), k, e1); farB->vertN(P(e0), k, e0);
-            }
-        }
+    if (leafSrc || (detailB && detailB != this)) {   // leaves go to the detail layer; far away canopies are GPU-instanced
         if (leafSrc) {
             leafSrc->push_back({c, rad, len, width, autumn, base, rng.s, (uint16_t)count, withCore});
             if (!detailB) { skipLeafCloud(count, autumn, rng); return; }
@@ -248,8 +245,8 @@ void MeshBuilder::leafCloud(Vector3 c, Vector3 rad, int count, float len, float 
             float p0 = TAU_F * j / segs, p1 = TAU_F * (j + 1) / segs;
             auto P = [&](float t, float p) { return V3(c.x + rad.x * 0.62f * cosf(t) * cosf(p), c.y + rad.y * 0.62f * sinf(t), c.z + rad.z * 0.62f * cosf(t) * sinf(p)); };
             auto Q = [&](float t, float p) { Vector3 q = P(t, p); vertN(q, core, {(q.x - c.x) / rad.x, (q.y - c.y) / rad.y, (q.z - c.z) / rad.z}); };
-            Q(t0, p0); Q(t0, p1); Q(t1, p1);
-            Q(t0, p0); Q(t1, p1); Q(t1, p0);
+            if (i > 0) { Q(t0, p0); Q(t0, p1); Q(t1, p1); }
+            if (i + 1 < rings) { Q(t0, p0); Q(t1, p1); Q(t1, p0); }
         }
     }
     for (int i = 0; i < count; i++) {
@@ -259,12 +256,15 @@ void MeshBuilder::leafCloud(Vector3 c, Vector3 rad, int count, float len, float 
         d = unitV(d);
         float depth = 1.f - 0.55f * rng.f() * rng.f();     // 0.45 .. 1 of the radius
         Vector3 off = {d.x * rad.x * depth, d.y * rad.y * depth, d.z * rad.z * depth};
-        Vector3 pos = Vector3Add(c, off);
+        // Break up the spherical outline with asymmetrical lobes. Preserve
+        // the cloud bounds and the RNG sequence used by streamed foliage.
+        float lobe = .94f + .11f * d.x * d.z - .09f * d.y * d.y * d.z;
+        Vector3 pos = Vector3Add(c, Vector3Scale(off, std::min(1.f, lobe)));
         // lighting by where the leaf sits: the shader now lights the canopy as a volume (normals point out from
         // its center), so only a little top / sun-side bias is baked in, plus darker leaves deep inside
         float up = d.y * 0.5f + 0.5f, sun = d.x * 0.35f - d.z * 0.2f + 0.5f;
         float shade = 0.96f + 0.16f * up + 0.04f * sun;
-        shade *= 0.72f + 0.28f * depth;
+        shade *= .66f + .34f * depth + .045f * d.z;
         shade *= rng.range(0.88f, 1.1f);
         Color k = scaleC(base, shade);
         k = mixC(k, Color{(unsigned char)clampf(base.r * 1.35f, 0, 255), (unsigned char)clampf(base.g * 1.12f, 0, 255), (unsigned char)(base.b * 0.7f), base.a}, rng.f() < 0.12f ? 0.5f : 0.f); // sun-yellowed
@@ -276,21 +276,6 @@ void MeshBuilder::leafCloud(Vector3 c, Vector3 rad, int count, float len, float 
         volN = &vn;
         leaf(pos, nrm, len * s, width * s, rng.range(0, TAU_F), k);
         volN = nullptr;
-    }
-}
-
-void MeshBuilder::skipLeafCloud(int count, float autumn, RNG& rng) {
-    // the same draws as the loop in leafCloud(), in the same number (only the rejection test needs their values)
-    for (int i = 0; i < count; i++) {
-        Vector3 d;
-        do d = {rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)}; while (Vector3LengthSqr(d) > 1.f || Vector3LengthSqr(d) < 0.01f);
-        rng.next(); rng.next();          // depth
-        rng.next();                      // shade
-        rng.next();                      // sun-yellowed
-        if (autumn > 0) rng.next();      // autumn
-        rng.next(); rng.next(); rng.next();   // leaf normal
-        rng.next();                      // size
-        rng.next();                      // roll
     }
 }
 
@@ -344,35 +329,9 @@ void MeshBuilder::frond(Vector3 p, Vector3 dir, float len, float droop, Color k,
             Vector3 tipL = Vector3Add(pm, hang);
             tri(prev, cur, tipL, sd < 0 ? k : dk);
         }
-        beam(prev, cur, 0.07f, 0.05f, scaleC(k, 0.75f));
+        beam(prev, cur, 0.07f, 0.05f, scaleC(k, 0.75f), s == segs);
         prev = cur;
     }
     smooth = was;
     (void)rng;
-}
-
-void MeshBuilder::flower(Vector3 p, float h, Color petal, Color center, RNG& rng) {
-    signed char was = smooth;
-    if (smooth == SMOOTH_CRISP) smooth = SMOOTH_FLAT;
-    Color stem = col(58, 112, 46);
-    Vector3 top = {p.x + rng.range(-0.05f, 0.05f) * h, p.y + h, p.z + rng.range(-0.05f, 0.05f) * h};
-    beam(p, top, 0.02f, 0.02f, stem);
-    // two leaves on the stem
-    for (int i = 0; i < 2; i++) {
-        float a = rng.range(0, TAU_F), y = p.y + h * (0.25f + 0.25f * i);
-        leaf({p.x, y, p.z}, V3(0, 1, 0), h * 0.35f, h * 0.12f, a, stem);
-    }
-    int np = 5 + (rng.next() & 1);
-    float pr = h * 0.2f;
-    for (int i = 0; i < np; i++) {
-        float a = TAU_F * i / np + rng.range(0, 0.3f);
-        Vector3 e = {top.x + cosf(a) * pr, top.y + pr * 0.15f, top.z + sinf(a) * pr};
-        float a2 = a + TAU_F / np * 0.5f;
-        Vector3 s1 = {top.x + cosf(a - 0.35f) * pr * 0.6f, top.y, top.z + sinf(a - 0.35f) * pr * 0.6f};
-        Vector3 s2 = {top.x + cosf(a + 0.35f) * pr * 0.6f, top.y, top.z + sinf(a + 0.35f) * pr * 0.6f};
-        tri(top, s1, e, petal); tri(top, e, s2, scaleC(petal, 0.92f));
-        (void)a2;
-    }
-    box({top.x - 0.02f, top.y, top.z - 0.02f}, {top.x + 0.02f, top.y + 0.03f, top.z + 0.02f}, center);
-    smooth = was;
 }

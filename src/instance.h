@@ -1,10 +1,8 @@
-// Instanced drawing for the small moving models (people, pets, cars). Same calls as raylib's DrawCube,
-// DrawSphereEx, DrawCylinderEx and rlPushMatrix / rlTranslatef / rlRotatef / rlScalef, but instead of emitting every
-// vertex each frame, each shape is queued as one instance (a 3x4 world matrix and a color) of a mesh built once at
-// startup from raylib's own output, so the shapes, colors and material codes come out the same. flush() then draws
-// everything queued in one instanced call per mesh, with the shader of the pass (city, cityFar or depth).
+// Instanced drawing for the small moving models (people, pets, cars) and static GPU-instanced props.
 #pragma once
 #include "common.h"
+
+struct World;
 
 namespace inst {
 void init();                       // after the window is open: builds the meshes
@@ -26,4 +24,36 @@ void zcylinder(float y, float h, float r, int sides, Color k);
 
 // draw all queued shapes with this shader (the one active for the pass) and the current view / projection
 void flush(const Shader& s);
+
+// Shared deterministic geometry + canopy layout for GPU-instanced non-palm tree trunks (types 0, 1, 3, 4, 5).
+// Both prop_prefabs.cpp (trunk/limb prefabs) and world_city.cpp (leafSrcs canopy clouds) read this exact layout
+// so every canopy cloud stays 100% attached to its instanced branch tips.
+struct TreeLimb { Vector3 a, b; float r0, r1; int sides; };
+struct TreeCloud { Vector3 pos, rad; int count; float len, width, shade; bool withCore; };
+struct TreeSpec {
+    TreeLimb limbs[12];
+    int nLimbs = 0;
+    TreeCloud clouds[8];
+    int nClouds = 0;
+};
+
+void treeVariantLayout(int type, int variant, TreeSpec& out);
+
+// Shared dining prop seat offsets (matched by prop_prefabs.cpp geometry and world_*.cpp Seat emitters).
+static constexpr float BISTRO_CHAIR_X = 0.56f;
+static constexpr float BISTRO_CHAIR_Y = 0.47f;
+static constexpr float PARKLET_SEAT_X[4] = {-1.66f, -0.50f, 0.50f, 1.66f};
+static constexpr float PARKLET_SEAT_Y = 0.59f;
+static constexpr float PARKLET_SEAT_Z = 0.12f;
+
+// Build unit prefabs once, pack all static prop + canopy blob instances by 400 m cell into a single
+// shared GPU buffer, and release CPU-side World::staticProps.
+void uploadStatic(World& w);
+void freeStatic();
+// Draw static instanced props and LAYER_FAR canopy blobs inside [nearD, farD] with frustum culling.
+// Call while staticNormals(true) is active (right after World::drawPass).
+void drawStaticPass(const World& w, const Camera3D& cam, float nearD, float farD, const Shader& sh);
+// Draw static instanced shadow casters in lightView space (right after World::drawCasters).
+// far: skip !castFar props (Cascade 1/2); coarseFoliage: use palm shadow proxy & canopy blobs.
+int drawStaticCasters(const World& w, Matrix lightView, float half, float zFar, const Shader& sh, bool far = false, bool coarseFoliage = false);
 }

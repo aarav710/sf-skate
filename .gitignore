@@ -6,5 +6,6 @@ sfskate
 shot_*.png
 fly_*.png
 ski_*.png
+temp/
 
 .DS_Store

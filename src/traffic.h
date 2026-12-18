@@ -21,8 +21,9 @@ struct Car {
     float lane = 2.4f;
     float speed = 0, maxSpeed = 12, stopT = 0, honkCD = 0;
     Vector3 pos{};
-    float yaw = 0, pitch = 0;
+    float yaw = 0, pitch = 0, roll = 0;
     bool braking = false, placed = false;
+    float steering = 0, bodyPitch = 0, brakeLight = 0; // visual only
     float pedal = 0;            // crank angle (pedal buses)
     float acrossT = -1;         // grid cars: when a car on a main road last stopped for this one (Traffic::clock)
     int box = -1, wantBox = -1; // grid cars: the intersection (node j * ni + i) this one is cleared through / waiting at
@@ -33,7 +34,7 @@ struct Car {
     float still = 0;            // how long it's been stood still (s)
     bool passing = false;       // main-road cars: given up waiting for grid cars stood in the way, easing past them
     Vector3 lastPos{};          // where it was at the start of the last update (to carry a skater riding on its roof)
-    float lastYaw = 0, lastPitch = 0;
+    float lastYaw = 0, lastPitch = 0, lastRoll = 0;
     bool lastPlaced = false;
 };
 
@@ -91,6 +92,15 @@ struct Train { float s; int dir; float v; float dwell; };
 // front stops at short of them, and where the lane is clear of them on the far side; s: along the line, at the crossing
 struct RailCrossing { float stop = 1e9f, clear = 0, s = 0; };   // stop 1e9: no crossing
 
+// A moving vehicle whose rear bumper is in range for skitching.
+struct SkitchTarget {
+    int carIdx = -1;
+    Vector3 bumperPos{};
+    float yaw = 0, pitch = 0, speed = 0, halfWid = 1.f;
+    const char* label = "";
+    bool valid() const { return carIdx >= 0; }
+};
+
 struct Traffic {
     std::vector<Car> cars;
     std::vector<Ped> peds;
@@ -110,11 +120,19 @@ struct Traffic {
     std::vector<std::vector<Vector2>> pathCross;   // per car path and way along it (path * 2 + (pdir > 0)): where its
                                                    // lanes cross a grid street (from, to: s), in order
     std::vector<uint64_t> carCells;   // (40 m cell << 32 | car index), sorted: who's near whom, for every car each frame
+    RNG rng{20240};
+    const World* trainWorld = nullptr;
 
     void init(World& w);
-    void update(float dt, World& w, Player& p);   // (also carries a skater riding on a car's roof along with it)
+    void update(float dt, World& w, Player& p);   // (also carries a skater riding on a car's roof or skitching its bumper)
     int rideCar = -1;                  // the car (index) the skater was last carried on, -1 if none
     void interact(Player& p);
+    // skitching: rear-bumper detection, pose lock, and attach helper
+    static const char* vehicleLabel(int type);
+    SkitchTarget findSkitchTarget(Vector3 pos, float yaw, int ignoreCar = -1) const;
+    bool skitchPose(int carIdx, float latFrac, World& w, Vector3& outPos, Vector3& outHandPos, float& outYaw, float& outPitch, float& outSpeed) const;
+    bool trySkitch(const Input& in, World& w, Player& pl);
+    void carrySkitch(Player& pl, World& w);
     // put the roofs of the vehicles near `at` into w.vehicleTops, for the skater to land on (update does this each frame)
     void publishRoofs(World& w, Vector3 at) const;
     void carryRider(Player& pl, float dt);
@@ -122,7 +140,7 @@ struct Traffic {
     void draw(Vector3 cam, Vector3 camFwd, bool nearPass) const;
     // sun shadow casters: cars within rCars of c, people (and their dogs) within rPeds
     void drawCasters(Vector3 c, float rCars, float rPeds) const;
-    void drawShadows(Vector3 cam) const;
+    void drawShadows(Vector3 cam, Texture2D soft, bool cascades) const;
     void drawTrains(const World& w, Vector3 cam) const;
     void drawSignals(const World& w, Vector3 cam) const;   // the lamps of the traffic lights, cycling
     static void drawTrain(const World& w, float s, int dir, Vector3 cam);
@@ -132,4 +150,10 @@ private:
     void placeGridPed(Ped& p, RNG& r);
     void nextPedMove(Ped& p, RNG& r);
     void farPedUpdate(Ped& p, float dt, World& w, RNG& r);
+    void updateCats(float dt, const World& w, const Player& pl);
+    void updateCars(float dt, World& w, const Player& pl);
+    void advanceCarPose(Car& c, float dt, float backOff, const World& w, RNG& r);
+    void updateNearPed(size_t pi, Ped& p, float dt, World& w, const Player& pl, Vector2 skDir, float skSp, RNG& r);
+    void updatePedsAndDogs(float dt, World& w, const Player& pl);
+    void updateTrains(float dt, const World& w);
 };

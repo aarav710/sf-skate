@@ -10,8 +10,33 @@ static const Color BUMP = col(74, 78, 84, M_METAL);
 static void addWheels(std::vector<LBox>& b, float hx, float hz, float r) {
     for (int i = 0; i < 4; i++) {
         float x = (i & 1) ? hx : -hx, z = (i & 2) ? hz : -hz;
-        b.push_back({{x, r, z}, {r * 2, r * 2, 0.28f}, TIRE, 0});
+        b.push_back({{x, r, z}, {r * 2, r * 2, 0.28f}, TIRE, 0, 0, true});
     }
+}
+
+// A rotated glass section overlaps the cabin and sinks into the hood, leaving a
+// sloping windshield. Keep the existing roof contacts and collision footprint.
+static void cabin(std::vector<LBox>& b, bool suv) {
+    float w = suv ? 1.8f : 1.62f;
+    float y = suv ? 1.48f : 1.17f;
+    float h = suv ? 0.58f : 0.50f;
+    float x = suv ? -0.3f : -0.25f;
+    float len = suv ? 2.9f : 2.1f;
+    float sill = y - h * 0.5f;
+    float side = suv ? 0.96f : 0.9f;
+    b.push_back({{x, y, 0}, {len, h, w}, GLASS, 0});
+    float span = h * 1.414214f;
+    b.push_back({{x + len * 0.5f, sill, 0}, {span, span, w - 0.01f}, GLASS, 0, -PI / 4});
+    if (!suv) b.push_back({{x - len * 0.5f, sill, 0}, {span, span, w - 0.01f}, GLASS, 0, PI / 4});
+    b.push_back({{x, y, 0}, {0.095f, h, w + 0.02f}, BUMP, 0});
+    b.push_back({{x - len * 0.5f + 0.06f, y, 0}, {0.14f, h, w + 0.025f}, col(255,255,255,M_CARPAINT), 1});
+    for (int sign : {-1, 1}) {
+        b.push_back({{x + len * 0.5f + h * 0.5f, y, sign * w * 0.5f},
+                     {span, 0.055f, 0.055f}, BUMP, 0, -PI / 4});
+        b.push_back({{x + len * 0.46f, sill + 0.09f, sign * side}, {0.17f, 0.115f, 0.23f}, BUMP, 0});
+    }
+    b.push_back({{suv ? 2.35f : 2.2f, suv ? 0.84f : 0.74f, 0}, {0.045f, suv ? 0.37f : 0.19f, 0.76f}, TIRE, 0});
+    b.push_back({{suv ? -2.35f : -2.2f, suv ? 0.84f : 0.74f, 0}, {0.035f, 0.15f, 0.35f}, col(218,216,204), 0});
 }
 
 static std::vector<CarModel> buildModels() {
@@ -20,7 +45,7 @@ static std::vector<CarModel> buildModels() {
     {   // sedan
         auto& b = m[CT_SEDAN].boxes;
         b.push_back({{0, 0.62f, 0}, {4.4f, 0.62f, 1.8f}, PAINT, 1});
-        b.push_back({{-0.25f, 1.17f, 0}, {2.3f, 0.5f, 1.62f}, GLASS, 0});
+        cabin(b, false);
         b.push_back({{-0.25f, 1.44f, 0}, {2.1f, 0.07f, 1.55f}, PAINT, 1});
         b.push_back({{2.21f, 0.5f, 0}, {0.1f, 0.22f, 1.8f}, BUMP, 0});
         b.push_back({{-2.21f, 0.5f, 0}, {0.1f, 0.22f, 1.8f}, BUMP, 0});
@@ -34,7 +59,7 @@ static std::vector<CarModel> buildModels() {
     {   // SUV
         auto& b = m[CT_SUV].boxes;
         b.push_back({{0, 0.78f, 0}, {4.7f, 0.85f, 1.92f}, PAINT, 1});
-        b.push_back({{-0.3f, 1.48f, 0}, {3.0f, 0.58f, 1.8f}, GLASS, 0});
+        cabin(b, true);
         b.push_back({{-0.3f, 1.8f, 0}, {2.9f, 0.08f, 1.75f}, PAINT, 1});
         b.push_back({{2.36f, 0.82f, 0.62f}, {0.06f, 0.16f, 0.4f}, HEAD, 0});
         b.push_back({{2.36f, 0.82f, -0.62f}, {0.06f, 0.16f, 0.4f}, HEAD, 0});
@@ -70,7 +95,7 @@ static std::vector<CarModel> buildModels() {
         b.push_back({{6.02f, 3.0f, 0}, {0.06f, 0.25f, 1.6f}, col(255, 160, 40, M_EMISSIVE), 0});
         b.push_back({{-6.02f, 1.0f, 1.0f}, {0.06f, 0.3f, 0.3f}, TAIL, 0});
         b.push_back({{-6.02f, 1.0f, -1.0f}, {0.06f, 0.3f, 0.3f}, TAIL, 0});
-        addWheels(b, 4.0f, 1.05f, 0.5f);
+        addWheels(b, 4.0f, 1.16f, 0.5f);
         m[CT_BUS].halfLen = 6.0f; m[CT_BUS].halfWid = 1.3f; m[CT_BUS].height = 3.2f;
     }
     {   // cable car: maroon/cream with open ends
@@ -129,8 +154,8 @@ static std::vector<CarModel> buildModels() {
             b.push_back({{e * 11.03f, 3.1f, 0}, {0.06f, 0.3f, 1.4f}, col(255, 170, 40, M_EMISSIVE), 0});
         }
         addWheels(b, 8.0f, 0.95f, 0.42f);
-        b.push_back({{0, 0.42f, 0.95f}, {0.84f, 0.84f, 0.28f}, TIRE, 0});
-        b.push_back({{0, 0.42f, -0.95f}, {0.84f, 0.84f, 0.28f}, TIRE, 0});
+        b.push_back({{0, 0.42f, 0.95f}, {0.84f, 0.84f, 0.28f}, TIRE, 0, 0, true});
+        b.push_back({{0, 0.42f, -0.95f}, {0.84f, 0.84f, 0.28f}, TIRE, 0, 0, true});
         m[CT_LRV].halfLen = 11.0f; m[CT_LRV].halfWid = 1.35f; m[CT_LRV].height = 3.6f;
     }
     {   // airliner (local x = nose direction); body color is the livery
@@ -239,6 +264,27 @@ Color randomCarColor(RNG& r) {
     return pal[r.irange(0, 11)];
 }
 
+static const Color ALLOY = col(162, 168, 176, M_METAL);
+
+void bakeWheel(MeshBuilder& mb, Vector3 center, Vector3 axle, float radius, float halfWidth) {
+    Vector3 outer = Vector3Add(center, Vector3Scale(axle, halfWidth));
+    Vector3 inner = Vector3Subtract(center, Vector3Scale(axle, halfWidth));
+    constexpr int sides = 12;
+    mb.limb(inner, outer, radius, radius, TIRE, sides);
+    Vector3 u = Vector3Normalize(Vector3CrossProduct(axle, {0, 1, 0}));
+    Vector3 v = Vector3CrossProduct(axle, u);
+    Vector3 hub = Vector3Add(outer, Vector3Scale(axle, 0.009f));
+    Vector3 prev = Vector3Scale(u, radius);
+    for (int i = 1; i <= sides; ++i) {
+        float a = TAU_F * i / sides;
+        Vector3 next = Vector3Add(Vector3Scale(u, radius * cosf(a)), Vector3Scale(v, radius * sinf(a)));
+        mb.tri(inner, Vector3Add(inner, next), Vector3Add(inner, prev), TIRE);
+        mb.tri(outer, Vector3Add(outer, prev), Vector3Add(outer, next), TIRE);
+        mb.tri(hub, Vector3Add(hub, Vector3Scale(prev, 0.60f)), Vector3Add(hub, Vector3Scale(next, 0.60f)), ALLOY);
+        prev = next;
+    }
+}
+
 void addCarToMesh(MeshBuilder& mb, int type, Color body, Vector3 pos, float yaw, float pitch) {
     const CarModel& m = carModel(type);
     float cy = cosf(yaw), sy = sinf(yaw), cp = cosf(pitch), sp = sinf(pitch);
@@ -249,21 +295,52 @@ void addCarToMesh(MeshBuilder& mb, int type, Color body, Vector3 pos, float yaw,
                      pos.z + f.z * b.c.x + u.z * b.c.y + r.z * b.c.z};
         Color k = boxColor(b, body);
         if (k.a == M_EMISSIVE) k.a = M_PLAIN; // parked cars have their lights off
-        mb.obox(c, Vector3Scale(b.s, 0.5f), yaw, pitch, k);
+        if (b.wheel) bakeWheel(mb, c, Vector3Scale(r, b.c.z > 0 ? 1.f : -1.f), b.s.y * 0.5f, b.s.z * 0.5f);
+        else mb.obox(c, Vector3Scale(b.s, 0.5f), yaw, pitch + b.rake, k);
     }
 }
 
 // queued as instances (see instance.h), drawn by inst::flush at the end of the pass
-void drawCarModel(int type, Color body, Vector3 pos, float yaw, float pitch, bool brake) {
+void drawCarModel(int type, Color body, Vector3 pos, float yaw, float pitch, float brake, float roll, bool detailed,
+                  float steer, float bodyPitch) {
     const CarModel& m = carModel(type);
     inst::push();
     inst::translate(pos.x, pos.y, pos.z);
     inst::rotate(-yaw * RAD2DEG, 0, 1, 0);
     inst::rotate(pitch * RAD2DEG, 0, 0, 1);
+    if (roll != 0.f) inst::rotate(roll * RAD2DEG, 1, 0, 0);
+    // Pitch only the sprung body. Wheel centres remain on the fitted road plane.
+    float wheelX = -sinf(steer), wheelZ = cosf(steer);
+    bool tilted = false;
     for (auto& b : m.boxes) {
+        if (tilted && b.wheel) { inst::pop(); tilted = false; }
+        if (!tilted && !b.wheel && fabsf(bodyPitch) > .0001f) {
+            inst::push();
+            inst::rotate(bodyPitch * RAD2DEG, 0, 0, 1);
+            tilted = true;
+        }
         Color k = boxColor(b, body);
-        if (brake && b.k.r == 200 && b.k.g == 25) k = col(255, 40, 30, M_EMISSIVE);
-        inst::cube(b.c, b.s.x, b.s.y, b.s.z, k);
+        if (b.k.r == TAIL.r && b.k.g == TAIL.g && b.k.b == TAIL.b)
+            k = mixC(TAIL, col(255, 40, 30, M_EMISSIVE), brake);
+        if (b.wheel) {
+            float radius = b.s.y * 0.5f;
+            float dir = b.c.z > 0 ? 1.f : -1.f;
+            Vector3 axis = b.c.x > 0 ? V3(wheelX, 0, wheelZ) : V3(0, 0, 1);
+            auto at = [&](float z) { return Vector3Add(b.c, Vector3Scale(axis, z * dir)); };
+            float edge = b.s.z * 0.5f;
+            inst::cylinder(at(-edge), at(edge), radius, radius, detailed ? 16 : 8, TIRE);
+            if (detailed) {
+                inst::cylinder(at(edge), at(edge + 0.012f), radius * 0.60f, radius * 0.60f, 16, ALLOY);
+                inst::cylinder(at(edge + 0.012f), at(edge + 0.019f), radius * 0.19f, radius * 0.19f, 8, BUMP);
+            }
+        } else if (b.rake != 0) {
+            inst::push();
+            inst::translate(b.c.x, b.c.y, b.c.z);
+            inst::rotate(b.rake * RAD2DEG, 0, 0, 1);
+            inst::cube({}, b.s.x, b.s.y, b.s.z, k);
+            inst::pop();
+        } else inst::cube(b.c, b.s.x, b.s.y, b.s.z, k);
     }
+    if (tilted) inst::pop();
     inst::pop();
 }

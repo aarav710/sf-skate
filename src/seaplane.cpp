@@ -3,6 +3,7 @@
 
 namespace {
 constexpr float TAKEOFF_SPEED = 24.f, STALL_SPEED = 19.f, CEILING = 700.f;
+constexpr float WHEEL_CLEARANCE = 0.16f;
 // controls (full authority above ~50 mph; less when slow), lag of the flight path behind the nose, and the stunts
 constexpr float PITCH_RATE = 1.0f, ROLL_RATE = 2.2f, ALIGN = 3.0f, LEVEL_DELAY = 1.0f, LEVEL_RATE = 0.8f;
 constexpr float INVERT_SECS = 2.0f, STUNT_IDLE = 1.0f, BANK_AFTER = 5.0f;
@@ -82,13 +83,16 @@ void Seaplanes::mount(int i, Player& p) {
     cur = i; riding = true;
     boardedAt = p.pos;
     pos = moored[i].pos;
-    setPose(moored[i].yaw, 0, 0);
+    setPose(moored[i].yaw, moored[i].pitch, moored[i].roll);
+    rotatePitch = 0;
     speed = throttle = 0;
-    onWater = true;
+    onLand = moored[i].onLand;
+    onWater = !onLand;
     stickIdle = pitchAcc = rollAcc = pitchIdle = rollIdle = invT = sinceStunt = 0;
     seenInvP = seenInvR = invScored = false;
     loops = rolls = inverts = 0;
     spray.clear();
+    wake.samples.clear();
     p.state = Player::RIDE; p.pos = pos; p.yaw = yaw; p.speed = 0;
     p.combo.clear(); p.comboPts = 0;
     evMount = true;
@@ -96,7 +100,32 @@ void Seaplanes::mount(int i, Player& p) {
 
 bool Seaplanes::dismount(Player& p, World& w) {
     refusal = REF_NONE;
-    if (!onWater) { refusal = REF_FLYING; return false; }
+    if (!grounded()) { refusal = REF_FLYING; return false; }
+    if (onLand) {
+        if (!w.inPlay(pos.x, pos.z)) { refusal = REF_OUT_OF_PLAY; return false; }
+        if (speed > 6.f) { refusal = REF_TOO_FAST; return false; }
+        for (float side : {1.f, -1.f}) {
+            float direction = yaw + side * PI / 2;
+            float x = pos.x + cosf(direction) * 3.5f, z = pos.z + sinf(direction) * 3.5f;
+            float h = w.terrain(x, z);
+            if (!w.inPlay(x, z) || w.isWater(x, z, h) || fabsf(h - pos.y) > 0.8f) continue;
+            float g = w.ground(x, z, h + 1.f);
+            Vector3 exit{x, g, z}, probe = exit;
+            if (g > h + 0.3f || w.solidAt({x, g + 1.2f, z}) ||
+                w.collide(probe, 0.45f, g, 1.8f, nullptr)) continue;
+            moored[cur].pos = pos;
+            moored[cur].yaw = yaw;
+            moored[cur].onLand = true;
+            moored[cur].pitch = pitch;
+            moored[cur].roll = roll;
+            riding = false;
+            cur = -1;
+            p.spawnAshore(w, exit, direction);
+            return true;
+        }
+        refusal = REF_NO_EXIT;
+        return false;
+    }
     // nearest bit of solid shore within a short hop; note too whether there's shore here at all, just outside the
     // play area (East Bay, Peninsula, Marin), so the rider is told why they can't climb out rather than to slow down
     Vector3 best{};
@@ -114,6 +143,8 @@ bool Seaplanes::dismount(Player& p, World& w) {
     if (speed > 6) { refusal = REF_TOO_FAST; return false; }
     moored[cur].pos = {pos.x, 0, pos.z};
     moored[cur].yaw = yaw;
+    moored[cur].onLand = false;
+    moored[cur].pitch = moored[cur].roll = 0;
     riding = false; cur = -1;
     p.spawnAshore(w, {best.x, w.ground(best.x, best.z, best.y + 2), best.z}, atan2f(best.z - pos.z, best.x - pos.x));
     return true;
@@ -121,10 +152,12 @@ bool Seaplanes::dismount(Player& p, World& w) {
 
 const char* Seaplanes::refusalMsg() const {
     switch (refusal) {
-    case REF_FLYING: return "Land on the water first";
+    case REF_FLYING: return "Land on clear ground or calm water first";
     case REF_TOO_FAST: return "Slow down to climb out";
     case REF_NO_SHORE: return "Get closer to the shore to climb out";
-    case REF_OUT_OF_PLAY: return "Can't go ashore here - head back toward the city";
+    case REF_OUT_OF_PLAY: return onLand ? "Can't climb out here - head back toward the city"
+                                      : "Can't go ashore here - head back toward the city";
+    case REF_NO_EXIT: return "Taxi to a clear spot to climb out";
     default: return "";
     }
 }
@@ -146,7 +179,41 @@ static const std::vector<Vector3>& planePoints() {
     return P;
 }
 static constexpr float PLANE_BALL = 0.4f;
-enum { HIT_AERIAL = 1, HIT_LAND = 2, HIT_SOLID = 4, HIT_WATER = 8 };
+enum { HIT_AERIAL = 1, HIT_LAND = 2, HIT_SOLID = 4, HIT_WATER = 8, HIT_AIRFRAME = 16 };
+
+// The wheels need a dry surface within their suspension travel. Sampling
+// the entire wheelbase also keeps a touchdown off sudden drops and shorelines.
+struct RoadPose { float y, pitch, roll; };
+static bool landSurface(const World& w, Vector3 p, float yaw, RoadPose& road, bool taxi) {
+    float low = w.terrain(p.x, p.z), high = low;
+    const float center = low;
+    float h4[4];
+    int i = 0;
+    if (w.isWater(p.x, p.z, low)) return false;
+    const float c = cosf(yaw), s = sinf(yaw);
+    for (float fore : {-2.7f, 2.7f})
+        for (float side : {-1.4f, 1.4f}) {
+            float x = p.x + c * fore - s * side, z = p.z + s * fore + c * side;
+            float h = w.terrain(x, z);
+            if (w.isWater(x, z, h)) return false;
+            h4[i++] = h;
+            low = std::min(low, h);
+            high = std::max(high, h);
+        }
+    if (!taxi) {
+        road = {high + WHEEL_CLEARANCE, 0, 0};
+        return high - low < .55f;
+    }
+    // Average the slopes along the two wheel tracks. Reject sharp changes
+    // independently of the grade so a smooth hill doesn't act like a wall.
+    float forward = ((h4[2] - h4[0]) + (h4[3] - h4[1])) / 10.8f;
+    float side = ((h4[1] - h4[0]) + (h4[3] - h4[2])) / 5.6f;
+    float mean = (h4[0] + h4[1] + h4[2] + h4[3]) * .25f;
+    float twist = fabsf((h4[0] - h4[1]) - (h4[2] - h4[3])) * .25f;
+    if (sq(forward) + sq(side) > sq(.32f) || twist > .22f || fabsf(center - mean) > .26f) return false;
+    road = {std::max(center, mean + twist) + WHEEL_CLEARANCE, atanf(forward), -atanf(side)};
+    return true;
+}
 
 // What did the plane touch moving from one pose to another? Every sample point is swept, so a fast plane can't skip
 // through a 0.9 m cable between frames, and a fast rotation is cut into short steps (about 0.2 rad each) so a wingtip
@@ -170,7 +237,13 @@ static int sweepPlane(const World& w, Vector3 p0, Quaternion q0, Vector3 p1, Qua
             if (w.aerialHit(A, B, PLANE_BALL)) hit |= HIT_AERIAL;
             float gp = w.terrain(B.x, B.z);
             if (gp < 0.15f) { if (B.y <= 0.7f) hit |= HIT_WATER; }
-            else if (B.y < gp + PLANE_BALL) hit |= HIT_LAND;
+            else if (B.y < gp + PLANE_BALL) {
+                bool gearContact = l.y <= 0.4f;
+                hit |= gearContact ? HIT_LAND : HIT_AIRFRAME;
+                // solidAt also tests terrain. Handle gear-to-ground contact
+                // separately, while still checking for obstacles at ground level.
+                if (gearContact) B.y = std::max(B.y, gp + 0.26f);
+            }
             if (w.solidAt(B)) hit |= HIT_SOLID;
         }
         pa = pb; qa = qb;
@@ -189,22 +262,56 @@ float Seaplanes::altitude(const World& w) const { return pos.y - std::max(w.terr
 
 void Seaplanes::update(float dt, const Input& in, bool climb, bool dive, Player& p, World& w) {
     evBanked = false;
-    if (!onWater && (yaw != eY || pitch != eP || roll != eR)) setPose(yaw, pitch, roll);   // someone set the pose by hand
-    Vector3 pos0 = pos; Quaternion q0 = onWater ? poseQuat(yaw, pitch, roll) : q;   // last frame's pose, for the sweep
+    if (!grounded() && (yaw != eY || pitch != eP || roll != eR)) setPose(yaw, pitch, roll);
+    Vector3 pos0 = pos; Quaternion q0 = grounded() ? poseQuat(yaw, pitch, roll) : q;
     // throttle stays where you leave it: W opens it up, S closes it
     if (in.push) throttle = std::min(1.f, throttle + 0.7f * dt);
     if (in.brake) throttle = std::max(0.f, throttle - 0.9f * dt);
     prop += (8.f + 60.f * throttle) * dt;
     float thrust = throttle * 15.f;
     float drag = 0.0036f * speed * speed + (onWater ? 0.22f * speed + 0.6f : 0.f);
-    if (!onWater) {   // pulling the nose away from the flight path costs speed
+    if (onLand) drag += 0.08f * speed + 0.55f + (in.brake ? 9.f : 0.f);
+    if (!grounded()) {   // pulling the nose away from the flight path costs speed
         float aoa = acosf(clampf(Vector3DotProduct(dir, nose()), -1.f, 1.f));
         drag += 1.5f * aoa * aoa * speed;
     }
-    speed += (thrust - drag - 9.8f * (onWater ? sinf(pitch) : dir.y)) * dt;
-    speed = std::max(speed, 0.f);
+    // Shift + brake engages pushback only after the plane has stopped.
+    if (onLand && dive && in.brake && !in.push && speed <= 0.f) {
+        throttle = 0;
+        speed = std::max(-3.f, speed - 4.f * dt);
+    } else {
+        float slope = grounded() ? sinf(pitch) : dir.y;
+        if (onLand && (speed <= 0 || in.brake)) slope = 0;
+        speed = std::max(0.f, speed + (thrust - drag - 9.8f * slope) * dt);
+    }
 
-    if (onWater) {
+    if (onLand) {
+        float steering = (speed < 0 ? -1.f : 1.f) * clampf(fabsf(speed) / 9.f, .45f, 1.f);
+        float nextYaw = wrapPi(yaw + in.steer * .75f * steering * dt);
+        rotatePitch = climb && speed > TAKEOFF_SPEED ? rotatePitch + .45f * dt : 0.f;
+        bool liftoff = rotatePitch > .085f;
+        if (speed != 0.f || nextYaw != yaw || rotatePitch != 0.f) {
+            Vector3 np = Vector3Add(pos, Vector3Scale(fwd3(nextYaw, 0.f), speed * dt));
+            RoadPose road;
+            bool moved = false;
+            if (landSurface(w, np, nextYaw, road, true) && fabsf(road.y - pos.y) < .45f + .32f * fabsf(speed) * dt) {
+                np.y = road.y + (liftoff ? .35f : 0.f);
+                float nextPitch = road.pitch + rotatePitch;
+                int hit = sweepPlane(w, pos0, q0, np, poseQuat(nextYaw, nextPitch, road.roll));
+                if (!(hit & (HIT_AERIAL | HIT_AIRFRAME | HIT_SOLID))) {
+                    pos = np;
+                    setPose(nextYaw, nextPitch, road.roll);
+                    moved = true;
+                    if (liftoff) { onLand = false; stickIdle = sinceStunt = 0; }
+                }
+            }
+            if (!moved) {
+                if (speed > 8.f) evCrash = true;
+                if (speed > 0.f && p.popupT <= 0) p.say("Path blocked", WHITE, "Shift + S to back up");
+                speed = throttle = rotatePitch = 0;
+            }
+        }
+    } else if (onWater) {
         // taxiing: the rudder and water rudders turn it, slowly at a crawl; it rides up onto the step as it speeds up
         yaw = wrapPi(yaw + in.steer * 0.8f * clampf((speed + 2) / 10.f, 0.25f, 1.f) * dt);
         roll = lerpf(roll, 0, 1 - expf(-dt * 4));
@@ -296,30 +403,51 @@ void Seaplanes::update(float dt, const Input& in, bool climb, bool dive, Player&
         float g = w.terrain(pos.x, pos.z);
         bool water = g < 0.15f;
         int hit = sweepPlane(w, pos0, q0, pos, q);
-        if (hit & (HIT_AERIAL | HIT_LAND | HIT_SOLID)) evCrash = true;                     // cables, towers, the ground, buildings: any part of the plane
-        else if ((!water && pos.y < g + 0.8) || w.solidAt({pos.x, pos.y + 1.6f, pos.z})) evCrash = true;
+        float vy = dir.y * speed + sagY;
+        auto bankLanding = [&] {
+            if (!p.combo.empty()) { p.landNote = ""; p.bankCombo(); evBanked = true; }
+        };
+        if ((hit & (HIT_AERIAL | HIT_AIRFRAME | HIT_SOLID)) || w.solidAt({pos.x, pos.y + 1.6f, pos.z})) evCrash = true;
+        else if ((hit & HIT_LAND) || (!water && pos.y < g + WHEEL_CLEARANCE)) {
+            RoadPose landing;
+            if (!water && !(hit & HIT_WATER) && fabsf(roll) < 0.20f && pitch > -0.20f && pitch < 0.18f &&
+                speed < 48.f && vy > -9.f && vy <= 0.5f &&
+                landSurface(w, pos, yaw, landing, false) && pos.y >= landing.y - 0.45f && pos.y <= landing.y + 0.35f) {
+                Vector3 landed = {pos.x, landing.y, pos.z};
+                int settleHit = sweepPlane(w, pos, q, landed, poseQuat(yaw, 0, 0));
+                if (settleHit & (HIT_AERIAL | HIT_AIRFRAME | HIT_SOLID)) evCrash = true;
+                else {
+                    pos = landed;
+                    setPose(yaw, 0, 0);
+                    onLand = true;
+                    rotatePitch = 0;
+                    speed *= 0.82f;
+                    evLand = true;
+                    bankLanding();
+                }
+            } else if (vy < 0.5f || pitch <= 0.f || upY() < 0.95f || pos.y < g + WHEEL_CLEARANCE) evCrash = true;
+        }
         else if ((hit & HIT_WATER) && !(dir.y * speed + sagY >= 0.5f && upY() > 0.5f)) {   // (climbing away from the water, just lifted off, isn't a touchdown)
-            float vy = dir.y * speed + sagY;
             if (water && pitch > -0.3f && fabsf(roll) < 0.5f && speed < 48.f && vy > -14.f) {   // a landing: upright, level, gentle
                 onWater = true; pos.y = 0; pitch = 0; roll = 0; speed *= 0.75f; evSplash = true;
-                if (!p.combo.empty()) { p.landNote = ""; p.bankCombo(); evBanked = true; }
+                bankLanding();
             } else evCrash = true;     // upside down, steeply banked or diving, or a wing in the sea
         }
-        if (!onWater && !evCrash) stunts(dt, pin, rin, dPitch, dRoll, p, w);
+        if (!grounded() && !evCrash) stunts(dt, pin, rin, dPitch, dRoll, p, w);
     }
+    if (onWater || !wake.samples.empty())
+        wake.update({pos.x - cosf(yaw) * 2.5f, .05f, pos.z - sinf(yaw) * 2.5f}, yaw, onWater && speed > 5, dt);
     for (auto& s : spray) { s.life -= dt; s.vel.y -= 9.f * dt; s.pos = Vector3Add(s.pos, Vector3Scale(s.vel, dt)); }
     spray.erase(std::remove_if(spray.begin(), spray.end(), [](const Spray& s) { return s.life <= 0 || s.pos.y < 0; }), spray.end());
 
-    if (evCrash && !onWater) {
+    if (evCrash && !grounded()) {
         // wreck: the plane is towed back to its mooring and you're back where you climbed in
-        Moor& m = moored[cur];
-        (void)m;
         riding = false; cur = -1;
         p.spawn(boardedAt, yaw);
         p.say("CRASHED!", {255, 90, 60, 255}, "The plane's been towed back to its mooring");
         return;
     }
-    p.pos = pos; p.yaw = yaw; p.speed = speed; p.vy = 0; p.vel = {};
+    p.pos = pos; p.yaw = yaw; p.speed = fabsf(speed); p.vy = 0; p.vel = {};
     p.state = Player::RIDE;
     p.safeT = 0;
 }
@@ -377,6 +505,9 @@ static void drawPlane(Vector3 pos, Quaternion att, float prop, Color body, bool 
     rlRotatef(an * RAD2DEG, ax.x, ax.y, ax.z);    // yaw about Y, then pitch about z, then roll about x (positive: right wing down), or any attitude
     for (int s = -1; s <= 1; s += 2) {
         DrawCube({0, 0.35f, s * 1.4f}, 5.4f, 0.5f, 0.55f, flt);                     // float
+        for (float x : {-1.15f, 2.15f})
+            DrawCylinderEx({x, 0.04f, s * 1.4f - 0.12f}, {x, 0.04f, s * 1.4f + 0.12f},
+                           0.20f, 0.20f, 8, dark);
         rlPushMatrix();
         rlTranslatef(2.85f, 0.45f, s * 1.4f);
         rlRotatef(20, 0, 0, 1);
@@ -419,6 +550,10 @@ void Seaplanes::draw(float now, const Vector3& cam) const {
         bool me = riding && (int)i == cur;
         if (me) { drawPlane(pos, onWater ? poseQuat(yaw, pitch, roll) : q, prop, moored[i].body, true, (int)i); continue; }
         if (Vector3Distance(moored[i].pos, cam) > 900) continue;
+        if (moored[i].onLand) {
+            drawPlane(moored[i].pos, poseQuat(moored[i].yaw, moored[i].pitch, moored[i].roll), 0.3f, moored[i].body, false, (int)i);
+            continue;
+        }
         float bob = 0.05f * sinf(now * 1.7f + i);
         drawPlane({moored[i].pos.x, bob, moored[i].pos.z}, poseQuat(moored[i].yaw, 0, 0.015f * sinf(now * 1.3f + i)), 0.3f, moored[i].body, false, (int)i);
     }
@@ -433,6 +568,7 @@ void Seaplanes::draw(float now, const Vector3& cam) const {
 }
 
 void Seaplanes::drawFx() const {
+    if (!riding) return;
     for (auto& s : spray) {
         float a = clampf(s.life / 0.7f, 0, 1);
         DrawSphereEx(s.pos, 0.07f + 0.06f * (1 - a), 4, 4, {240, 248, 255, (unsigned char)(170 * a)});

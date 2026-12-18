@@ -54,7 +54,7 @@ void Weather::drawRain(const Camera3D& cam, const World& w, float now, float nig
     Vector3 wind = {0.22f, 0, 0.1f};   // a slant from the ocean breeze
     Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
     unsigned char a = (unsigned char)(85 * rain);
-    Color c = night > 0.6f ? Color{150, 160, 185, a} : Color{205, 212, 225, a};
+    Color c = {210, 218, 232, a};   // lit physically by FX_FS (avoids double-darkening at night)
     rlBegin(RL_LINES);
     for (int i = 0; i < n; i++) {
         uint32_t h = hashu(i, 7, 31);
@@ -89,7 +89,7 @@ void Weather::drawSteam(const Camera3D& cam, const World& w, float now, float ni
             Vector3 p = {b.x + 1.4f * ph * ph + sinf(now * 0.7f + k) * 0.25f * ph, b.y + 0.2f + rise, b.z + 0.6f * ph * ph};
             float size = 0.8f + ph * 3.4f;
             float al = sinf(ph * PI) * (0.55f - 0.3f * ph) * fade * (1.f + rain * 0.6f);
-            Color tint = night > 0.6f ? Color{170, 165, 160, 255} : Color{240, 240, 242, 255};
+            Color tint = {240, 240, 242, 255};   // lit physically by FX_FS
             tint.a = (unsigned char)clampf(al * 150.f, 0, 255);
             DrawBillboard(cam, puff, p, size, tint);
         }

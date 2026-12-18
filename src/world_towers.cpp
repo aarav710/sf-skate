@@ -16,7 +16,7 @@ Color mat(Color c, unsigned char m) { return withMat(c, m); }
 // kinds
 enum { TK_DECO, TK_FACETED, TK_GLASS, TK_MIDCENTURY, TK_NEEDLE, TK_BRICK };
 
-void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r) {
+void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r, uint8_t shopMask) {
     RNG tr(hashu((int)(x0 * 4), (int)(z0 * 4), 77));  // local variety; the global stream is left alone
     float h00 = terrain(x0, z0), h10 = terrain(x1, z0), h01 = terrain(x0, z1), h11 = terrain(x1, z1);
     float hmax = std::max(std::max(h00, h10), std::max(h01, h11));
@@ -99,21 +99,35 @@ void World::addTower(float x0, float z0, float x1, float z1, float Hmax, RNG& r)
         m.box({x0, hmin - 1.5f, z0}, {x1, y0, z1}, pc, col(112, 112, 114, M_ROOF), 0.78f);
         addPlat({x0, x1, z0, z1, y0, y0, hmin - 1.5f, 0, PK_BUILDING});
         float baseY = hmax;
-        // dark storefront band along the street, a heavy cornice and pilasters
+        // dark storefront band only on non-shop faces so ground-floor shopfront() windows & signs are never buried
         Color glassBand = col(44, 56, 66, M_GLASS);
-        m.box({x0 + 0.5f, baseY - 0.2f, z0 - 0.12f}, {x1 - 0.5f, baseY + 4.2f, z0}, glassBand, 1.f);
-        m.box({x0 + 0.5f, baseY - 0.2f, z1}, {x1 - 0.5f, baseY + 4.2f, z1 + 0.12f}, glassBand, 1.f);
-        m.box({x0 - 0.12f, baseY - 0.2f, z0 + 0.5f}, {x0, baseY + 4.2f, z1 - 0.5f}, glassBand, 1.f);
-        m.box({x1, baseY - 0.2f, z0 + 0.5f}, {x1 + 0.12f, baseY + 4.2f, z1 - 0.5f}, glassBand, 1.f);
-        belt(x0, z0, x1, z1, baseY + 4.2f, 0.4f, 0.2f, scaleC(podC, 0.8f));
-        glowBand(x0 + 0.5f, z0 + 0.5f, x1 - 0.5f, z1 - 0.5f, baseY + 4.0f, col(255, 226, 170)); // warm lobby glow along the street
+        if (!(shopMask & 1)) m.box({x0 + 0.5f, baseY - 0.2f, z0 - 0.12f}, {x1 - 0.5f, baseY + 4.2f, z0}, glassBand, 1.f);
+        if (!(shopMask & 2)) m.box({x0 + 0.5f, baseY - 0.2f, z1}, {x1 - 0.5f, baseY + 4.2f, z1 + 0.12f}, glassBand, 1.f);
+        if (!(shopMask & 4)) m.box({x0 - 0.12f, baseY - 0.2f, z0 + 0.5f}, {x0, baseY + 4.2f, z1 - 0.5f}, glassBand, 1.f);
+        if (!(shopMask & 8)) m.box({x1, baseY - 0.2f, z0 + 0.5f}, {x1 + 0.12f, baseY + 4.2f, z1 - 0.5f}, glassBand, 1.f);
+        // mezzanine cornice belt cleanly clears shopfront() signboards (y0 + 3.2..4.15) and piers (y0 + 4.5) even on slopes
+        belt(x0, z0, x1, z1, baseY + 4.65f, 0.35f, 0.26f, scaleC(podC, 0.8f));
+        if ((shopMask & 0xF) == 0) glowBand(x0 + 0.5f, z0 + 0.5f, x1 - 0.5f, z1 - 0.5f, baseY + 4.0f, col(255, 226, 170)); // warm lobby glow when no retail
         belt(x0, z0, x1, z1, y0 - 0.9f, 0.8f, 0.55f, scaleC(podC, 0.88f));
-        piers(x0, z0, x1, z1, baseY + 4.6f, y0 - 0.9f, scaleC(podC, 1.07f), 3.f, 0.2f, 0.25f);
-        // an entrance canopy on the long side
+        piers(x0, z0, x1, z1, baseY + 5.0f, y0 - 0.9f, scaleC(podC, 1.07f), 3.f, 0.2f, 0.25f);
+        // entrance canopy only on a non-shop face (never double-stacked over striped shopfront awnings)
         bool alongX = W >= D;
-        float ce = (alongX ? cx : cz) + tr.range(-3.f, 3.f);
-        if (alongX) { m.box({ce - 3.5f, baseY + 4.6f, z0 - 3.2f}, {ce + 3.5f, baseY + 4.85f, z0}, col(70, 76, 84, M_METAL), 1.f); m.box({ce - 3.3f, baseY + 4.55f, z0 - 3.0f}, {ce + 3.3f, baseY + 4.6f, z0 - 0.2f}, col(255, 236, 190, M_EMISSIVE), 1.f); }
-        else { m.box({x0 - 3.2f, baseY + 4.6f, ce - 3.5f}, {x0, baseY + 4.85f, ce + 3.5f}, col(70, 76, 84, M_METAL), 1.f); m.box({x0 - 3.0f, baseY + 4.55f, ce - 3.3f}, {x0 - 0.2f, baseY + 4.6f, ce + 3.3f}, col(255, 236, 190, M_EMISSIVE), 1.f); }
+        float ceOff = tr.range(-3.f, 3.f); // preserve tr stream regardless of canopy placement
+        int pref[4] = {alongX ? 0 : 2, alongX ? 1 : 3, alongX ? 2 : 0, alongX ? 3 : 1};
+        int cf = -1;
+        for (int f : pref) {
+            if (shopMask & (1 << f)) continue;
+            float flen = (f < 2) ? W : D;
+            if (flen >= 10.f) { cf = f; break; }
+        }
+        Color canM = col(70, 76, 84, M_METAL), canGlow = col(255, 236, 190, M_EMISSIVE);
+        if (cf >= 0) {
+            Facade F{m, x0, z0, x1, z1, cf};
+            float u0 = cf < 2 ? x0 : z0, u1 = cf < 2 ? x1 : z1;
+            float ce = clampf((u0 + u1) * 0.5f + ceOff, u0 + 4.0f, u1 - 4.0f);
+            F.box(ce - 3.5f, ce + 3.5f, baseY + 4.6f, baseY + 4.85f, 0.f, 3.2f, canM);
+            F.box(ce - 3.3f, ce + 3.3f, baseY + 4.55f, baseY + 4.6f, 0.2f, 3.0f, canGlow);
+        }
     }
 
     float ins = tr.range(1.5f, 3.2f);

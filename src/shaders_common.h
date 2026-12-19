@@ -2,20 +2,22 @@
 
 #define PACKED_POS R"(
 in vec3 vertexPosition;
-layout(location = 10) in uvec2 vertexPacked;
+layout(location = 10) in uvec3 vertexPacked;
 layout(location = 11) in vec4 instRow0;
 layout(location = 12) in vec4 instRow1;
 layout(location = 13) in vec4 instRow2;
 uniform vec4 chunkOrg = vec4(0.0);
 uniform int instOn = 0;
 vec3 chunkPos() {
+    if (instOn == 3) {
+        return chunkOrg.xyz + instRow0.xyz * chunkOrg.w + vertexPosition * (instRow1.xyz * 64.0);
+    }
     if (instOn >= 1) {
         vec4 p = vec4(vertexPosition, 1.0);
         return vec3(dot(instRow0, p), dot(instRow1, p), dot(instRow2, p));
     }
-    if (chunkOrg.w < 0.5) return vertexPosition;
-    uvec3 q = uvec3(vertexPacked.x & 0x1fffffu, (vertexPacked.x >> 21) | ((vertexPacked.y >> 21) << 11), vertexPacked.y & 0x1fffffu);
-    return chunkOrg.xyz + vec3(q) * (1.0 / 1024.0);
+    if (chunkOrg.w <= 0.0) return vertexPosition;
+    return chunkOrg.xyz + vec3(vertexPacked) * chunkOrg.w;
 }
 )"
 
@@ -325,7 +327,7 @@ float sunShadow(vec3 p, vec3 Ng, float dist) {
             s = tapsPoisson4(shadowMap1, l1.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00004), shadowMisc.x * 2.2 * pcfElev);
             fade = max(fade, smoothstep(0.88, 0.98, e1));
         } else if (e0 < 0.97) {
-            vec3 c0 = l0.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00002);
+            vec3 c0 = l0.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00003);
             s = qual >= 2 ? tapsPoisson8(shadowMap0, c0, shadowMisc.x * 1.6 * pcfElev)
                           : tapsPoisson4(shadowMap0, c0, shadowMisc.x * 1.3 * pcfElev);
             if (shadowInfo.x <= 1.5 && e0 > 0.90) fade = max(fade, smoothstep(0.9, 0.97, e0));

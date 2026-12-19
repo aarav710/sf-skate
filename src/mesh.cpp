@@ -229,11 +229,12 @@ void MeshBuilder::leaf(Vector3 p, Vector3 n, float len, float width, float roll,
 
 void MeshBuilder::leafCloud(Vector3 c, Vector3 rad, int count, float len, float width, Color base, RNG& rng, bool withCore, float autumn) {
     if (leafSrc || (detailB && detailB != this)) {   // leaves go to the detail layer; far away canopies are GPU-instanced
+        LeafSrc src = LeafSrc::make(c, rad, len, width, autumn, base, rng.s, (uint16_t)count, withCore);
         if (leafSrc) {
-            leafSrc->push_back({c, rad, len, width, autumn, base, rng.s, (uint16_t)count, withCore});
-            if (!detailB) { skipLeafCloud(count, autumn, rng); return; }
+            leafSrc->push_back(src);
+            if (!detailB) { skipLeafCloud(count, src.autumn(), rng); return; }
         }
-        detailB->leafCloud(c, rad, count, len, width, base, rng, withCore, autumn);
+        detailB->leafCloud(src);
         return;
     }
     // dark core: a low-poly ellipsoid inside so the canopy has depth

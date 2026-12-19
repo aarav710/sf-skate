@@ -13,18 +13,19 @@ void bumpWorldEpoch();
 struct GVert { float x, y, z; signed char n[4]; unsigned char c[4]; float gy; };
 static_assert(sizeof(GVert) == 24, "packed vertex");
 
-// Packed layout (16 bytes/vert): 1/1024 m steps from chunkOrg in 64 bits + color (12 B QA);
-// Y-up octahedral snorm8x2 normal + fp16 height above ground (4 B QB, sentinel -1024 / 0xE400 for NRM_EXPLICIT).
-constexpr float QS = 1.f / 1024.f;
-constexpr long QXZ_MAX = (1l << 21) - 1, QY_MAX = (1l << 22) - 1;
-constexpr uint16_t HALF_EXPLICIT_SENTINEL = 0xE400u;
-struct QA { uint32_t p[2]; unsigned char c[4]; };
-struct QB { signed char oct[2]; uint16_t h; };
-struct QV { QA a; QB b; };
+// Packed layout (13 bytes/vert on GPU): u16x3 steps of 1/128 m (7.8 mm) from chunkOrg + color (10 B QA);
+// Y-up octahedral snorm8x2 normal + unorm8 height above ground (3 B QB, 255 = NRM_EXPLICIT, 0..254 = 0..6.35 m).
+constexpr float QS = 1.f / 128.f;
+constexpr long Q_MAX = 65535l;
+constexpr uint8_t U8_EXPLICIT_SENTINEL = 255u;
+constexpr float H_MAX = 6.35f; // 254 / 40.0 m
+struct QA { uint16_t p[3]; unsigned char c[4]; };
+struct QB { signed char oct[2]; uint8_t h; };
+struct QV { QA a; QB b; }; // 14 B padded on CPU (zero tail byte); 10 B QA + 3 B QB = 13 B/vert on GPU
 struct PC { float x, y, z; unsigned char c[4]; };
 struct NG { signed char n[4]; float h; };
 struct FV { PC a; NG b; };
-static_assert(sizeof(QA) == 12 && sizeof(QB) == 4 && sizeof(QV) == 16 && sizeof(FV) == 24, "packed vertex");
+static_assert(sizeof(QA) == 10 && sizeof(QB) == 3 && sizeof(QV) == 14 && sizeof(FV) == 24, "packed vertex");
 struct Baked { Chunk ch; BigVec<unsigned char> a, b, idx; size_t in = 0, verts = 0; };
 
 // Y-up octahedral normal encoding (exact inverse of CITY_VS decode).
@@ -56,11 +57,28 @@ struct BakeScratch {
 // Cells south of here are finished before the city itself is built (see World::generate).
 constexpr float EARLY_BAKE_Z = 2900;
 
+constexpr int REGION_BANDS = 2;
+enum RegionBand : int {
+    BAND_SOUTH_MID   = 0, // Peninsula mid + San Mateo Bridge
+    BAND_SOUTH_MENLO = 1, // Menlo Park / Stanford
+};
+
 inline bool isFarSouthKey(int key) {
     if (key < 0) return false;
     int base = key % LAYER_STRIDE;
     return (base >= 0 && base < 800000 && WZ0 + (base / 1000) * CHUNK >= EARLY_BAKE_Z) ||
            base == 900021 || base == 900031;
+}
+
+inline int regionBandForKey(int key) {
+    if (key < 0) return -1;
+    int base = key % LAYER_STRIDE;
+    if (base == 900021) return BAND_SOUTH_MID;
+    if (base == 900031) return BAND_SOUTH_MENLO;
+    if (base < 0 || base >= 800000) return -1;
+    float cellZ = WZ0 + (base / 1000) * CHUNK;
+    if (cellZ >= EARLY_BAKE_Z) return cellZ < 5600.f ? BAND_SOUTH_MID : BAND_SOUTH_MENLO;
+    return -1;
 }
 
 void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& out, BakeScratch& sc);

@@ -46,15 +46,32 @@ struct MeshRun { unsigned char d[4]; uint32_t end; };
 
 // Everything one leafCloud() call needs to make its leaves again, exactly: the arguments and the generator's state
 // on the way in. The leaves of the whole city are kept like this and meshed only near the camera (World::updateFoliage).
+// Compact 28-byte layout (vs 48 B): exact float center, rng, RGBA; quantized rad (1/16 m), len/width (1/64 m), autumn+withCore.
 struct LeafSrc {
-    Vector3 c, rad;
-    float len, width, autumn;
-    Color base;
-    uint32_t rng;
-    uint16_t count;
-    bool withCore;
-    size_t verts() const { return (withCore ? 72 : 0) + (size_t)count * 6; }   // vertices leafCloud() emits
+    Vector3 c;            // 12 B
+    uint32_t rng;         //  4 B
+    Color base;           //  4 B
+    uint16_t count;       //  2 B
+    uint8_t rx, ry, rz;   //  3 B (0..15.9375 m @ 6.25 cm)
+    uint8_t lenQ, widQ;   //  2 B (0..3.984 m @ 1.56 cm)
+    uint8_t autCore;      //  1 B (bit 7 = withCore, bits 0..6 = autumn * 127)
+
+    static LeafSrc make(Vector3 c, Vector3 rad, float len, float width, float autumn,
+                        Color base, uint32_t rng, uint16_t count, bool withCore) {
+        auto qRad = [](float v) -> uint8_t { return (uint8_t)std::clamp((int)lroundf(v * 16.f), 0, 255); };
+        auto qLeaf = [](float v) -> uint8_t { return (uint8_t)std::clamp((int)lroundf(v * 64.f), 0, 255); };
+        uint8_t a = (uint8_t)std::clamp((int)lroundf(clampf(autumn, 0.f, 1.f) * 127.f), 0, 127);
+        return {c, rng, base, count, qRad(rad.x), qRad(rad.y), qRad(rad.z), qLeaf(len), qLeaf(width),
+                (uint8_t)((withCore ? 0x80u : 0u) | a)};
+    }
+    Vector3 rad() const { return {rx * (1.f / 16.f), ry * (1.f / 16.f), rz * (1.f / 16.f)}; }
+    float len() const { return lenQ * (1.f / 64.f); }
+    float width() const { return widQ * (1.f / 64.f); }
+    float autumn() const { return (autCore & 0x7fu) * (1.f / 127.f); }
+    bool withCore() const { return (autCore & 0x80u) != 0u; }
+    size_t verts() const { return (withCore() ? 72 : 0) + (size_t)count * 6; }   // vertices leafCloud() emits
 };
+static_assert(sizeof(LeafSrc) == 28, "compact LeafSrc");
 
 struct MeshBuilder {
     BigVec<float> v;                     // xyz per vertex
@@ -137,7 +154,7 @@ struct MeshBuilder {
     // A mass of individual leaves scattered through an ellipsoid (radii r), over a dark core so gaps read as depth
     // instead of sky. Leaves are lighter toward the top and sun side, darker inside and underneath, and a few turn.
     void leafCloud(Vector3 c, Vector3 r, int count, float len, float width, Color base, RNG& rng, bool withCore = true, float autumn = 0.f);
-    void leafCloud(const LeafSrc& s) { RNG r(1); r.s = s.rng; leafCloud(s.c, s.rad, s.count, s.len, s.width, s.base, r, s.withCore, s.autumn); }
+    void leafCloud(const LeafSrc& s) { RNG r(1); r.s = s.rng; leafCloud(s.c, s.rad(), s.count, s.len(), s.width(), s.base, r, s.withCore(), s.autumn()); }
     // the generator draws of leafCloud(), without making anything: rng ends up exactly where leafCloud() leaves it
     static inline void skipLeafCloud(int count, float autumn, RNG& rng) {
         uint32_t s = rng.s;

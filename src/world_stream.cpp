@@ -304,8 +304,9 @@ void World::planFoliage() {
             for (; s1 < (int)leafSrcs.size() && (s1 == s0 || p.verts + leafSrcs[s1].verts() <= FOLIAGE_PIECE); s1++) {
                 const LeafSrc& l = leafSrcs[s1];
                 p.verts += l.verts();
-                float m = l.len * 1.3f;   // a leaf reaches past the cloud's radius by up to its (scaled) length
-                Vector3 e = {l.rad.x + m, l.rad.y + m, l.rad.z + m};
+                float m = l.len() * 1.3f;   // a leaf reaches past the cloud's radius by up to its (scaled) length
+                Vector3 rad = l.rad();
+                Vector3 e = {rad.x + m, rad.y + m, rad.z + m};
                 p.mn = Vector3Min(p.mn, Vector3Subtract(l.c, e));
                 p.mx = Vector3Max(p.mx, Vector3Add(l.c, e));
             }
@@ -581,7 +582,7 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
         if (dist > FOLIAGE_DROP) { p.state = 0; continue; }
         double uploadLimit = dist < DETAIL_DIST ? std::max(limit, 1.5e-3) : limit;
         if (st.uploaded && GetTime() - t0 >= uploadLimit) { keep.push_back(std::move(d)); continue; }
-        if (!folPool) folPool.reset(new DynPool(262144, 393216, 2000));
+        if (!folPool) folPool.reset(new DynPool(131072, 262144, 2000));
         p.gpuBytes = d.bk.a.size() + d.bk.b.size() + d.bk.idx.size();
         p.ch = folPool->upload(d.bk);
         p.ch.layer = LAYER_DETAIL;

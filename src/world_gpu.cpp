@@ -102,8 +102,8 @@ struct World::StaticArena {
     }
 };
 
-// Two-band unlinked temp-file spill for Far-South Peninsula/Menlo chunks.
-struct World::FarSouthSpill {
+// Two-band unlinked temp-file spill for far-south Peninsula/Menlo chunks (Oakland, SFO, and Marin stay resident).
+struct World::RegionSpill {
     struct RecHdr {
         int key;
         Chunk ch;
@@ -118,10 +118,10 @@ struct World::FarSouthSpill {
         std::vector<std::unique_ptr<StaticArena>> arenas;
         std::vector<Chunk> chunks;
     };
-    Band bands[2];
+    Band bands[REGION_BANDS];
 
-    ~FarSouthSpill() {
-        for (int b = 0; b < 2; b++) {
+    ~RegionSpill() {
+        for (int b = 0; b < REGION_BANDS; b++) {
             for (Chunk& ch : bands[b].chunks)
                 if (ch.arena < 0) freeStandaloneChunk(ch);
             bands[b].chunks.clear();
@@ -131,16 +131,14 @@ struct World::FarSouthSpill {
         }
     }
 
-    static int bandForKey(int key) {
-        int base = key % LAYER_STRIDE;
-        if (base == 900021) return 0; // San Mateo Bridge (z = 5200) -> Band 0
-        if (base == 900031) return 1; // Stanford (z ~ 10000) -> Band 1
-        float cellZ = WZ0 + (base / 1000) * CHUNK;
-        return cellZ < 5600.f ? 0 : 1;
+    static const char* bandName(int b) {
+        static const char* NAMES[REGION_BANDS] = {"south-mid", "menlo"};
+        return (b >= 0 && b < REGION_BANDS) ? NAMES[b] : "unknown";
     }
 
     void spill(int key, const std::vector<Baked>& bks) {
-        int b = bandForKey(key);
+        int b = regionBandForKey(key);
+        if (b < 0 || b >= REGION_BANDS) b = BAND_SOUTH_MID;
         Band& bd = bands[b];
         if (!bd.fp) bd.fp = tmpfile();
         if (!bd.fp) return;
@@ -194,8 +192,8 @@ struct World::FarSouthSpill {
             if (ch.arena >= 0 && ch.arena < (int)bd.arenas.size())
                 bd.arenas[ch.arena]->stampChunk(ch);
         }
-        TraceLog(LOG_INFO, "SFSKATE: loaded far-south band %d (%d chunks, %zu packed verts, %zu arenas)",
-                 b, bd.records, bd.packedVerts, bd.arenas.size());
+        TraceLog(LOG_INFO, "SFSKATE: loaded region %s (%d chunks, %zu packed verts, %zu arenas)",
+                 bandName(b), bd.records, bd.packedVerts, bd.arenas.size());
     }
 
     void unloadBand(World&, int b) {
@@ -210,7 +208,7 @@ struct World::FarSouthSpill {
         bd.loaded = false;
         // The large staging buffers are mmap-backed and GL storage was
         // released above. Avoid scanning every malloc zone mid-frame.
-        TraceLog(LOG_INFO, "SFSKATE: unloaded far-south band %d", b);
+        TraceLog(LOG_INFO, "SFSKATE: unloaded region %s", bandName(b));
     }
 };
 
@@ -362,8 +360,8 @@ struct World::BakeJobs {
         else fgUploaded++;
     }
     void recordAndSpill(World& w, Item* it) {
-        if (!w.farSpill) w.farSpill = std::make_unique<FarSouthSpill>();
-        w.farSpill->spill(it->key, it->bks);
+        if (!w.regionSpill) w.regionSpill = std::make_unique<RegionSpill>();
+        w.regionSpill->spill(it->key, it->bks);
         std::vector<Baked>().swap(it->bks);
         bgUploaded++;
     }
@@ -398,7 +396,7 @@ struct World::BakeJobs {
             if (fgUploaded == fgTotal && bgUploaded == bgTotal) return;
         }
     }
-    // drain all remaining far-south chunks into FarSouthSpill (0 MB GPU)
+    // drain all remaining off-core region chunks into RegionSpill (0 MB GPU)
     void spillAllBg(World& w) {
         unsigned nt = std::max(2u, std::thread::hardware_concurrency());
         setWorkers(w, nt);
@@ -415,7 +413,7 @@ struct World::BakeJobs {
 };
 
 void World::startEarlyBakeStage(int stage) {
-    std::vector<std::pair<MeshBuilder*, int>> list;
+    std::vector<std::pair<MeshBuilder*, int>> list, bgList;
     if (stage == 0) {
         if (!waterB.frozen && waterB.count() >= 3) list.push_back({&waterB, -1});
         for (auto& kv : builders) {
@@ -435,21 +433,24 @@ void World::startEarlyBakeStage(int stage) {
         for (auto& kv : builders) {
             if (kv.second.frozen || kv.second.count() < 3) continue;
             if (isFarSouthKey(kv.first))
-                list.push_back({&kv.second, kv.first});
+                bgList.push_back({&kv.second, kv.first});
         }
     } else if (stage == 3) {
         if (!waterB.frozen && waterB.count() >= 3) list.push_back({&waterB, -1});
         for (auto& kv : builders) {
             if (kv.second.frozen || kv.second.count() < 3) continue;
-            list.push_back({&kv.second, kv.first});
+            if (regionBandForKey(kv.first) >= 0) bgList.push_back({&kv.second, kv.first});
+            else list.push_back({&kv.second, kv.first});
         }
     }
     for (auto& kv : list) kv.first->frozen = true;   // from here on, a write to one stops the program
-    TraceLog(LOG_INFO, "SFSKATE: early bake stage %d of %zu chunks", stage, list.size());
-    if (!earlyBake || list.empty()) return;   // freezeEarly alone: the headless checks, no GL
+    for (auto& kv : bgList) kv.first->frozen = true;
+    TraceLog(LOG_INFO, "SFSKATE: early bake stage %d of %zu fg / %zu bg chunks", stage, list.size(), bgList.size());
+    if (!earlyBake || (list.empty() && bgList.empty())) return;   // freezeEarly alone: the headless checks, no GL
     if (!bake) bake = std::make_unique<BakeJobs>();
-    bool isBg = (stage == 2);
-    bake->add(*this, std::move(list), isBg, std::max(1u, std::max(2u, std::thread::hardware_concurrency()) - 1));
+    unsigned nt = std::max(1u, std::max(2u, std::thread::hardware_concurrency()) - 1);
+    if (!list.empty()) bake->add(*this, std::move(list), false, nt);
+    if (!bgList.empty()) bake->add(*this, std::move(bgList), true, nt);
 }
 
 void World::startEarlyBake() { startEarlyBakeStage(2); }
@@ -481,7 +482,7 @@ void World::upload(const std::function<void()>& meanwhile, bool asyncFarSouth) {
     if (!bake) bake = std::make_unique<BakeJobs>();
     for (size_t k = 0; k < list.size(); k++) {
         if (bake->of.count(list[k])) continue;
-        if (asyncFarSouth && isFarSouthKey(keys[k])) bgRest.push_back({list[k], keys[k]});
+        if (asyncFarSouth && regionBandForKey(keys[k]) >= 0) bgRest.push_back({list[k], keys[k]});
         else fgRest.push_back({list[k], keys[k]});
     }
     unsigned nt = std::max(2u, std::thread::hardware_concurrency());
@@ -574,33 +575,39 @@ void World::pumpBackgroundUpload(double budgetSec) {
         if (GetTime() - t0 >= budgetSec) break;
     }
     if (bake->bgUploaded == bake->bgTotal)
-        finishBakeAndCompact("background far-south spill complete, 0 MB GPU");
+        finishBakeAndCompact("background region spill complete, 0 MB GPU");
 }
 
 void World::finishBackgroundUpload() {
     if (bake) {
         bake->spillAllBg(*this);
-        finishBakeAndCompact("background far-south spill complete");
+        finishBakeAndCompact("background region spill complete");
     }
-    updateFarSouth(1e5f, true);
+    updateRegions({0.f, 0.f, 0.f}, true);
 }
 
-void World::updateFarSouth(float camZ, bool forceLoad) {
-    bool wantLoad[2] = { camZ > 1500.f || forceLoad, camZ > 3200.f || forceLoad };
-    bool wantUnload[2] = { camZ < 1100.f && !forceLoad, camZ < 2400.f && !forceLoad };
+void World::updateRegions(Vector3 camPos, bool forceLoad) {
+    bool wantLoad[REGION_BANDS] = {
+        camPos.z > 1500.f || forceLoad,  // BAND_SOUTH_MID (Peninsula / San Mateo Bridge)
+        camPos.z > 3200.f || forceLoad,  // BAND_SOUTH_MENLO (Menlo Park / Stanford)
+    };
+    bool wantUnload[REGION_BANDS] = {
+        camPos.z < 1100.f && !forceLoad,
+        camPos.z < 2400.f && !forceLoad,
+    };
     bool needDrain = false;
-    for (int b = 0; b < 2; b++) {
-        bool isLoaded = farSpill && farSpill->bands[b].loaded;
+    for (int b = 0; b < REGION_BANDS; b++) {
+        bool isLoaded = regionSpill && regionSpill->bands[b].loaded;
         if (wantLoad[b] && !isLoaded) needDrain = true;
     }
     if (needDrain && bake) {
         bake->spillAllBg(*this);
-        finishBakeAndCompact("background far-south spill complete");
+        finishBakeAndCompact("background region spill complete");
     }
-    if (!farSpill) return;
-    for (int b = 0; b < 2; b++) {
-        if (wantLoad[b]) farSpill->loadBand(*this, b);
-        else if (wantUnload[b]) farSpill->unloadBand(*this, b);
+    if (!regionSpill) return;
+    for (int b = 0; b < REGION_BANDS; b++) {
+        if (wantLoad[b]) regionSpill->loadBand(*this, b);
+        else if (wantUnload[b]) regionSpill->unloadBand(*this, b);
     }
 }
 
@@ -615,7 +622,7 @@ void World::shutdown() {
     bake.reset();
     freeInteriors();
     freeFoliage();
-    farSpill.reset();
+    regionSpill.reset();
     for (Chunk& ch : chunks)
         if (ch.arena < 0) freeStandaloneChunk(ch);
     chunks.clear();
@@ -630,7 +637,7 @@ World::~World() {
     bumpWorldEpoch();
     folWork.reset();
     bake.reset();
-    farSpill.reset();
+    regionSpill.reset();
     drawScratch.reset();
     destroyGenLocks();
 }
@@ -689,10 +696,10 @@ void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader&
     };
 
     for (const auto& ch : chunks) consider(ch);
-    if (farSpill) {
-        for (int b = 0; b < 2; b++)
-            if (farSpill->bands[b].loaded)
-                for (const auto& ch : farSpill->bands[b].chunks) consider(ch);
+    if (regionSpill) {
+        for (int b = 0; b < REGION_BANDS; b++)
+            if (regionSpill->bands[b].loaded)
+                for (const auto& ch : regionSpill->bands[b].chunks) consider(ch);
     }
 
     std::sort(vis.begin(), vis.end(), [](const DrawScratch::DrawItem& a, const DrawScratch::DrawItem& b) {
@@ -708,18 +715,19 @@ void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader&
         return;
     }
 
-    auto& visFol = drawScratch->visFol;
-    visFol.clear();
-    for (const auto& p : folPieces) {
-        if (p.state != 3 || !folCells[p.cell].ready()) continue;
-        if (boxDist2D(p.ch.c0, p.ch.c1, cam.position.x, cam.position.z) >= DETAIL_DIST) continue;
-        float nearest = fr.testBox(p.ch.mn, p.ch.mx, nearD, farD);
-        if (nearest >= 0) visFol.push_back({nearest, &p.ch});
-    }
-    std::sort(visFol.begin(), visFol.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& it : visFol) drawChunk(locOrg, *it.second, slim);
-
     if (!slim) {
+        // With DETAIL_DIST (200 m) < far pass near plane (250 m), folPieces are only ever visible in the near pass.
+        auto& visFol = drawScratch->visFol;
+        visFol.clear();
+        for (const auto& p : folPieces) {
+            if (p.state != 3 || !folCells[p.cell].ready()) continue;
+            if (boxDist2D(p.ch.c0, p.ch.c1, cam.position.x, cam.position.z) >= DETAIL_DIST) continue;
+            float nearest = fr.testBox(p.ch.mn, p.ch.mx, nearD, farD);
+            if (nearest >= 0) visFol.push_back({nearest, &p.ch});
+        }
+        std::sort(visFol.begin(), visFol.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& it : visFol) drawChunk(locOrg, *it.second, slim);
+
         Vector3 e = cam.position;
         for (const auto& kv : interiorMesh) {
             const House& h = houses[interiorSrc[kv.first].houseIdx];
@@ -751,10 +759,10 @@ int World::drawCasters(Matrix lightView, float half, float zFar, const Shader& s
         cast(ch);
     };
     for (const auto& ch : chunks) consider(ch);
-    if (farSpill) {
-        for (int b = 0; b < 2; b++)
-            if (farSpill->bands[b].loaded)
-                for (const auto& ch : farSpill->bands[b].chunks) consider(ch);
+    if (regionSpill) {
+        for (int b = 0; b < REGION_BANDS; b++)
+            if (regionSpill->bands[b].loaded)
+                for (const auto& ch : regionSpill->bands[b].chunks) consider(ch);
     }
     if (!coarse)
         for (const auto& p : folPieces)

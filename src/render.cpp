@@ -15,10 +15,10 @@
 
 const char* Renderer::QUALITY_NAMES[3] = {"Low", "Medium", "High"};
 
-// Static chunks (chunkOrg.w = 1) bring their position packed: whole 1/1024 m steps from chunkOrg, x and z in the
-// low 21 bits of each word, y split over the top 11 bits of both (see bakeChunk). Instanced movers (instOn = 1) and
-// static instanced props/blobs (instOn = 2, see instance.cpp) bring a unit/prefab mesh plus the rows of a per-instance
-// world matrix and a color. Everything else: vertexPosition.
+// Static chunks (chunkOrg.w > 0) bring their position packed as u16x3 steps of chunkOrg.w (1/128 m = 7.8 mm) from
+// chunkOrg.xyz (see bakeChunk). Instanced movers (instOn = 1) and static props (instOn = 2, see instance.cpp) bring a
+// unit/prefab mesh plus the rows of a per-instance world matrix and a color. Compact far canopy blobs (instOn = 3) bring
+// a 16-byte offset/radii/color record decoded against chunkOrg. Everything else: vertexPosition.
 #include "shader_prefix.h"
 #include "shaders_city.h"
 #include "shaders_post.h"
@@ -172,6 +172,7 @@ void Renderer::init(const World& world) {
     locSsaoSun = GetShaderLocation(ssao, "sunV");
     locShaftMask = GetShaderLocation(ssao, "makeShaftMask");
     locAoBlurDir = GetShaderLocation(aoBlur, "dir");
+    locAoBlurDepth = GetShaderLocation(aoBlur, "aoDepthTex");
 
     locExtTexel = GetShaderLocation(extract, "texel");
     locExtHdr = GetShaderLocation(extract, "hdrOn");
@@ -197,10 +198,13 @@ void Renderer::init(const World& world) {
     locPost.roll = GetShaderLocation(post, "roll");
     locPost.inScale = GetShaderLocation(post, "inScale");
     locPost.aoTex = GetShaderLocation(post, "aoTex");
+    locPost.aoDepthTex = GetShaderLocation(post, "aoDepthTex");
     locPost.depthTex = GetShaderLocation(post, "depthTex");
 
-    // sign SDF atlas on unit 7; multisampled near-pass depth on unit 8; facade sign char TBO on unit 9
-    int uAtlas = 7, uDepth = 8, uSign = 9, zero = 0;
+    // half-res R16F AO linear depth on unit 6; sign SDF atlas on unit 7; multisampled near-pass depth on unit 8; facade sign char TBO on unit 9
+    int uAoDepth = 6, uAtlas = 7, uDepth = 8, uSign = 9, zero = 0;
+    SetShaderValue(aoBlur, locAoBlurDepth, &uAoDepth, SHADER_UNIFORM_INT);
+    SetShaderValue(post, locPost.aoDepthTex, &uAoDepth, SHADER_UNIFORM_INT);
     SetShaderValue(ssao, locSsaoDepth, &uDepth, SHADER_UNIFORM_INT);
     SetShaderValue(post, locPost.depthTex, &uDepth, SHADER_UNIFORM_INT);
     SetShaderValue(citySign, locSignChars, &uSign, SHADER_UNIFORM_INT);
@@ -261,7 +265,7 @@ void Renderer::freeShadows() {
 
 void Renderer::ensureShadows() {
     // Low: 0 cascades; Medium: cascades 0 & 2; High: cascades 0, 1 & 2.
-    // Cascade 0 uses 24-bit 2048^2 depth; cascade 1 uses 16-bit 1024^2 (4x less fillrate); cascade 2 uses 16-bit 2048^2.
+    // Cascade 0 uses 16-bit 2048^2 depth (500 m range -> ~1.5 cm/step); cascade 1 uses 16-bit 1024^2; cascade 2 uses 16-bit 2048^2.
     bool want[MAXC] = {quality >= 1, quality >= 2, quality >= 1};
     for (int k = 0; k < MAXC; k++) {
         if (!want[k] && shTex[k]) {
@@ -270,13 +274,12 @@ void Renderer::ensureShadows() {
             glBindTexture(GL_TEXTURE_2D, 0);
             glDeleteTextures(1, &shTex[k]); shTex[k] = 0;
         } else if (want[k] && !shTex[k]) {
-            bool d16 = (k != 0);
             int sz = (k == 1) ? (shSize / 2) : shSize;
             glActiveTexture(GL_TEXTURE10 + k);
             glGenTextures(1, &shTex[k]);
             glBindTexture(GL_TEXTURE_2D, shTex[k]);
-            glTexImage2D(GL_TEXTURE_2D, 0, d16 ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24, sz, sz, 0,
-                         GL_DEPTH_COMPONENT, d16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, nullptr);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, sz, sz, 0,
+                         GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -328,7 +331,7 @@ void Renderer::freeTargets() {
     if (msDepthTex) glDeleteTextures(1, &msDepthTex);
     if (msDepthRbo) glDeleteRenderbuffers(1, &msDepthRbo);
     msFbo = msColor = msDepthTex = msDepthRbo = 0;
-    for (auto* t : {&scene, &postOut, &bloomA, &bloomB, &bloomD, &bloomE, &aoA, &aoB}) {
+    for (auto* t : {&scene, &postOut, &bloomA, &bloomB, &bloomD, &bloomE, &aoA, &aoB, &aoDepth}) {
         if (t->id) UnloadRenderTexture(*t);
         *t = {};
     }
@@ -337,13 +340,14 @@ void Renderer::freeTargets() {
     allocQuality = -1;
 }
 
-// A color-only target: RGBA8, RGBA16F, RG16F, or R11F_G11F_B10F
+// A color-only target: RGBA8, RGBA16F, RG16F, R16F, or R11F_G11F_B10F
 static RenderTexture2D makeTarget(int w, int h, unsigned internalFmt, bool linear) {
     RenderTexture2D t{};
     unsigned fmt = GL_RGBA, type = GL_UNSIGNED_BYTE;
     int rlFmt = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
     if (internalFmt == GL_RGBA16F) { fmt = GL_RGBA; type = GL_HALF_FLOAT; rlFmt = PIXELFORMAT_UNCOMPRESSED_R16G16B16A16; }
     else if (internalFmt == GL_RG16F) { fmt = GL_RG; type = GL_HALF_FLOAT; rlFmt = PIXELFORMAT_UNCOMPRESSED_R16G16B16A16; }
+    else if (internalFmt == GL_R16F) { fmt = GL_RED; type = GL_HALF_FLOAT; rlFmt = PIXELFORMAT_UNCOMPRESSED_R16G16B16A16; }
     else if (internalFmt == GL_R11F_G11F_B10F) { fmt = GL_RGB; type = GL_UNSIGNED_INT_10F_11F_11F_REV; rlFmt = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8; }
     glGenTextures(1, &t.texture.id);
     glBindTexture(GL_TEXTURE_2D, t.texture.id);
@@ -372,7 +376,8 @@ void Renderer::ensureTargets() {
     freeTargets();
     w = W; h = H;
     allocQuality = quality;
-    scene = makeTarget(w, h, hdr ? GL_RGBA16F : GL_RGBA8, true);
+    unsigned sceneFmt = hdr ? GL_R11F_G11F_B10F : GL_RGBA8;
+    scene = makeTarget(w, h, sceneFmt, true);
     // Scene-resolution graded output: runs POST_FS at scene res (saving 44-75% fragments on Retina)
     // and caches the tonemapped image for zero-cost pause/map/menu/unfocused redraws.
     postOut = makeTarget(w, h, GL_RGBA8, true);
@@ -381,7 +386,7 @@ void Renderer::ensureTargets() {
     if (msSamples > 1) {
         glGenRenderbuffers(1, &msColor);
         glBindRenderbuffer(GL_RENDERBUFFER, msColor);
-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, msSamples, hdr ? GL_RGBA16F : GL_RGBA8, w, h);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, msSamples, sceneFmt, w, h);
         // Multisampled depth texture (sample 0 read directly by SSAO and post bilateral upsample, avoiding dsTex + depth blit)
         glGenTextures(1, &msDepthTex);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
@@ -406,9 +411,15 @@ void Renderer::ensureTargets() {
         bloomE = makeTarget(std::max(1, w / 16), std::max(1, h / 16), GL_R11F_G11F_B10F, true);
     }
     if (quality == 2) {
-        // half-res AO (.r) + view depth (.g) + SSCS contact shadow (.b) in RGBA16F
-        aoA = makeTarget(std::max(1, w / 2), std::max(1, h / 2), GL_RGBA16F, false);
-        aoB = makeTarget(std::max(1, w / 2), std::max(1, h / 2), GL_RGBA16F, false);
+        // half-res AO (.r) + SSCS contact shadow (.g) + shaft mask (.a) in RGBA8, plus R16F linear depth
+        int aw = std::max(1, w / 2), ah = std::max(1, h / 2);
+        aoA = makeTarget(aw, ah, GL_RGBA8, false);
+        aoB = makeTarget(aw, ah, GL_RGBA8, false);
+        aoDepth = makeTarget(aw, ah, GL_R16F, false);
+        glBindFramebuffer(GL_FRAMEBUFFER, aoA.id);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, aoDepth.texture.id, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) TraceLog(LOG_WARNING, "SFSKATE: ao MRT target incomplete");
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 }
 
@@ -431,7 +442,7 @@ void Renderer::setLook(const Look& L) {
     lastNight = L.night;
     float golden = goldenCpu(L.sunDir.y, L.night);
     float misc[4] = {1.f / shSize, L.fogH, golden, L.marine};
-    // High writes linear HDR directly into RGBA16F (outScale = 1). Medium & Low write sqrt(col * outScale)
+    // High writes linear HDR directly into R11F_G11F_B10F (outScale = 1). Medium & Low write sqrt(col * outScale)
     // into RGBA8 so darks keep smooth precision and highlights keep 2.0-2.6x HDR headroom before tone mapping.
     outScale = hdr ? 1.f : (L.roll > 0.f ? 0.38f : 0.50f);
     Vector3 sunL = sunLin3(L.sunCol);
@@ -591,7 +602,7 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
             casc1Fwd = flat;
             casc1Sun = sunDir;
         }
-        float dist = (k == 0) ? 550.f : 1300.f;
+        float dist = (k == 0) ? 500.f : 1300.f;
         Vector3 c = Vector3Add(camPos, Vector3Scale(flat, ahead));
         c.y = camPos.y - 2.f;
         float tex = 2 * hf / sz;
@@ -835,15 +846,28 @@ void Renderer::ambientOcclusion(bool sunShafts) {
     glActiveTexture(GL_TEXTURE8);
     glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
     glActiveTexture(GL_TEXTURE0);
+    const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    const GLenum one[1] = {GL_COLOR_ATTACHMENT0};
+    glBindFramebuffer(GL_FRAMEBUFFER, aoA.id);
+    glDrawBuffers(2, both);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     blit(aoA, scene.texture, ssao);
+    glBindFramebuffer(GL_FRAMEBUFFER, aoA.id);
+    glDrawBuffers(1, one);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glActiveTexture(GL_TEXTURE8);
     glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, aoDepth.texture.id);
     glActiveTexture(GL_TEXTURE0);
     float dx[2] = {1.f / aoA.texture.width, 0}, dy[2] = {0, 1.f / aoA.texture.height};
     SetShaderValue(aoBlur, locAoBlurDir, dx, SHADER_UNIFORM_VEC2);
     blit(aoB, aoA.texture, aoBlur);
     SetShaderValue(aoBlur, locAoBlurDir, dy, SHADER_UNIFORM_VEC2);
     blit(aoA, aoB.texture, aoBlur);
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
     glEnable(GL_BLEND);
 }
 
@@ -884,6 +908,9 @@ void Renderer::present(const Grade& g) {
     SetShaderValue(post, locPost.inScale, &inScale, SHADER_UNIFORM_FLOAT);
     if (quality == 2 && aoA.texture.id) {
         SetShaderValueTexture(post, locPost.aoTex, aoA.texture);
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, aoDepth.texture.id);
+        glActiveTexture(GL_TEXTURE0);
     }
     if (quality >= 1 && msDepthTex) {
         glActiveTexture(GL_TEXTURE8);
@@ -894,6 +921,11 @@ void Renderer::present(const Grade& g) {
     DrawTexturePro(scene.texture, {0, 0, (float)w, -(float)h}, {0, 0, (float)w, (float)h}, {0, 0}, 0, WHITE);
     EndShaderMode();
     EndTextureMode();
+    if (quality == 2 && aoDepth.texture.id) {
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
     if (quality >= 1 && msDepthTex) {
         glActiveTexture(GL_TEXTURE8);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);

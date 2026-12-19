@@ -388,20 +388,26 @@ Texture2D World::loadMapTexture(bool peninsula) {
     float X1 = peninsula ? 3900.f : 4800.f, Z1 = peninsula ? 11000.f : 2600.f;
     float RES = peninsula ? 4.f : MAP_RES;
     int W = (int)((X1 - X0) / RES), H = (int)((Z1 - Z0) / RES);
-    BigVec<Color> px((size_t)W * H);
-    const char* name = peninsula ? "peninsula.bin" : "city.bin";
-    auto blocks = {worldCache::Block{px.data(), px.size() * sizeof(Color)}};
+    size_t nPx = (size_t)W * H;
+    BigVec<uint16_t> px565(nPx);
+    const char* name = peninsula ? "peninsula565.bin" : "city565.bin";
+    auto blocks = {worldCache::Block{px565.data(), px565.size() * sizeof(uint16_t)}};
     // The raw heightfield can differ outside the visible ground mesh.
     if (!hfCompacted || !worldCache::read(name, blocks)) {
+        BigVec<Color> px(nPx);
         renderMapPixels(px.data(), W, H, X0, Z0, RES);
+        for (size_t i = 0; i < nPx; i++) {
+            const Color& c = px[i];
+            px565[i] = (uint16_t)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+        }
         if (hfCompacted) worldCache::write(name, blocks);
     } else TraceLog(LOG_INFO, "SFSKATE: map cache hit %s", name);
     Image img{};
-    img.data = px.data();
+    img.data = px565.data();
     img.width = W;
     img.height = H;
     img.mipmaps = 1;
-    img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    img.format = PIXELFORMAT_UNCOMPRESSED_R5G6B5;
     return LoadTextureFromImage(img);
 }
 

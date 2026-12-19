@@ -3,7 +3,7 @@
 #include "shaders_materials.h"
 
 // ---------------------------------------------------------------- city shader
-// Static chunks bring 4-byte QB (octahedral snorm8x2 normal + fp16 ground height) and material code in color alpha.
+// Static chunks bring 3-byte QB (octahedral snorm8x2 normal + unorm8 ground height, 255 = NRM_EXPLICIT) and material code in color alpha.
 // Built for FAR 0/1 and SIGN 0/1 (SIGN 1 renders 1-quad-per-sign multi-style SDF facade lettering).
 static const char* CITY_VS =
 R"(
@@ -63,7 +63,10 @@ void main() {
     vec3 nrm = vertexNormal.xyz;
     bool isGiven = vertexNormal.w > 0.5;
     float hGnd = vertexTexCoord.x;
-    if (instOn == 2) {
+    if (instOn == 3) {
+        vCol = vec4(vertexTexCoord.y > 0.0 ? instCol.rgb * vertexTexCoord.y : vertexColor.rgb, instCol.a);
+        hGnd = 100.0;
+    } else if (instOn == 2) {
         vCol = vec4(vertexTexCoord.y > 0.0 ? instCol.rgb * vertexTexCoord.y : vertexColor.rgb, vertexColor.a);
         hGnd = vertexTexCoord.x * length(instRow1.xyz);
         if (!isGiven) {
@@ -82,7 +85,7 @@ void main() {
         if (tl > 1e-6) nrm = tn / tl;
         isGiven = true;
         hGnd = 100.0;
-    } else if (chunkOrg.w >= 0.5) {
+    } else if (chunkOrg.w > 0.0) {
         vCol = vertexColor;
         vec2 e = clamp(vertexNormal.xy, -1.0, 1.0);
         vec3 v = vec3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
@@ -91,8 +94,8 @@ void main() {
             v.xz = (1.0 - abs(v.zx)) * s;
         }
         nrm = normalize(v);
-        isGiven = (vertexTexCoord.x < -500.0);
-        hGnd = isGiven ? 100.0 : vertexTexCoord.x;
+        isGiven = (vertexTexCoord.x > 0.998);
+        hGnd = isGiven ? 100.0 : vertexTexCoord.x * (255.0 / 40.0);
     } else {
         vCol = vertexColor;
     }

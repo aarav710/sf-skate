@@ -77,8 +77,8 @@ void testCore() {
             RNG a(1), q(1);
             a.s = q.s = l.rng;
             MeshBuilder m;
-            m.leafCloud(l.c, l.rad, l.count, l.len, l.width, l.base, a, l.withCore, l.autumn);
-            MeshBuilder::skipLeafCloud(l.count, l.autumn, q);
+            m.leafCloud(l.c, l.rad(), l.count, l.len(), l.width(), l.base, a, l.withCore(), l.autumn());
+            MeshBuilder::skipLeafCloud(l.count, l.autumn(), q);
             rngBad += a.s != q.s;
         }
         snprintf(b, sizeof b, "%zu/%zu cells identical (%zu with leaves), %zu canopies, %zu pieces, %.1fM verts, est %zu off, %zu big, rng %zu off",

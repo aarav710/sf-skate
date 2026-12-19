@@ -207,7 +207,7 @@ struct App {
     }
 
     void teleportTo(int idx, const char* subtitle, bool unpause) {
-        W.updateFarSouth(W.spots[idx].pos.z, W.spots[idx].pos.z > 2400.f);
+        W.updateRegions(W.spots[idx].pos, W.spots[idx].pos.z > 2400.f);
         leaveVehicles();
         P.spawn(W.spots[idx].pos, W.spots[idx].yaw);
         snapCameraAndFx(P.pos, P.yaw);
@@ -573,7 +573,7 @@ struct App {
                 if (k == 1 && !R.casc1Dirty) continue;
                 R.beginCascade(k);
                 bool farCasc = (k > 0), coarseFoliage = (k > 0 || nc == 1);
-                float zFar = (k == 0) ? 1100.f : 2600.f;
+                float zFar = (k == 0) ? 1000.f : 2600.f;
                 W.drawCasters(R.lightView[k], R.half[k], zFar, R.depth, farCasc, coarseFoliage);
                 inst::drawStaticCasters(W, R.lightView[k], R.half[k], zFar, R.depth, farCasc, coarseFoliage);
                 BeginShaderMode(R.depth);
@@ -892,7 +892,7 @@ struct App {
             bool wasCompacted = W.hfCompacted;
             W.pumpBackgroundUpload(title ? 0.02 : 0.004);
             if (!wasCompacted && W.hfCompacted) releaseMallocPages();
-            W.updateFarSouth(CAM.cam.position.z, ride.on);
+            W.updateRegions(CAM.cam.position, ride.on);
             auto rooms = W.updateInteriors(CAM.cam.position, 1.5e-3);
             double leafBudget = std::clamp(.003 - rooms.ms * .001, .0005, .0015);
             at.onStreamStats(rooms, W.updateFoliage(CAM.cam.position, P.pos, leafBudget));

@@ -20,12 +20,10 @@ inline void emitLeafCloudFast(MeshBuilder& m, Vector3 c, Vector3 rad, int count,
         m.leafCloud(c, rad, count, len, width, base, lr, withCore, 0.f);
         return;
     }
-    if (m.leafSrc) {
-        m.leafSrc->push_back({c, rad, len, width, 0.f, base, seed, (uint16_t)count, withCore});
-    }
+    LeafSrc src = LeafSrc::make(c, rad, len, width, 0.f, base, seed, (uint16_t)count, withCore);
+    if (m.leafSrc) m.leafSrc->push_back(src);
     if (m.detailB && m.detailB != &m) {
-        RNG lr(1); lr.s = seed;
-        m.detailB->leafCloud(c, rad, count, len, width, base, lr, withCore, 0.f);
+        m.detailB->leafCloud(src);
     }
 }
 

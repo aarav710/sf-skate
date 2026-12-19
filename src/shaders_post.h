@@ -349,7 +349,7 @@ void main() {
 // ---------------------------------------------------------------- dual-radius ambient occlusion + SSCS (High)
 // Half-res from multisampled near-pass depth (sample 0): 1-texel normal reconstruction, 5 tight near taps (R=0.75 m),
 // 5 wider architectural taps (R=2.8 m), plus 6-step short-range screen-space contact shadows (0.02..0.35 m thickness).
-// Out: r = AO, g = view depth, b = contact shadow (RGBA16F).
+// Out: loc 0 RGBA8 (r = AO, g = contact shadow, b = 1, a = shaftMask/255), loc 1 R16F (r = view depth).
 static const char* SSAO_FS = R"(#version 330
 in vec2 fragTexCoord;
 uniform sampler2DMS depthMS;  // multisampled near-pass depth, full size (sample 0)
@@ -357,7 +357,8 @@ uniform bool makeShaftMask;
 uniform vec4 proj;            // tan(fovy / 2) * aspect, tan(fovy / 2), near, far
 uniform vec2 texel;           // one full-size texel
 uniform vec4 sunV;            // sunDir in camera view space (xyz), SSCS strength (w: 0 at night/fog/rain)
-out vec4 finalColor;
+layout(location = 0) out vec4 outAO;
+layout(location = 1) out float outDepth;
 float linz(float d) { float z = d * 2.0 - 1.0; return 2.0 * proj.z * proj.w / (proj.w + proj.z - z * (proj.w - proj.z)); }
 vec3 viewPos(vec2 uv) {
     ivec2 sz = textureSize(depthMS);
@@ -369,8 +370,7 @@ void main() {
     ivec2 sz = textureSize(depthMS);
     ivec2 p0 = clamp(ivec2(floor(fragTexCoord * vec2(sz))), ivec2(0), sz - 1);
     float d = texelFetch(depthMS, p0, 0).r;
-    // Pack four full-resolution visibility tests in the unused AO alpha.
-    // Every mask from 0 to 15 is exact in the half-float target.
+    // Pack four full-resolution visibility tests in the RGBA8 alpha byte (exact 0..15).
     float mask = 0.0;
     if (makeShaftMask) {
         ivec2 p = ivec2(gl_FragCoord.xy) * 2;
@@ -379,15 +379,15 @@ void main() {
                               texelFetch(depthMS, p + ivec2(1,0), 0).r,
                               texelFetch(depthMS, p + ivec2(0,1), 0).r,
                               texelFetch(depthMS, p + 1, 0).r);
-            mask = dot(vec4(greaterThan(depths, vec4(.9999))), vec4(1,2,4,8));
+            mask = dot(vec4(greaterThan(depths, vec4(.9999))), vec4(1,2,4,8)) * (1.0 / 255.0);
         }
     }
-    if (d > 0.99999) { finalColor = vec4(1.0, 1e4, 1.0, mask); return; }
+    if (d > 0.99999) { outAO = vec4(1.0, 1.0, 1.0, mask); outDepth = 1e4; return; }
     vec2 uv = (vec2(p0) + 0.5) * texel;
     vec3 P = vec3((uv * 2.0 - 1.0) * proj.xy, -1.0) * linz(d);
     float z = -P.z;
     // Both AO and contact shadows have faded completely by this depth.
-    if (z >= 190.0) { finalColor = vec4(1.0, z, 1.0, mask); return; }
+    if (z >= 190.0) { outAO = vec4(1.0, 1.0, 1.0, mask); outDepth = z; return; }
     // 1-texel normal reconstruction step for crisp curb/skater/rail edges (explicit screen-border guard avoids 0/0 NaN)
     vec2 ex = vec2(texel.x, 0.0), ey = vec2(0.0, texel.y);
     vec3 a = viewPos(uv + ex) - P, b = P - viewPos(uv - ex);
@@ -450,34 +450,41 @@ void main() {
         float fade = (1.0 - smoothstep(28.0, 45.0, z)) * sunV.w;
         cs = mix(0.55, 1.0, 1.0 - hit * fade);
     }
-    finalColor = vec4(ao, z, cs, mask);
+    outAO = vec4(ao, cs, 1.0, mask);
+    outDepth = z;
 })";
 
-// separable bilateral blur for AO (.r) and SSCS (.b) that stops cleanly at depth edges (.g)
+// separable bilateral blur for AO (.r) and SSCS (.g) that stops cleanly at R16F depth edges (aoDepthTex.r)
 static const char* AOBLUR_FS = R"(#version 330
 in vec2 fragTexCoord;
 uniform sampler2D texture0;
+uniform sampler2D aoDepthTex;
 uniform vec2 dir;
 out vec4 finalColor;
 void main() {
     vec4 c = texture(texture0, fragTexCoord);
-    if (c.g >= 190.0) { finalColor = c; return; }
-    vec2 sum = c.rb;
+    float cz = texture(aoDepthTex, fragTexCoord).r;
+    if (cz >= 190.0) { finalColor = c; return; }
+    vec2 sum = c.rg;
     float ws = 1.0;
-    float falloff = -1.0 / (0.03 * c.g + 0.05);
+    float falloff = -1.0 / (0.03 * cz + 0.05);
     const vec3 weights = vec3(.88249690, .60653066, .32465247);
     for (int i = 1; i <= 3; i++) {
-        vec3 a = texture(texture0, fragTexCoord + dir * float(i)).rgb;
-        vec3 b = texture(texture0, fragTexCoord - dir * float(i)).rgb;
-        vec2 w = weights[i-1] * exp(abs(vec2(a.g, b.g) - c.g) * falloff);
-        sum += a.rb * w.x + b.rb * w.y;
+        vec2 uvp = fragTexCoord + dir * float(i);
+        vec2 uvm = fragTexCoord - dir * float(i);
+        vec2 a = texture(texture0, uvp).rg;
+        vec2 b = texture(texture0, uvm).rg;
+        float az = texture(aoDepthTex, uvp).r;
+        float bz = texture(aoDepthTex, uvm).r;
+        vec2 w = weights[i-1] * exp(abs(vec2(az, bz) - cz) * falloff);
+        sum += a * w.x + b * w.y;
         ws += w.x + w.y;
     }
-    finalColor = vec4(sum.x / ws, c.g, sum.y / ws, c.a);
+    finalColor = vec4(sum / ws, 1.0, c.a);
 })";
 
 // ---------------------------------------------------------------- 4-level Karis/Tent bloom pyramid & post
-// Extract bright bloom-masked pixels into linear HDR half-res (with Karis firefly suppression)
+// Extract bright HDR pixels (soft luminance knee on High for R11F_G11F_B10F, alpha mask on Medium)
 static const char* EXTRACT_FS = R"(#version 330
 in vec2 fragTexCoord;
 uniform sampler2D texture0;
@@ -489,10 +496,22 @@ vec3 decodeIn(vec3 c) { return hdrOn > 0.5 ? max(c, vec3(0.0)) : max(c, vec3(0.0
 void main() {
     vec3 s = vec3(0.0);
     float ws = 0.0;
+    const float thresh = 1.05;
+    const float knee = 0.40;
     for (int i = 0; i < 4; i++) {
         vec2 o = vec2((i & 1) == 0 ? -0.5 : 0.5, i < 2 ? -0.5 : 0.5) * texel;
         vec4 c = texture(texture0, fragTexCoord + o);
-        vec3 lin = min(decodeIn(c.rgb), vec3(4.5)) * (1.0 - c.a);
+        vec3 dec = min(decodeIn(c.rgb), vec3(4.5));
+        float lum = dot(dec, vec3(0.2126, 0.7152, 0.0722));
+        vec3 lin;
+        if (hdrOn > 0.5) {
+            float soft = clamp(lum - thresh + knee, 0.0, 2.0 * knee);
+            soft = soft * soft / (4.0 * knee);
+            float contrib = max(soft, lum - thresh) / max(lum, 1e-4);
+            lin = dec * clamp(contrib, 0.0, 1.0);
+        } else {
+            lin = dec * (1.0 - c.a);
+        }
         float w = 1.0 / (1.0 + dot(lin, vec3(0.2126, 0.7152, 0.0722)));
         s += lin * w;
         ws += w;
@@ -576,7 +595,8 @@ uniform vec3 lift;
 uniform vec4 params;   // saturation, contrast, bloom, vignette
 uniform float blur;    // radial speed blur
 uniform float sharpness;
-uniform sampler2D aoTex;      // half size: AO (.r), view depth (.g), SSCS (.b)
+uniform sampler2D aoTex;      // half size RGBA8: AO (.r), SSCS (.g), shaft mask/255 (.a)
+uniform sampler2D aoDepthTex; // half size R16F: linear view depth (.r)
 uniform sampler2DMS depthTex; // full size multisampled depth of the near pass (sample 0)
 uniform vec4 aoInfo;          // on, near, far, -
 uniform vec2 aoTexel;
@@ -606,10 +626,12 @@ vec2 aoAt(vec2 uv) {
     float falloff = -1.0 / (0.02 * z + 0.05);
     for (int i = 0; i < 4; i++) {
         vec2 o = vec2(float(i & 1), float(i >> 1));
-        vec3 a = texture(aoTex, b0 + o * aoTexel).rgb;
-        float w = (o.x > 0.5 ? f.x : 1.0 - f.x) * (o.y > 0.5 ? f.y : 1.0 - f.y) * exp(abs(a.g - z) * falloff) + 1e-4;
+        vec2 suv = b0 + o * aoTexel;
+        vec2 a = texture(aoTex, suv).rg;
+        float az = texture(aoDepthTex, suv).r;
+        float w = (o.x > 0.5 ? f.x : 1.0 - f.x) * (o.y > 0.5 ? f.y : 1.0 - f.y) * exp(abs(az - z) * falloff) + 1e-4;
         sAO += a.r * w;
-        sCS += a.b * w;
+        sCS += a.g * w;
         ws += w;
     }
     return vec2(sAO / ws, sCS / ws);
@@ -673,12 +695,13 @@ void main() {
     }
 
     // Multi-bounce colored AO + short-range contact shadows (SSCS) in linear space
-    if (aoInfo.x > 0.5 && c0.a > 0.0) {
+    if (aoInfo.x > 0.5 && (hdrOn > 0.5 || c0.a > 0.0)) {
         vec2 aocs = aoAt(uv);
         float lumLin = dot(c, vec3(0.2126, 0.7152, 0.0722));
         vec3 albEst = clamp(c / (max(c.r, max(c.g, c.b)) + 0.25), 0.05, 0.85);
         vec3 aoRGB = multiBounceAO(aocs.x, albEst);
-        float aoWeight = c0.a * (1.0 - smoothstep(1.2, 3.2, lumLin) * 0.45);
+        float baseW = hdrOn > 0.5 ? 1.0 : c0.a;
+        float aoWeight = baseW * (1.0 - smoothstep(hdrOn > 0.5 ? 0.95 : 1.2, hdrOn > 0.5 ? 2.6 : 3.2, lumLin) * (hdrOn > 0.5 ? 0.55 : 0.45));
         c *= mix(vec3(1.0), aoRGB * aocs.y, aoWeight);
     }
 
@@ -707,7 +730,7 @@ void main() {
                 // outside the packed region, so read those pixels directly.
                 bool openRay;
                 if (aoInfo.x > .5 && all(lessThan(dp / 2, dsz / 2))) {
-                    int mask = int(texelFetch(aoTex, dp / 2, 0).a);
+                    int mask = int(texelFetch(aoTex, dp / 2, 0).a * 255.0 + 0.5);
                     openRay = (mask & (1 << ((dp.x & 1) + 2 * (dp.y & 1)))) != 0;
                 } else openRay = texelFetch(depthTex, dp, 0).r > .9999;
                 if (openRay) {

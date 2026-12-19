@@ -668,7 +668,7 @@ void World::buildHeightfield() {
 // The ground is drawn as 10 m triangles (see buildTerrainMesh), coarser than the 4 m heightfield.
 // Alcatraz gets its own 4 m ground mesh. Each region matches GROUND_MESH_REGIONS in world_internal.h.
 float World::terrain(float x, float z) const {
-    const HeightPatch* compact[3] = {&hfAz, &hf10, &hf2_10};
+    const CompactHeightPatch* compact[3] = {&hfAz, &hf10, &hf2_10};
     for (int r = 0; r < 3; r++) {
         const GroundMeshRegion& rg = GROUND_MESH_REGIONS[r];
         if (!rg.contains(x, z)) continue;
@@ -704,7 +704,7 @@ float World::terrainRaw(float x, float z) const {
 
 void World::compactHeightfields() {
     if (hfCompacted || hf.empty()) return;
-    HeightPatch* dst[3] = {&hfAz, &hf10, &hf2_10};
+    CompactHeightPatch* dst[3] = {&hfAz, &hf10, &hf2_10};
     auto rawFn = [&](float x, float z) { return terrainRawInline(*this, x, z); };
     for (int r = 0; r < 3; r++) {
         const GroundMeshRegion& rg = GROUND_MESH_REGIONS[r];

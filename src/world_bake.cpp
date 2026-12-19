@@ -259,24 +259,13 @@ static void bakeVerts(const World& w, const MeshBuilder& b, BakeScratch& sc, Vec
     }
 }
 
-static inline uint16_t toHalf(float f) {   // exact IEEE-754 round-to-nearest-even; tiny values flush to zero, huge ones clamp
-    uint32_t u;
-    memcpy(&u, &f, 4);
-    uint32_t sign = (u >> 16) & 0x8000u;
-    uint32_t mag = u & 0x7fffffffu;
-    if (mag < 0x38800000u) return (uint16_t)sign;              // < 2^-14 (6.1035e-5)
-    if (mag >= 0x477fe000u) return (uint16_t)(sign | 0x7bffu); // >= 65504.0
-    uint32_t r = ((mag - 0x38000000u) + 0xfffu + ((mag >> 13) & 1u)) >> 13;
-    return (uint16_t)(sign | r);
-}
-
 template <class V> static inline uint64_t hashVert(const V& v) {
-    static_assert(sizeof(V) == 16 || sizeof(V) == 24, "QV or FV");
+    static_assert(sizeof(V) == 14 || sizeof(V) == 24, "QV or FV");
     uint64_t h = 0x9E3779B97F4A7C15ull;
-    if constexpr (sizeof(V) == 16) {
-        uint64_t w0, w1;
+    if constexpr (sizeof(V) == 14) {
+        uint64_t w0, w1 = 0;
         memcpy(&w0, (const char*)&v, 8);
-        memcpy(&w1, (const char*)&v + 8, 8);
+        memcpy(&w1, (const char*)&v + 8, 5);
         h = (h ^ w0) * 0xff51afd7ed558ccdull; h ^= h >> 31;
         h = (h ^ w1) * 0xff51afd7ed558ccdull; h ^= h >> 31;
     } else {
@@ -292,11 +281,11 @@ template <class V> static inline uint64_t hashVert(const V& v) {
 }
 
 template <class V> static inline bool eqVert(const V& a, const V& b) {
-    static_assert(sizeof(V) == 16 || sizeof(V) == 24, "QV or FV");
-    if constexpr (sizeof(V) == 16) {
-        uint64_t a0, a1, b0, b1;
+    static_assert(sizeof(V) == 14 || sizeof(V) == 24, "QV or FV");
+    if constexpr (sizeof(V) == 14) {
+        uint64_t a0, b0, a1 = 0, b1 = 0;
         memcpy(&a0, (const char*)&a, 8); memcpy(&b0, (const char*)&b, 8);
-        memcpy(&a1, (const char*)&a + 8, 8); memcpy(&b1, (const char*)&b + 8, 8);
+        memcpy(&a1, (const char*)&a + 8, 5); memcpy(&b1, (const char*)&b + 8, 5);
         return ((a0 ^ b0) | (a1 ^ b1)) == 0;
     } else {
         uint64_t a0, a1, a2, b0, b1, b2;
@@ -396,11 +385,11 @@ void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& outs, BakeSc
     mb.release();
     const BigVec<GVert>& g = sc.g;
     if (g.empty()) return;
-    long ox = lroundf(floorf(mn.x * 1024.f)), oy = lroundf(floorf(mn.y * 1024.f)), oz = lroundf(floorf(mn.z * 1024.f));
+    long ox = lroundf(floorf(mn.x * 128.f)), oy = lroundf(floorf(mn.y * 128.f)), oz = lroundf(floorf(mn.z * 128.f));
     float orgX = ox * QS, orgY = oy * QS, orgZ = oz * QS;
-    bool packed = (mx.x - orgX) * 1024.f + 0.5f < (float)(QXZ_MAX + 1) &&
-                  (mx.y - orgY) * 1024.f + 0.5f < (float)(QY_MAX + 1) &&
-                  (mx.z - orgZ) * 1024.f + 0.5f < (float)(QXZ_MAX + 1);
+    bool packed = (mx.x - orgX) * 128.f + 0.5f < (float)(Q_MAX + 1) &&
+                  (mx.y - orgY) * 128.f + 0.5f < (float)(Q_MAX + 1) &&
+                  (mx.z - orgZ) * 128.f + 0.5f < (float)(Q_MAX + 1);
     const GVert* gp = g.data();
     if (packed) {
         constexpr size_t MAX_SUB_VERTS = 65532;
@@ -419,7 +408,7 @@ void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& outs, BakeSc
             Baked& out = outs.back();
             out.ch.mn = sMn;
             out.ch.mx = sMx;
-            out.ch.org = {orgX, orgY, orgZ, 1};
+            out.ch.org = {orgX, orgY, orgZ, QS};
             out.ch.packed = true;
             out.ch.idx32 = false;
             out.in = sc.idx.size();
@@ -444,14 +433,21 @@ void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& outs, BakeSc
         };
 
         auto packQV = [&](const GVert& q, QV& v) {
-            uint32_t x = (uint32_t)((q.x - orgX) * 1024.f + 0.5f);
-            uint32_t y = (uint32_t)((q.y - orgY) * 1024.f + 0.5f);
-            uint32_t z = (uint32_t)((q.z - orgZ) * 1024.f + 0.5f);
-            v.a.p[0] = x | (y & 0x7ffu) << 21;
-            v.a.p[1] = z | (y >> 11) << 21;
+            v = {};
+            uint32_t x = (uint32_t)((q.x - orgX) * 128.f + 0.5f);
+            uint32_t y = (uint32_t)((q.y - orgY) * 128.f + 0.5f);
+            uint32_t z = (uint32_t)((q.z - orgZ) * 128.f + 0.5f);
+            v.a.p[0] = (uint16_t)std::min<uint32_t>(x, Q_MAX);
+            v.a.p[1] = (uint16_t)std::min<uint32_t>(y, Q_MAX);
+            v.a.p[2] = (uint16_t)std::min<uint32_t>(z, Q_MAX);
             memcpy(v.a.c, q.c, 4);
             encodeOct(q.n, v.b.oct);
-            v.b.h = (q.n[3] == NRM_EXPLICIT) ? HALF_EXPLICIT_SENTINEL : toHalf(std::max(q.y - q.gy, -450.f));
+            if (q.n[3] == NRM_EXPLICIT) {
+                v.b.h = U8_EXPLICIT_SENTINEL;
+            } else {
+                float hg = std::clamp(q.y - q.gy, 0.f, H_MAX);
+                v.b.h = (uint8_t)std::clamp((int)lroundf(hg * 40.f), 0, 254);
+            }
         };
 
         for (size_t t = 0; t < nTris; t++) {
@@ -516,20 +512,20 @@ void bakeChunkSingle(const World& w, MeshBuilder& mb, Baked& out, BakeScratch& s
 }
 
 // locations raylib binds by name: 0 vertexPosition, 1 vertexTexCoord (height above ground here), 2 vertexNormal,
-// 3 vertexColor; the shaders take a packed position at 10 (PACKED_LOC). Packed chunks bind 4-byte QB (oct snorm8x2
-// at loc 2 + fp16 height at loc 1) on a single shared VAO used for both near and far passes.
+// 3 vertexColor; the shaders take a packed u16x3 position at 10 (PACKED_LOC). Packed chunks bind 3-byte QB (oct snorm8x2
+// at loc 2 + unorm8 height at loc 1) on a single shared VAO used for both near and far passes.
 void setupPackedVao(unsigned& vao, unsigned vboA, unsigned vboB, unsigned ebo) {
     if (!vao) vao = rlLoadVertexArray();
     rlEnableVertexArray(vao);
     rlEnableVertexBuffer(vboA);
-    glVertexAttribIPointer(PACKED_LOC, 2, GL_UNSIGNED_INT, sizeof(QA), nullptr);
+    glVertexAttribIPointer(PACKED_LOC, 3, GL_UNSIGNED_SHORT, sizeof(QA), nullptr);
     glEnableVertexAttribArray(PACKED_LOC);
-    rlSetVertexAttribute(3, 4, GL_UNSIGNED_BYTE, true, sizeof(QA), 8);
+    rlSetVertexAttribute(3, 4, GL_UNSIGNED_BYTE, true, sizeof(QA), 6);
     rlEnableVertexAttribute(3);
     rlEnableVertexBuffer(vboB);
     rlSetVertexAttribute(2, 2, GL_BYTE, true, sizeof(QB), 0);
     rlEnableVertexAttribute(2);
-    rlSetVertexAttribute(1, 1, GL_HALF_FLOAT, false, sizeof(QB), 2);
+    rlSetVertexAttribute(1, 1, GL_UNSIGNED_BYTE, true, sizeof(QB), 2);
     rlEnableVertexAttribute(1);
     rlEnableVertexBufferElement(ebo);
     rlDisableVertexArray();

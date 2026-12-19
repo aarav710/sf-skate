@@ -99,21 +99,33 @@ struct StaticCell {
     std::vector<BatchSpan> spans;
 };
 
+// Compact 16-byte axis-aligned canopy blob instance (vs 52 B full 3x4 Inst matrix).
+// pos: u16x3 normalized over cell [mn, mn + span]; rad: u16x3 normalized over [0, 64 m]; col: RGBA (a = M_FOLIAGE).
+struct BlobInst {
+    uint16_t px, py, pz;
+    uint16_t rx, ry, rz;
+    unsigned char r, g, b, a;
+};
+static_assert(sizeof(BlobInst) == 16, "compact BlobInst");
+
 struct FarBlobCell {
     int fol = -1;
     Vector2 c0{}, c1{};
     Vector3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
+    float span = 1.f;
     int firstInst = 0;
     int count = 0;
 };
 
 struct StaticState {
     unsigned vao = 0, vbo = 0, ibo = 0;
+    unsigned blobVao = 0, blobIbo = 0;
     PrefabTable tbl;
     std::vector<StaticCell> cells;
     std::vector<FarBlobCell> farBlobs;
     std::vector<std::pair<float, const StaticCell*>> visCells;
     UniformLocCache<4> instOnCache;
+    UniformLocCache<4> orgCache;
     bool ready = false;
 } gStatic;
 
@@ -150,6 +162,14 @@ static inline int staticCellKey(float x, float z) {
 
 static int getInstOnLoc(const Shader& s) {
     return gStatic.instOnCache.get(s.id, [](unsigned id) { return glGetUniformLocation(id, "instOn"); });
+}
+static int getOrgLoc(const Shader& s) {
+    return gStatic.orgCache.get(s.id, [](unsigned id) { return glGetUniformLocation(id, "chunkOrg"); });
+}
+static void bindBlobAttribsBytes(size_t baseByte) {
+    glVertexAttribPointer(11, 3, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(BlobInst), (void*)(baseByte + offsetof(BlobInst, px)));
+    glVertexAttribPointer(12, 3, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(BlobInst), (void*)(baseByte + offsetof(BlobInst, rx)));
+    glVertexAttribPointer(14, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(BlobInst), (void*)(baseByte + offsetof(BlobInst, r)));
 }
 
 } // namespace
@@ -273,7 +293,10 @@ void freeStatic() {
     if (gStatic.vao) glDeleteVertexArrays(1, &gStatic.vao);
     if (gStatic.vbo) glDeleteBuffers(1, &gStatic.vbo);
     if (gStatic.ibo) glDeleteBuffers(1, &gStatic.ibo);
+    if (gStatic.blobVao) glDeleteVertexArrays(1, &gStatic.blobVao);
+    if (gStatic.blobIbo) glDeleteBuffers(1, &gStatic.blobIbo);
     gStatic.vao = gStatic.vbo = gStatic.ibo = 0;
+    gStatic.blobVao = gStatic.blobIbo = 0;
     gStatic.tbl.prefabs.clear();
     gStatic.cells.clear();
     gStatic.farBlobs.clear();
@@ -311,9 +334,9 @@ void uploadStatic(World& w) {
         tc.byPref[pid].push_back(propToInst(p));
     }
 
-    size_t totalInst = w.staticProps.size() + w.leafSrcs.size();
+    size_t nProps = w.staticProps.size();
     BigVec<Inst> allInst;
-    allInst.reserve(totalInst);
+    allInst.reserve(nProps);
 
     gStatic.cells.reserve(cellMap.size());
     for (auto& kv : cellMap) {
@@ -334,8 +357,16 @@ void uploadStatic(World& w) {
     }
     cellMap.clear();
 
+    BigVec<BlobInst> allBlobs;
     if (!w.folCells.empty()) {
+        allBlobs.reserve(w.leafSrcs.size());
         gStatic.farBlobs.reserve(w.folCells.size());
+        auto packPos = [](float v, float mn, float invSpan) -> uint16_t {
+            return (uint16_t)std::clamp((long)lroundf((v - mn) * invSpan * 65535.f), 0l, 65535l);
+        };
+        auto packRad = [](float r) -> uint16_t {
+            return (uint16_t)std::clamp((long)lroundf(r * (65535.f / 64.f)), 0l, 65535l);
+        };
         for (int ci = 0; ci < (int)w.folCells.size(); ci++) {
             const FoliageCell& fc = w.folCells[ci];
             if (fc.s1 <= fc.s0) continue;
@@ -343,62 +374,100 @@ void uploadStatic(World& w) {
             fb.fol = ci;
             fb.c0 = fc.c0;
             fb.c1 = fc.c1;
-            fb.firstInst = (int)allInst.size();
+            fb.firstInst = (int)allBlobs.size();
             fb.count = fc.s1 - fc.s0;
+            Vector3 cMn{1e9f, 1e9f, 1e9f}, cMx{-1e9f, -1e9f, -1e9f};
             for (int si = fc.s0; si < fc.s1; si++) {
                 const LeafSrc& s = w.leafSrcs[si];
-                float rx = s.rad.x * 0.88f, ry = s.rad.y * 0.88f, rz = s.rad.z * 0.88f;
+                Vector3 rad = s.rad();
+                float rx = rad.x * 0.88f, ry = rad.y * 0.88f, rz = rad.z * 0.88f;
                 fb.mn.x = std::min(fb.mn.x, s.c.x - rx); fb.mx.x = std::max(fb.mx.x, s.c.x + rx);
                 fb.mn.y = std::min(fb.mn.y, s.c.y - 0.8f * ry); fb.mx.y = std::max(fb.mx.y, s.c.y + ry);
                 fb.mn.z = std::min(fb.mn.z, s.c.z - rz); fb.mx.z = std::max(fb.mx.z, s.c.z + rz);
-                Inst in{};
-                in.r[0] = rx; in.r[3] = s.c.x;
-                in.r[5] = ry; in.r[7] = s.c.y;
-                in.r[10] = rz; in.r[11] = s.c.z;
-                in.c[0] = s.base.r; in.c[1] = s.base.g; in.c[2] = s.base.b; in.c[3] = M_FOLIAGE;
-                allInst.push_back(in);
+                cMn.x = std::min(cMn.x, s.c.x); cMx.x = std::max(cMx.x, s.c.x);
+                cMn.y = std::min(cMn.y, s.c.y); cMx.y = std::max(cMx.y, s.c.y);
+                cMn.z = std::min(cMn.z, s.c.z); cMx.z = std::max(cMx.z, s.c.z);
+            }
+            fb.span = std::max({cMx.x - cMn.x, cMx.y - cMn.y, cMx.z - cMn.z, 1.f});
+            fb.mn = {std::min(fb.mn.x, cMn.x), std::min(fb.mn.y, cMn.y), std::min(fb.mn.z, cMn.z)};
+            // Ensure normalized offset covers [fb.mn, fb.mn + fb.span] for every center in the cell.
+            fb.span = std::max({cMx.x - fb.mn.x, cMx.y - fb.mn.y, cMx.z - fb.mn.z, 1.f});
+            float invSpan = 1.f / fb.span;
+            for (int si = fc.s0; si < fc.s1; si++) {
+                const LeafSrc& s = w.leafSrcs[si];
+                Vector3 rad = s.rad();
+                BlobInst bi{};
+                bi.px = packPos(s.c.x, fb.mn.x, invSpan);
+                bi.py = packPos(s.c.y, fb.mn.y, invSpan);
+                bi.pz = packPos(s.c.z, fb.mn.z, invSpan);
+                bi.rx = packRad(rad.x * 0.88f);
+                bi.ry = packRad(rad.y * 0.88f);
+                bi.rz = packRad(rad.z * 0.88f);
+                bi.r = s.base.r; bi.g = s.base.g; bi.b = s.base.b; bi.a = M_FOLIAGE;
+                allBlobs.push_back(bi);
             }
             gStatic.farBlobs.push_back(fb);
         }
     }
 
-    size_t nProps = w.staticProps.size();
     std::vector<StaticPropInst>().swap(w.staticProps);
 
-    if (allInst.empty() || verts.empty()) return;
-
-    glGenVertexArrays(1, &gStatic.vao);
-    glBindVertexArray(gStatic.vao);
+    if ((allInst.empty() && allBlobs.empty()) || verts.empty()) return;
 
     glGenBuffers(1, &gStatic.vbo);
     glBindBuffer(GL_ARRAY_BUFFER, gStatic.vbo);
     glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(PrefVert), verts.data(), GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(PrefVert), (void*)offsetof(PrefVert, px));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(PrefVert), (void*)offsetof(PrefVert, hGround));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 4, GL_BYTE, GL_TRUE, sizeof(PrefVert), (void*)offsetof(PrefVert, nx));
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(PrefVert), (void*)offsetof(PrefVert, r));
 
-    glGenBuffers(1, &gStatic.ibo);
-    glBindBuffer(GL_ARRAY_BUFFER, gStatic.ibo);
-    glBufferData(GL_ARRAY_BUFFER, allInst.size() * sizeof(Inst), allInst.data(), GL_STATIC_DRAW);
-    for (int i = 0; i < 3; i++) {
-        glEnableVertexAttribArray(11 + i);
-        glVertexAttribDivisor(11 + i, 1);
+    auto bindPrefVerts = []() {
+        glBindBuffer(GL_ARRAY_BUFFER, gStatic.vbo);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(PrefVert), (void*)offsetof(PrefVert, px));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(PrefVert), (void*)offsetof(PrefVert, hGround));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 4, GL_BYTE, GL_TRUE, sizeof(PrefVert), (void*)offsetof(PrefVert, nx));
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(PrefVert), (void*)offsetof(PrefVert, r));
+    };
+
+    if (!allInst.empty()) {
+        glGenVertexArrays(1, &gStatic.vao);
+        glBindVertexArray(gStatic.vao);
+        bindPrefVerts();
+        glGenBuffers(1, &gStatic.ibo);
+        glBindBuffer(GL_ARRAY_BUFFER, gStatic.ibo);
+        glBufferData(GL_ARRAY_BUFFER, allInst.size() * sizeof(Inst), allInst.data(), GL_STATIC_DRAW);
+        for (int i = 0; i < 3; i++) {
+            glEnableVertexAttribArray(11 + i);
+            glVertexAttribDivisor(11 + i, 1);
+        }
+        glEnableVertexAttribArray(14);
+        glVertexAttribDivisor(14, 1);
+        bindInstAttribsBytes(0);
     }
-    glEnableVertexAttribArray(14);
-    glVertexAttribDivisor(14, 1);
-    bindInstAttribsBytes(0);
+
+    if (!allBlobs.empty()) {
+        glGenVertexArrays(1, &gStatic.blobVao);
+        glBindVertexArray(gStatic.blobVao);
+        bindPrefVerts();
+        glGenBuffers(1, &gStatic.blobIbo);
+        glBindBuffer(GL_ARRAY_BUFFER, gStatic.blobIbo);
+        glBufferData(GL_ARRAY_BUFFER, allBlobs.size() * sizeof(BlobInst), allBlobs.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(11);
+        glVertexAttribDivisor(11, 1);
+        glEnableVertexAttribArray(12);
+        glVertexAttribDivisor(12, 1);
+        glEnableVertexAttribArray(14);
+        glVertexAttribDivisor(14, 1);
+        bindBlobAttribsBytes(0);
+    }
 
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     gStatic.ready = true;
-    TraceLog(LOG_INFO, "SFSKATE: static instancing uploaded %zu props + %zu far blobs (%zu cells, %.2f MB GPU)",
-             nProps, allInst.size() - nProps, gStatic.cells.size(),
-             (verts.size() * sizeof(PrefVert) + allInst.size() * sizeof(Inst)) / 1048576.0);
+    TraceLog(LOG_INFO, "SFSKATE: static instancing uploaded %zu props + %zu compact far blobs (%zu cells, %.2f MB GPU)",
+             nProps, allBlobs.size(), gStatic.cells.size(),
+             (verts.size() * sizeof(PrefVert) + allInst.size() * sizeof(Inst) + allBlobs.size() * sizeof(BlobInst)) / 1048576.0);
 }
 
 void drawStaticPass(const World& w, const Camera3D& cam, float nearD, float farD, const Shader& sh) {
@@ -408,39 +477,46 @@ void drawStaticPass(const World& w, const Camera3D& cam, float nearD, float farD
     Matrix mvp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     rlSetUniformMatrix(sh.locs[SHADER_LOC_MATRIX_MVP], mvp);
     int locOn = getInstOnLoc(sh);
-    glUniform1i(locOn, 2);
-
+    int locOrg = getOrgLoc(sh);
     ViewFrustum fr = ViewFrustum::fromMVP(cam, mvp);
 
-    glBindVertexArray(gStatic.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, gStatic.ibo);
+    if (gStatic.vao) {
+        glUniform1i(locOn, 2);
+        glBindVertexArray(gStatic.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, gStatic.ibo);
 
-    gStatic.visCells.clear();
-    for (const auto& cell : gStatic.cells) {
-        float nearest = fr.testBox(cell.mn, cell.mx, nearD, farD);
-        if (nearest >= 0.f) gStatic.visCells.push_back({nearest, &cell});
-    }
-    std::sort(gStatic.visCells.begin(), gStatic.visCells.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& vc : gStatic.visCells) {
-        float nearest = vc.first;
-        for (const auto& sp : vc.second->spans) {
-            const Prefab& pf = gStatic.tbl.prefabs[sp.prefab];
-            if (nearest > pf.maxDist || nearD > pf.maxDist) continue;
-            bindInstAttribsBytes((size_t)sp.firstInst * sizeof(Inst));
-            glDrawArraysInstanced(GL_TRIANGLES, pf.firstVert, pf.vertCount, sp.count);
+        gStatic.visCells.clear();
+        for (const auto& cell : gStatic.cells) {
+            float nearest = fr.testBox(cell.mn, cell.mx, nearD, farD);
+            if (nearest >= 0.f) gStatic.visCells.push_back({nearest, &cell});
+        }
+        std::sort(gStatic.visCells.begin(), gStatic.visCells.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& vc : gStatic.visCells) {
+            float nearest = vc.first;
+            for (const auto& sp : vc.second->spans) {
+                const Prefab& pf = gStatic.tbl.prefabs[sp.prefab];
+                if (nearest > pf.maxDist || nearD > pf.maxDist) continue;
+                bindInstAttribsBytes((size_t)sp.firstInst * sizeof(Inst));
+                glDrawArraysInstanced(GL_TRIANGLES, pf.firstVert, pf.vertCount, sp.count);
+            }
         }
     }
 
-    if (gStatic.tbl.farBlobPrefab >= 0 && !gStatic.farBlobs.empty()) {
+    if (gStatic.blobVao && gStatic.tbl.farBlobPrefab >= 0 && !gStatic.farBlobs.empty()) {
         const Prefab& bpf = gStatic.tbl.prefabs[gStatic.tbl.farBlobPrefab];
+        glUniform1i(locOn, 3);
+        glBindVertexArray(gStatic.blobVao);
+        glBindBuffer(GL_ARRAY_BUFFER, gStatic.blobIbo);
         for (const auto& fb : gStatic.farBlobs) {
             float nearest = fr.testBox(fb.mn, fb.mx, nearD, farD);
             if (nearest < 0.f || nearest > bpf.maxDist) continue;
             float dc = boxDist2D(fb.c0, fb.c1, cam.position.x, cam.position.z);
-            if (dc < DETAIL_DIST && fb.fol >= 0 && fb.fol < (int)w.folCells.size() && w.folCells[fb.fol].ready()) continue;
-            bindInstAttribsBytes((size_t)fb.firstInst * sizeof(Inst));
+            if (nearD < 200.f && dc < DETAIL_DIST && fb.fol >= 0 && fb.fol < (int)w.folCells.size() && w.folCells[fb.fol].ready()) continue;
+            if (locOrg >= 0) glUniform4f(locOrg, fb.mn.x, fb.mn.y, fb.mn.z, fb.span);
+            bindBlobAttribsBytes((size_t)fb.firstInst * sizeof(BlobInst));
             glDrawArraysInstanced(GL_TRIANGLES, bpf.firstVert, bpf.vertCount, fb.count);
         }
+        if (locOrg >= 0) glUniform4f(locOrg, 0.f, 0.f, 0.f, 0.f);
     }
 
     glUniform1i(locOn, 0);
@@ -457,36 +533,44 @@ int drawStaticCasters(const World& w, Matrix lightView, float half, float zFar, 
     Matrix mvp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     rlSetUniformMatrix(sh.locs[SHADER_LOC_MATRIX_MVP], mvp);
     int locOn = getInstOnLoc(sh);
-    glUniform1i(locOn, 2);
-
-    glBindVertexArray(gStatic.vao);
-    glBindBuffer(GL_ARRAY_BUFFER, gStatic.ibo);
-
-    int palm0 = gStatic.tbl.kindOff[SP_PALM], palm1 = palm0 + gStatic.tbl.kindCnt[SP_PALM];
+    int locOrg = getOrgLoc(sh);
     int drawn = 0;
-    for (const auto& cell : gStatic.cells) {
-        if (!inLightBox(lightView, half, zFar, cell.mn, cell.mx)) continue;
-        for (const auto& sp : cell.spans) {
-            const Prefab& pf = gStatic.tbl.prefabs[sp.prefab];
-            if (far ? !pf.castFar : !pf.castNear) continue;
-            const Prefab& usePf = (coarse && gStatic.tbl.palmFarShadowPrefab >= 0 && sp.prefab >= palm0 && sp.prefab < palm1)
-                                      ? gStatic.tbl.prefabs[gStatic.tbl.palmFarShadowPrefab]
-                                      : pf;
-            bindInstAttribsBytes((size_t)sp.firstInst * sizeof(Inst));
-            glDrawArraysInstanced(GL_TRIANGLES, usePf.firstVert, usePf.vertCount, sp.count);
-            drawn++;
+
+    if (gStatic.vao) {
+        glUniform1i(locOn, 2);
+        glBindVertexArray(gStatic.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, gStatic.ibo);
+
+        int palm0 = gStatic.tbl.kindOff[SP_PALM], palm1 = palm0 + gStatic.tbl.kindCnt[SP_PALM];
+        for (const auto& cell : gStatic.cells) {
+            if (!inLightBox(lightView, half, zFar, cell.mn, cell.mx)) continue;
+            for (const auto& sp : cell.spans) {
+                const Prefab& pf = gStatic.tbl.prefabs[sp.prefab];
+                if (far ? !pf.castFar : !pf.castNear) continue;
+                const Prefab& usePf = (coarse && gStatic.tbl.palmFarShadowPrefab >= 0 && sp.prefab >= palm0 && sp.prefab < palm1)
+                                          ? gStatic.tbl.prefabs[gStatic.tbl.palmFarShadowPrefab]
+                                          : pf;
+                bindInstAttribsBytes((size_t)sp.firstInst * sizeof(Inst));
+                glDrawArraysInstanced(GL_TRIANGLES, usePf.firstVert, usePf.vertCount, sp.count);
+                drawn++;
+            }
         }
     }
 
-    if (gStatic.tbl.farBlobPrefab >= 0 && !gStatic.farBlobs.empty()) {
+    if (gStatic.blobVao && gStatic.tbl.farBlobPrefab >= 0 && !gStatic.farBlobs.empty()) {
         const Prefab& bpf = gStatic.tbl.prefabs[gStatic.tbl.farBlobPrefab];
+        glUniform1i(locOn, 3);
+        glBindVertexArray(gStatic.blobVao);
+        glBindBuffer(GL_ARRAY_BUFFER, gStatic.blobIbo);
         for (const auto& fb : gStatic.farBlobs) {
             if (!coarse && fb.fol >= 0 && fb.fol < (int)w.folCells.size() && w.folCells[fb.fol].ready()) continue;
             if (!inLightBox(lightView, half, zFar, fb.mn, fb.mx)) continue;
-            bindInstAttribsBytes((size_t)fb.firstInst * sizeof(Inst));
+            if (locOrg >= 0) glUniform4f(locOrg, fb.mn.x, fb.mn.y, fb.mn.z, fb.span);
+            bindBlobAttribsBytes((size_t)fb.firstInst * sizeof(BlobInst));
             glDrawArraysInstanced(GL_TRIANGLES, bpf.firstVert, bpf.vertCount, fb.count);
             drawn++;
         }
+        if (locOrg >= 0) glUniform4f(locOrg, 0.f, 0.f, 0.f, 0.f);
     }
 
     glUniform1i(locOn, 0);

@@ -68,7 +68,7 @@ struct Renderer {
     bool farCasc = false;      // the far cascade is in use this frame
     bool farDirty = true;      // ... and needs drawing again (moved, or the sun turned)
     bool casc1Dirty = true;    // cascade 1 (1024^2, 30 Hz amortized) needs redrawing this frame
-    bool shadowsActive = false; // deferred until first non-title shadow pass (saves 32 MB on title)
+    bool shadowsActive = false; // deferred until first non-title shadow pass (saves 18 MB on title)
 
     // street lamps the near pass lights with (sized into the city shader's uniform array). 64 covers every street
     // view: at most ~54 lamps light a view within 160 m, the median ~25. 64 vec4s are 256 of the 1024 fragment
@@ -78,8 +78,8 @@ struct Renderer {
     static constexpr float LAMP_REACH = 20.f;   // how far a street lamp lights, in m (the shader gets it too)
     static constexpr int MAXCARLIGHTS = 10;     // nearest moving vehicles casting headlights / brake lights at night
 
-    // off-screen scene: multisampled color + depth, resolved into `scene`; alpha = 1 - bloom. Half-float on High
-    // (HDR: lights and the sun don't clip, the post pass tone maps them).
+    // off-screen scene: multisampled color + depth, resolved into `scene`. R11F_G11F_B10F on High
+    // (HDR: lights and the sun don't clip, EXTRACT_FS uses a soft luminance knee, post pass tone maps).
     // 4-level bloom pyramid: A (w/2), B (w/4), D (w/8), E (w/16) in R11G11B10F.
     unsigned msFbo = 0, msColor = 0, msDepthTex = 0, msDepthRbo = 0;
     int msSamples = 0;
@@ -89,8 +89,8 @@ struct Renderer {
     bool postOutValid = false;
     int w = 0, h = 0;
     // ambient occlusion + short-range contact shadows (High): reads msDepthTex directly (sampler2DMS),
-    // half size RGBA16F (r = AO, g = view depth, b = contact shadow)
-    RenderTexture2D aoA{}, aoB{};
+    // half size RGBA8 aoA/aoB (.r = AO, .g = contact shadow, .a = shaft mask/255) + R16F aoDepth (view depth).
+    RenderTexture2D aoA{}, aoB{}, aoDepth{};
     float viewFovy = 60, viewNear = 0.3f, viewFar = 270;
     Vector3 viewSunDir{0, 1, 0}; // sun direction in camera view space (for SSCS)
     float viewSscs = 0.f;        // 0..1 contact shadow strength (off at night/fog/rain)
@@ -157,7 +157,7 @@ private:
     };
     struct PostLocs {
         int gain = -1, lift = -1, params = -1, blur = -1, sharpness = -1, bloomTex = -1, bloomTex2 = -1;
-        int aoInfo = -1, aoTexel = -1, hdrOn = -1, roll = -1, inScale = -1, aoTex = -1, depthTex = -1;
+        int aoInfo = -1, aoTexel = -1, hdrOn = -1, roll = -1, inScale = -1, aoTex = -1, aoDepthTex = -1, depthTex = -1;
         int sceneTexel = -1, sunScreen = -1, shaftCol = -1;
     };
 
@@ -169,7 +169,7 @@ private:
     PostLocs locPost{};
     unsigned skyVao = 0;
     unsigned skyLattice = 0;
-    int locSsaoProj = -1, locSsaoTexel = -1, locSsaoDepth = -1, locSsaoSun = -1, locAoBlurDir = -1;
+    int locSsaoProj = -1, locSsaoTexel = -1, locSsaoDepth = -1, locSsaoSun = -1, locAoBlurDir = -1, locAoBlurDepth = -1;
     int locShaftMask = -1;
     int locSignChars = -1, locSignCharsFar = -1;
     int locSignAtlas = -1, locSignAtlasFar = -1;

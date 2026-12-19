@@ -98,8 +98,11 @@ void writeBakeHash(const World& w, const char* path) {
     glBindBuffer(GL_COPY_READ_BUFFER, 0);
     h = 1469598103934665603ull;
     for (const LeafSrc& s : w.leafSrcs) {
-        put(&s.c, sizeof(Vector3)); put(&s.rad, sizeof(Vector3)); put(&s.len, 4); put(&s.width, 4); put(&s.autumn, 4);
-        put(&s.base, 4); put(&s.rng, 4); put(&s.count, 2); put(&s.withCore, 1);
+        Vector3 rad = s.rad();
+        float len = s.len(), width = s.width(), autumn = s.autumn();
+        bool withCore = s.withCore();
+        put(&s.c, sizeof(Vector3)); put(&rad, sizeof(Vector3)); put(&len, 4); put(&width, 4); put(&autumn, 4);
+        put(&s.base, 4); put(&s.rng, 4); put(&s.count, 2); put(&withCore, 1);
     }
     for (const FoliagePiece& p : w.folPieces) { put(&p.cell, 4); put(&p.s0, 4); put(&p.s1, 4); put(&p.mn, 12); put(&p.mx, 12); put(&p.verts, 8); }
     for (const FoliageCell& c : w.folCells) { put(&c.key, 4); put(&c.c0, 8); put(&c.c1, 8); put(&c.p0, 4); put(&c.np, 4); }

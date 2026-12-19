@@ -169,18 +169,18 @@ constexpr Basin SALT_PONDS[] = {
 // only in the near pass (and tiny florets cast no shadow); house interiors only near the camera.
 enum : int { LAYER_MAIN, LAYER_DETAIL, LAYER_INTERIOR, LAYER_DETAIL_STATIC, LAYER_DETAIL_NOSHADOW };
 constexpr int LAYER_STRIDE = 10000000;
-constexpr float DETAIL_DIST = 320.f, INTERIOR_DIST = 75.f;
+constexpr float DETAIL_DIST = 200.f, INTERIOR_DIST = 75.f;
 // tree leaves are meshed per piece of a cell once the camera (or the skater) comes within FOLIAGE_LOAD of the cell,
 // and freed past FOLIAGE_DROP; until all of a cell's pieces are in, the cell keeps its low-poly canopies
-constexpr float FOLIAGE_LOAD = 370.f, FOLIAGE_DROP = 450.f;
+constexpr float FOLIAGE_LOAD = 230.f, FOLIAGE_DROP = 280.f;
 constexpr size_t FOLIAGE_PIECE = 65536;   // most vertices in one piece: 16-bit indices, and a millisecond or two to mesh
 // house rooms are meshed one house at a time once the camera comes within INTERIOR_LOAD, and freed past INTERIOR_DROP
 constexpr float INTERIOR_LOAD = 80.f, INTERIOR_DROP = 95.f;
-// count is the index count; packed chunks store 1/1024 m steps from org (w = 1), see the city shader
+// count is the index count; packed chunks store u16x3 steps of org.w (1/128 m = 7.8 mm) from org.xyz
 constexpr int PACKED_LOC = 10;
 struct Chunk {
-    static constexpr size_t PACKED_QA_BYTES = 12;
-    static constexpr size_t PACKED_QB_BYTES = 4;
+    static constexpr size_t PACKED_QA_BYTES = 10;
+    static constexpr size_t PACKED_QB_BYTES = 3;
     unsigned vao = 0, vaoFar = 0, vboA = 0, vboB = 0, ebo = 0;
     int count = 0;
     int vertCount = 0;           // number of unique vertices in this chunk's slice
@@ -308,8 +308,8 @@ struct World {
     void pumpBackgroundUpload(double budgetSec);
     void finishBackgroundUpload();
     bool backgroundUploadDone() const { return !bake; }
-    // On-demand streaming/unloading of Far-South Peninsula/Menlo GPU arenas based on camera Z (and Caltrain/teleport)
-    void updateFarSouth(float camZ, bool forceLoad = false);
+    // On-demand streaming/unloading of off-core region GPU arenas (Far-South, Menlo, Oakland, SFO, Marin)
+    void updateRegions(Vector3 camPos, bool forceLoad = false);
     // Upload minimap texture directly from an mmap-backed BigVec<Color> (avoids 9.14 MB Malloc Large retention)
     Texture2D loadMapTexture(bool peninsula);
     // Release generation-only CPU caches (doorWays) and compact spatial/heightfield tables
@@ -425,12 +425,55 @@ struct World {
             }
         }
     };
-    HeightPatch hf;       // 4 m San Francisco heightfield (freed after compaction)
-    HeightPatch hf2;      // 4 m Menlo Park patch
-    HeightPatch hf3;      // 12 m Peninsula & Woodside gap cache
-    HeightPatch hf10;     // post-upload 10 m SF ground-mesh corner cache
-    HeightPatch hf2_10;   // post-upload 10 m Menlo ground-mesh corner cache
-    HeightPatch hfAz;     // post-upload 4 m Alcatraz ground-mesh corner cache
+    struct CompactHeightPatch {
+        BigVec<uint16_t> data;
+        int w = 0, h = 0;
+        float x0 = 0, z0 = 0, res = 1.f, invRes = 1.f;
+        float baseH = 0.f, scaleH = 1.f;
+
+        bool empty() const { return data.empty(); }
+        float sampleMeshTri(float x, float z) const {
+            float gx = (x - x0) * invRes, gz = (z - z0) * invRes;
+            int ix = std::clamp((int)floorf(gx), 0, w - 2);
+            int iz = std::clamp((int)floorf(gz), 0, h - 2);
+            const uint16_t* r0 = &data[(size_t)iz * w + ix];
+            const uint16_t* r1 = r0 + w;
+            float h00 = baseH + (float)r0[0] * scaleH;
+            float h10 = baseH + (float)r0[1] * scaleH;
+            float h01 = baseH + (float)r1[0] * scaleH;
+            float h11 = baseH + (float)r1[1] * scaleH;
+            return HeightPatch::meshTri(h00, h10, h01, h11, clampf(gx - ix, 0.f, 1.f), clampf(gz - iz, 0.f, 1.f));
+        }
+        template <class Fn>
+        void resample(float ox, float oz, float step, int W, int H, Fn&& fn) {
+            x0 = ox; z0 = oz; res = step; invRes = 1.f / step; w = W; h = H;
+            size_t n = (size_t)w * h;
+            BigVec<float> tmp(n);
+            float mn = 1e9f, mx = -1e9f;
+            for (int j = 0; j < h; j++) {
+                float z = z0 + j * res;
+                float* row = &tmp[(size_t)j * w];
+                for (int i = 0; i < w; i++) {
+                    float v = fn(x0 + i * res, z);
+                    row[i] = v;
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+            }
+            baseH = mn;
+            scaleH = std::max(1e-4f, (mx - mn) / 65535.f);
+            float invScale = 1.f / scaleH;
+            data.resize(n);
+            for (size_t k = 0; k < n; k++)
+                data[k] = (uint16_t)std::clamp((long)lroundf((tmp[k] - baseH) * invScale), 0l, 65535l);
+        }
+    };
+    HeightPatch hf;              // 4 m San Francisco heightfield (freed after compaction)
+    HeightPatch hf2;             // 4 m Menlo Park patch
+    HeightPatch hf3;             // 12 m Peninsula & Woodside gap cache
+    CompactHeightPatch hf10;     // post-upload 10 m SF ground-mesh corner cache (u16 quantized, ~1.4 MiB)
+    CompactHeightPatch hf2_10;   // post-upload 10 m Menlo ground-mesh corner cache (u16 quantized)
+    CompactHeightPatch hfAz;     // post-upload 4 m Alcatraz ground-mesh corner cache (u16 quantized)
     bool hfCompacted = false;
     // trees counted per 25 m cell (for the rustle of leaves and the birdsong around you)
     std::unordered_map<int, int> treeCells;
@@ -618,7 +661,7 @@ private:
     struct StaticArena;
     struct DynPool;
     struct FolWork;
-    struct FarSouthSpill;
+    struct RegionSpill;
     struct DynPoolDeleter { void operator()(DynPool* p) const; };
     struct FolWorkDeleter { void operator()(FolWork* p) const; };
     void initGenLocks();
@@ -635,7 +678,7 @@ private:
     std::unique_ptr<DynPool, DynPoolDeleter> folPool; // reusable GL buffer pool for dynamic foliage pieces
     std::unique_ptr<DynPool, DynPoolDeleter> intPool; // reusable GL buffer pool for dynamic house interiors
     std::unique_ptr<FolWork, FolWorkDeleter> folWork; // per-World foliage worker pool (stopped in ~World)
-    std::unique_ptr<FarSouthSpill> farSpill;          // unlinked temp-file spill for on-demand Far-South streaming
+    std::unique_ptr<RegionSpill> regionSpill;         // unlinked temp-file spill for on-demand region streaming
 };
 
 // Zone flags

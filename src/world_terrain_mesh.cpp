@@ -157,12 +157,19 @@ static void emitGridJobs(const HeightGrid& g, const std::vector<GridJob>& jobs, 
         const GridJob& jb = jobs[k];
         MeshBuilder& m = *jb.m;
         m.v.reserve(m.v.size() + jb.quads * 18);
-        for (int j = jb.j0; j < jb.j1; j++) {
-            float z0 = g.Z0 + j * g.S;
-            for (int i = jb.i0; i < jb.i1; i++) {
-                if (cullSeabed && g.maxQuadH(i, j) < SEABED_MIN) continue;
-                if (skip(g.X0 + i * g.S, z0)) continue;
-                g.emitQuad(m, i, j);
+        // Emit narrow strips so the previous row's vertices are still in
+        // the post-transform cache. Four quads span two rows of five vertices.
+        // Keep each quad's diagonal, winding and chunk ownership unchanged.
+        constexpr int stripWidth = 4;
+        for (int start = jb.i0; start < jb.i1; start += stripWidth) {
+            int end = std::min(start + stripWidth, jb.i1);
+            for (int j = jb.j0; j < jb.j1; j++) {
+                float z0 = g.Z0 + j * g.S;
+                for (int i = start; i < end; i++) {
+                    if (cullSeabed && g.maxQuadH(i, j) < SEABED_MIN) continue;
+                    if (skip(g.X0 + i * g.S, z0)) continue;
+                    g.emitQuad(m, i, j);
+                }
             }
         }
     });

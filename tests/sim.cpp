@@ -1,5 +1,6 @@
 // Headless gameplay checks: drives the skater with scripted input and checks the outcome.
 #include "sim_harness.h"
+#include "../src/world_gpu_internal.h"
 
 World W;
 int fails = 0;
@@ -41,6 +42,27 @@ bool rideRoute(Sim& s, const House& hs, bool fromStreet) {
 
 void testCore() {
     char b[256];
+    {   // Quantization can collapse two distinct input positions to one packed vertex.
+        BakeScratch scratch;
+        std::vector<Baked> baked;
+        for (bool packed : {true, false}) {
+            MeshBuilder mesh;
+            Vector3 a{0, 0, 0}, x{packed ? 1.f : 600.f, 0, 0}, z{0, 0, 1};
+            Vector3 same{packed ? .001f : 0.f, 0, 0};
+            for (Vector3 p : {a, x, z, a, same, x, z, a, a, x, z, x, z, x, a})
+                mesh.vertNPre(p, WHITE, 0, 126, 0);
+            bakeChunk(W, mesh, baked, scratch);
+            const uint16_t expected[] = {0, 1, 2, 2, 1, 0};
+            bool ok = baked.size() == 1 && baked[0].ch.packed == packed && baked[0].in == 15 &&
+                      baked[0].ch.count == 6 && baked[0].idx.size() == sizeof expected &&
+                      !memcmp(baked[0].idx.data(), expected, sizeof expected);
+            check(ok, "bake preserves triangle winding", packed ? "packed" : "float");
+        }
+        MeshBuilder empty;
+        for (int i = 0; i < 3; i++) empty.vertNPre({0, 0, 0}, WHITE, 0, 126, 0);
+        bakeChunk(W, empty, baked, scratch);
+        check(baked.empty(), "collapsed chunk has no draw", "all three indices coincide");
+    }
     {   // those cells were frozen at the same point and with the same cutoff as in the game, and nothing wrote to them since
         int frozen = 0;
         size_t verts = 0;

@@ -42,6 +42,23 @@ bool rideRoute(Sim& s, const House& hs, bool fromStreet) {
 
 void testCore() {
     char b[256];
+    {   // Westbound seaplane approaching the Golden Gate. A cable segment lies
+        // outside a 270 m sphere but inside the near pass at the right edge.
+        Camera3D cam{{-790, 110, -1662}, {-809, 107, -1657}, {0, 1, 0}, 84, CAMERA_PERSPECTIVE};
+        Matrix view = MatrixLookAt(cam.position, cam.target, cam.up);
+        auto pass = [&](float zNear, float zFar) {
+            Matrix projection = MatrixPerspective(cam.fovy * DEG2RAD, 16.0 / 9.0, zNear, zFar);
+            return ViewFrustum::fromMVP(cam, MatrixMultiply(view, projection));
+        };
+        auto close = pass(.3f, 270.f), distant = pass(250.f, 40000.f);
+        Vector3 cableMin{-1086, 33, -1919}, cableMax{-1084, 72, -1916};
+        float distance = close.testBox(cableMin, cableMax, 0, 270);
+        check(distance > 270 && distant.testBox(cableMin, cableMax, 250, 40000) < 0,
+              "Golden Gate cable survives angled approach", "near pass keeps off-axis cable and returns radial distance");
+        Vector3 deckMin{-1115, 22, -2410}, deckMax{-1085, 38, -960};
+        check(close.testBox(deckMin, deckMax, 0, 270) >= 0 && distant.testBox(deckMin, deckMax, 250, 40000) >= 0,
+              "Golden Gate deck spans both passes", "both sides of the clip boundary");
+    }
     {   // Quantization can collapse two distinct input positions to one packed vertex.
         BakeScratch scratch;
         std::vector<Baked> baked;

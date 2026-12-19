@@ -17,7 +17,7 @@ struct CameraRig {
     Camera3D cam{};
     Vector3 pos{};
     float yaw = 0, orbit = 0, orbitPitch = 0, orbitHold = 0;
-    float zoom = 1.f, pZoom = 1.f, squeezeYaw = 0;
+    float zoom = 1.f, pZoom = 1.f, squeezeYaw = 0, wantSqueeze = 0, squeezeT = 0;
     int mode = 0;
 
     // dynamic camera juice (all cleared by resetJuice())

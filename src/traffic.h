@@ -22,6 +22,7 @@ struct Car {
     float speed = 0, maxSpeed = 12, stopT = 0, honkCD = 0;
     Vector3 pos{};
     float yaw = 0, pitch = 0, roll = 0;
+    float fwdX = 1.f, fwdZ = 0.f;  // cached cos(yaw), sin(yaw)
     bool braking = false, placed = false;
     float steering = 0, bodyPitch = 0, brakeLight = 0; // visual only
     float pedal = 0;            // crank angle (pedal buses)
@@ -33,6 +34,7 @@ struct Car {
                                 // to pull out across a main road whatever its traffic does
     float still = 0;            // how long it's been stood still (s)
     bool passing = false;       // main-road cars: given up waiting for grid cars stood in the way, easing past them
+    float lag = 0;              // far away: accumulated time between time-sliced updates
     Vector3 lastPos{};          // where it was at the start of the last update (to carry a skater riding on its roof)
     float lastYaw = 0, lastPitch = 0, lastRoll = 0;
     bool lastPlaced = false;
@@ -110,6 +112,7 @@ struct Traffic {
     float clock = 0;            // drives the traffic signals
     Vector3 view = {1e6f, 0, 1e6f};   // the camera, as of last frame: people near it get the full update too
     int farTurn = 0;            // which slice of the far-away people gets its catch-up update this frame
+    int carFarTurn = 0;         // which slice of far-away cars gets its catch-up update this frame
     std::unordered_map<int, std::vector<int>> boxUsers;   // grid intersection -> cars cleared through or waiting there
     std::vector<uint8_t> nearMain[3];   // per node of the SF, Oakland and Menlo Park grids: 1 close to a main road
     std::vector<float> exitTail[3];     // per node and heading on those grids: the back of the last car stopped (or all
@@ -119,7 +122,11 @@ struct Traffic {
     std::vector<RailCrossing> railX[3]; // per node and heading on those grids: the lane leaving it over the Caltrain tracks
     std::vector<std::vector<Vector2>> pathCross;   // per car path and way along it (path * 2 + (pdir > 0)): where its
                                                    // lanes cross a grid street (from, to: s), in order
-    std::vector<uint64_t> carCells;   // (40 m cell << 32 | car index), sorted: who's near whom, for every car each frame
+    static constexpr int CAR_HASH_BITS = 12;
+    static constexpr int CAR_HASH_SIZE = 1 << CAR_HASH_BITS;
+    std::vector<int> carHead;         // O(1) spatial hash bucket heads (CAR_HASH_SIZE)
+    std::vector<int> carNext;         // intrusive next index per car
+    std::vector<uint32_t> carCellKey; // packed (cx, cz) cell key per car for exact hash collision check
     RNG rng{20240};
     const World* trainWorld = nullptr;
 
@@ -152,7 +159,7 @@ private:
     void farPedUpdate(Ped& p, float dt, World& w, RNG& r);
     void updateCats(float dt, const World& w, const Player& pl);
     void updateCars(float dt, World& w, const Player& pl);
-    void advanceCarPose(Car& c, float dt, float backOff, const World& w, RNG& r);
+    void advanceCarPose(Car& c, float dt, float backOff, const World& w, RNG& r, bool nearPose);
     void updateNearPed(size_t pi, Ped& p, float dt, World& w, const Player& pl, Vector2 skDir, float skSp, RNG& r);
     void updatePedsAndDogs(float dt, World& w, const Player& pl);
     void updateTrains(float dt, const World& w);

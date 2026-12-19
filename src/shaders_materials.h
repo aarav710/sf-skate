@@ -80,11 +80,15 @@ vec3 groundDetail(bool street, vec3 baseLin, vec3 srgbBase, vec2 ls, vec2 p, flo
                 baseLin *= 1.0 + vis * (.28 * grit * dust - .19 * track * smoothstep(.38, .68, n));
                 gRough += vis * (.13 * dust - .10 * track);
             }
-            float cr = abs(vnoise(p * 0.55 + vec2(17.0, 3.0)) - 0.5) + 0.5 * abs(vnoise(p * 2.2) - 0.5) * 0.25;
-            float line = 1.0 - smoothstep(0.003, 0.012 + fw * 0.3, cr);
-            float mask = smoothstep(0.45, 0.75, vnoise(p * 0.07 + 9.0));
-            float crackVis = line * mask * clamp(1.0 - fw * 2.5, 0.0, 1.0);
-            baseLin *= 1.0 - 0.52 * crackVis;
+            if (fw < 0.40) {
+                float cr = abs(vnoise(p * 0.55 + vec2(17.0, 3.0)) - 0.5) + 0.5 * abs(vnoise(p * 2.2) - 0.5) * 0.25;
+                float line = 1.0 - smoothstep(0.003, 0.012 + fw * 0.3, cr);
+                if (line > 0.001) {
+                    float mask = smoothstep(0.45, 0.75, vnoise(p * 0.07 + 9.0));
+                    float crackVis = line * mask * (1.0 - fw * 2.5);
+                    baseLin *= 1.0 - 0.52 * crackVis;
+                }
+            }
             float oil = smoothstep(0.6, 0.85, vnoise(p * 0.45 + 31.0)) * smoothstep(0.5, 0.8, n);
             baseLin *= 1.0 - 0.20 * oil;
             gRough = mix(gRough, 0.32, oil * 0.6);
@@ -469,12 +473,15 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     float fw = length(fwidth(p));
     const vec4 W[6] = vec4[6](vec4(0.94, 0.34, 0.045, 0.9), vec4(0.70, -0.71, 0.09, 0.55), vec4(0.98, -0.2, 0.16, 0.38),
                               vec4(-0.45, 0.89, 0.23, 0.26), vec4(0.31, 0.95, 0.41, 0.17), vec4(-0.87, -0.5, 0.67, 0.11));
+    const float SPD[6] = float[6](0.365226, 0.516507, 0.688677, 0.825695, 1.102482, 1.409285);
     vec2 g = vec2(0.0);
     float crest = 0.0;
     for (int i = 0; i < 6; i++) {
-        vec2 d = W[i].xy;
-        float k = W[i].z, ph = dot(d, p) * k + t * sqrt(9.8 * k) * 0.55 + float(i) * 1.7;
+        float k = W[i].z;
         float vis = clamp(1.6 - fw * k * 2.5, 0.0, 1.0);
+        if (vis <= 0.0) break;
+        vec2 d = W[i].xy;
+        float ph = dot(d, p) * k + t * SPD[i] + float(i) * 1.7;
         g += d * (W[i].w * k * cos(ph)) * vis;
         crest += W[i].w * sin(ph) * vis;
     }
@@ -521,9 +528,9 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     float sssWave = pow(max(dot(-V, normalize(sunDir + vec3(0.0, 0.32, 0.0))), 0.0), 4.0)
                   * clamp(crest * 0.55 + 0.32, 0.0, 1.2) * (1.0 - ndv * 0.7) * (1.0 - night * 0.85) * clearK;
     col += vec3(0.035, 0.26, 0.22) * sunL * sssWave * sh * 0.85;
-    vec3 spec = sunL * evalPBRSpec(N, V, sunDir, wRough, vec3(0.02)) * 2.2 * sh * (1.0 - wet * 0.65);
+    vec3 spec = sh > 0.001 ? sunL * evalPBRSpec(N, V, sunDir, wRough, vec3(0.02)) * 2.2 * sh * (1.0 - wet * 0.65) : vec3(0.0);
     float lowW = shadowMisc.z * smoothstep(60.0, 500.0, dist);
-    if (lowW > 0.0) {
+    if (lowW > 0.0 && sh > 0.001) {
         float side = 1.0 - dot(normalize(R.xz + vec2(1e-4)), normalize(sunDir.xz + vec2(1e-4)));
         float path = exp(-side * 1200.0) * exp(-abs(R.y - sunDir.y) * 3.0);
         float glint = smoothstep(0.3, 0.85, vnoise(p * vec2(0.09, 0.05) + vec2(t * 0.35, -t * 0.25)));
@@ -562,7 +569,7 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     a = max(a, cap * 0.9);
     if (m == MAT_SEA) {
         float dBeach = vCol.r * 10.0 - 4.0;
-        a *= smoothstep(0.0, 0.7, dBeach + washLevel(p));
+        if (dBeach < 1.05) a *= smoothstep(0.0, 0.7, dBeach + washLevel(p));
     }
     return vec4(encodeOut(mix(col, fogC, f), outScale), a);
 }

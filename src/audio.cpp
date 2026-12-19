@@ -54,43 +54,58 @@ struct Ambience {
     int barksLeft = 0;
     // music: a little four-chord party loop
     float mPh[4] = {0, 0, 0, 0}, kickPh = 0, mlp = 0;
+    // control-rate LFO cache (updated every 64 samples = 689 Hz)
+    uint32_t ctrlStep = 0;
+    float tf = 0, tSwell = 0.65f, wEnv = 0.2f, wSlow = 0.7f, lGust = 0.35f, hGust = 0.45f;
     float white() { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return (seed & 0xFFFF) / 32768.f - 1.f; }
+    bool isSilent() const {
+        return lvT < 1e-4f && lvW < 1e-4f && lvS < 1e-4f && lvH < 1e-4f && lvM < 1e-4f &&
+               lvR < 1e-4f && lvC < 1e-4f && lvV < 1e-4f && lvL < 1e-4f && lvB < 1e-4f && lvK < 1e-4f;
+    }
 
     float sample(const float* lv) {
         const float dt = 1.f / SR;
         t += dt;
-        lvT += (lv[A_TRAFFIC] - lvT) * 0.0002f; lvW += (lv[A_WAVES] - lvW) * 0.0002f; lvS += (lv[A_SEAL] - lvS) * 0.0002f;
-        lvH += (lv[A_WINDHI] - lvH) * 0.0002f; lvM += (lv[A_MUSIC] - lvM) * 0.0003f; lvR += (lv[A_RAIN] - lvR) * 0.0002f;
-        lvC += (lv[A_CHAT] - lvC) * 0.0002f; lvV += (lv[A_VOICES] - lvV) * 0.0001f; lvL += (lv[A_LEAVES] - lvL) * 0.0001f;
-        lvB += (lv[A_BIRDS] - lvB) * 0.0001f; lvK += (lv[A_CRICKETS] - lvK) * 0.0001f;
+        if ((ctrlStep++ & 63u) == 0u) {
+            // 64-sample step equivalent to 1 - (1 - a)^64
+            lvT += (lv[A_TRAFFIC] - lvT) * 0.0127f; lvW += (lv[A_WAVES] - lvW) * 0.0127f; lvS += (lv[A_SEAL] - lvS) * 0.0127f;
+            lvH += (lv[A_WINDHI] - lvH) * 0.0127f; lvM += (lv[A_MUSIC] - lvM) * 0.0190f; lvR += (lv[A_RAIN] - lvR) * 0.0127f;
+            lvC += (lv[A_CHAT] - lvC) * 0.0127f; lvV += (lv[A_VOICES] - lvV) * 0.0064f; lvL += (lv[A_LEAVES] - lvL) * 0.0064f;
+            lvB += (lv[A_BIRDS] - lvB) * 0.0064f; lvK += (lv[A_CRICKETS] - lvK) * 0.0064f;
+            if (t >= 1000.0) t -= 1000.0;
+            tf = (float)t;
+            if (lvT > 0.002f) tSwell = 0.65f + 0.35f * sinf(tf * 0.9f) * sinf(tf * 0.31f + 1.f);
+            if (lvW > 0.002f) {
+                float a = 0.5f + 0.5f * sinf(tf * TAU_F / 6.3f + 0.8f * sinf(tf * 0.37f));
+                wEnv = 0.2f + 0.8f * a * a * a;
+                wSlow = 0.7f + 0.3f * sinf(tf * 0.21f);
+            }
+            if (lvL > 0.002f) lGust = 0.35f + 0.65f * powf(fabsf(sinf(tf * 0.23f + 1.3f) * sinf(tf * 0.57f)), 0.7f);
+            if (lvH > 0.002f) hGust = 0.45f + 0.55f * fabsf(sinf(tf * 0.33f) * sinf(tf * 0.71f + 2.f));
+        }
         float w = white(), out = 0;
-        float tf = (float)fmod(t, 1000.0);
         if (lvT > 0.002f) {   // traffic: a deep rumble that swells as cars pass, and a faint engine drone
             brown = brown * 0.995f + w * 0.02f;
             tlp += (brown - tlp) * 0.05f;
-            float swell = 0.65f + 0.35f * sinf(tf * 0.9f) * sinf(tf * 0.31f + 1.f);
-            out += (tlp * 5.5f + sinf(TAU_F * 58.f * tf) * 0.03f * swell) * swell * lvT;
+            out += (tlp * 5.5f + sinf(TAU_F * 58.f * (float)t) * 0.03f * tSwell) * tSwell * lvT;
         }
         if (lvW > 0.002f) {   // surf: noise that rises as each wave breaks and hisses as it runs out
-            float a = 0.5f + 0.5f * sinf(tf * TAU_F / 6.3f + 0.8f * sinf(tf * 0.37f));
-            float env = 0.2f + 0.8f * a * a * a;
-            wlp += (w - wlp) * (0.025f + 0.12f * env);
+            wlp += (w - wlp) * (0.025f + 0.12f * wEnv);
             wlp2 += (wlp - wlp2) * 0.4f;
-            out += wlp2 * 2.2f * env * lvW;
+            out += wlp2 * 2.2f * wEnv * lvW;
             // and under it the deep, steady wash of open water
             slp += (w - slp) * 0.004f;
             slp2 += (slp - slp2) * 0.01f;
-            out += (slp - slp2) * 5.f * (0.7f + 0.3f * sinf(tf * 0.21f)) * lvW;
+            out += (slp - slp2) * 5.f * wSlow * lvW;
         }
         if (lvC > 0.002f) out += talking(dt) * lvC;
         if (lvL > 0.002f) {   // leaves: high, airy noise that swells with each gust, with a crackle of leaves knocking together
-            float gust = 0.35f + 0.65f * powf(fabsf(sinf(tf * 0.23f + 1.3f) * sinf(tf * 0.57f)), 0.7f);
             llp += (w - llp) * 0.3f;
             float hp = w - llp;               // brighter than the rest of the city
             llp2 += (hp - llp2) * 0.5f;
-            if (rnd01() < 0.001f + 0.008f * gust * gust) grain = std::max(grain, 0.3f + 0.7f * rnd01());
+            if (rnd01() < 0.001f + 0.008f * lGust * lGust) grain = std::max(grain, 0.3f + 0.7f * rnd01());
             grain *= 0.992f;
-            out += llp2 * (0.1f * gust * gust + 0.7f * grain) * lvL;
+            out += llp2 * (0.1f * lGust * lGust + 0.7f * grain) * lvL;
         }
         if (lvB > 0.002f) for (auto& b : song) out += birdsong(b, dt) * lvB;
         if (lvK > 0.002f) {   // two crickets, each a 4.6 kHz chirp of three quick pulses, a little out of step
@@ -124,10 +139,9 @@ struct Ambience {
             }
         }
         if (lvH > 0.002f) {   // wind up high: a hollow, gusting whistle of band-limited noise
-            float gust = 0.45f + 0.55f * fabsf(sinf(tf * 0.33f) * sinf(tf * 0.71f + 2.f));
             hlp += (w - hlp) * 0.08f;
             hlp2 += (hlp - hlp2) * 0.02f;
-            out += (hlp - hlp2) * 1.9f * gust * lvH;
+            out += (hlp - hlp2) * 1.9f * hGust * lvH;
         }
         if (lvR > 0.002f) {   // rain: steady hiss plus the odd fat drop
             rlp += (w - rlp) * 0.35f;
@@ -264,7 +278,16 @@ struct LoopSynth {
         float tki = aSkitchInt.load(std::memory_order_relaxed);
         float tkv = aSkitchSpd.load(std::memory_order_relaxed);
         float lv[A_COUNT];
-        for (int k = 0; k < A_COUNT; k++) lv[k] = aLv[k].load(std::memory_order_relaxed);
+        float lvMax = 0.f;
+        for (int k = 0; k < A_COUNT; k++) {
+            lv[k] = aLv[k].load(std::memory_order_relaxed);
+            if (lv[k] > lvMax) lvMax = lv[k];
+        }
+        if (tr < 1e-4f && tg < 1e-4f && tw < 1e-4f && tsi < 1e-4f && tki < 1e-4f && lvMax < 1e-4f &&
+            rollS < 1e-4f && grindS < 1e-4f && windS < 1e-4f && slideI < 1e-4f && skitchI < 1e-4f && gAmb.isSilent()) {
+            std::fill(out, out + frames, (short)0);
+            return;
+        }
         for (unsigned i = 0; i < frames; i++) {
             seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
             float white = (seed & 0xFFFF) / 32768.f - 1.f;
@@ -278,10 +301,13 @@ struct LoopSynth {
             skitchI += (tki - skitchI) * 0.0015f;
             skitchV += (tkv - skitchV) * 0.001f;
 
-            lp += (white - lp) * (0.02f + 0.06f * rollS);
-            lp2 += (lp - lp2) * 0.3f;
-            ph += TAU_F * (28.f + 40.f * rollS) / SR;
-            float roll = (lp2 * 3.0f) * (0.75f + 0.25f * sinf(ph)) * rollS;
+            float roll = 0.f;
+            if (rollS > 0.001f) {
+                lp += (white - lp) * (0.02f + 0.06f * rollS);
+                lp2 += (lp - lp2) * 0.3f;
+                ph += TAU_F * (28.f + 40.f * rollS) / SR;
+                roll = (lp2 * 3.0f) * (0.75f + 0.25f * sinf(ph)) * rollS;
+            }
 
             float grind = 0.f;
             if (grindS > 0.002f) {
@@ -335,9 +361,12 @@ struct LoopSynth {
                 skitch = (sinf(skPh) * 0.14f + sinf(skPh * 2.01f) * 0.06f + (skLp - skLp2) * 1.4f * rat) * skitchI * (0.45f + 0.65f * skitchV);
             }
 
-            lpw += (white - lpw) * 0.01f;
-            float wind = lpw * 4.0f * windS;
-            float amb = gAmb.sample(lv);
+            float wind = 0.f;
+            if (windS > 0.001f) {
+                lpw += (white - lpw) * 0.01f;
+                wind = lpw * 4.0f * windS;
+            }
+            float amb = (lvMax > 1e-4f || !gAmb.isSilent()) ? gAmb.sample(lv) : 0.f;
             float v = clampf((roll + grind + slide + skitch + wind + amb) * 0.6f, -1.f, 1.f);
             out[i] = (short)(v * 30000);
         }
@@ -568,6 +597,10 @@ void Sfx::shutdown() {
 void AmbienceDriver::update(float dt, bool title, bool onTrain, Vector3 ear, float skyNight,
                             const World& w, const Traffic& t, const Seaplanes& sp,
                             const Birds& bi, const Weather& wx, Sfx& sfx) {
+    if (title) {
+        sfx.setAmbience({});
+        return;
+    }
     if ((waterT -= dt) <= 0.f) {
         waterT = 0.25f;
         treeK = smooth01(0.5f, 8.f, w.treesNear(ear.x, ear.z));
@@ -579,28 +612,36 @@ void AmbienceDriver::update(float dt, bool title, bool onTrain, Vector3 ear, flo
         }
         waterK = clampf(wsum / 7.f, 0, 1);
     }
-    float traffic = 0, music = 0, talk = 0, bellD = 1e9f;
-    for (const auto& c : t.cars) {
-        float d2 = sq(c.pos.x - ear.x) + sq(c.pos.z - ear.z);
-        if (d2 > 160 * 160) continue;
-        float d = sqrtf(d2);
-        if (c.type == CT_PEDALBUS) {
-            music = std::max(music, 1.f - smooth01(10.f, 75.f, d));
-            talk += 2.5f * (1.f - smooth01(5.f, 45.f, d));
+    if ((actorT -= dt) <= 0.f) {
+        actorT = 0.10f;
+        float traffic = 0, music = 0, talk = 0, bellD = 1e9f;
+        for (const auto& c : t.cars) {
+            float d2 = sq(c.pos.x - ear.x) + sq(c.pos.z - ear.z);
+            if (d2 > 160 * 160) continue;
+            float d = sqrtf(d2);
+            if (c.type == CT_PEDALBUS) {
+                music = std::max(music, 1.f - smooth01(10.f, 75.f, d));
+                talk += 2.5f * (1.f - smooth01(5.f, 45.f, d));
+            }
+            if (c.type == CT_CABLECAR || c.type == CT_STREETCAR || c.type == CT_LRV)
+                talk += 1.2f * (1.f - smooth01(4.f, 28.f, d));
+            if (c.type == CT_CABLECAR) bellD = std::min(bellD, d);
+            traffic += (0.3f + c.speed / 15.f) / (1.f + d2 / 900.f);
         }
-        if (c.type == CT_CABLECAR || c.type == CT_STREETCAR || c.type == CT_LRV)
-            talk += 1.2f * (1.f - smooth01(4.f, 28.f, d));
-        if (c.type == CT_CABLECAR) bellD = std::min(bellD, d);
-        traffic += (0.3f + c.speed / 15.f) / (1.f + d2 / 900.f);
+        for (const auto& pd : t.peds) {
+            float d2 = sq(pd.pos.x - ear.x) + sq(pd.pos.z - ear.z);
+            if (d2 > 30 * 30 || fabsf(pd.pos.y - ear.y) > 12) continue;
+            float k = 1.f - sqrtf(d2) / 30.f;
+            float chatty = pd.carry == CARRY_LAPTOP ? 0.1f : pd.mode == 3 ? 0.3f : pd.mode != 2 ? 0.35f
+                         : pd.idle == IDLE_CHAT ? 1.6f : pd.idle == IDLE_CALL ? 1.f : 0.5f;
+            talk += k * k * chatty;
+        }
+        cachedTraffic = traffic;
+        cachedMusic = music;
+        cachedTalk = talk;
+        cachedBellD = bellD;
     }
-    for (const auto& pd : t.peds) {
-        float d2 = sq(pd.pos.x - ear.x) + sq(pd.pos.z - ear.z);
-        if (d2 > 30 * 30 || fabsf(pd.pos.y - ear.y) > 12) continue;
-        float k = 1.f - sqrtf(d2) / 30.f;
-        float chatty = pd.carry == CARRY_LAPTOP ? 0.1f : pd.mode == 3 ? 0.3f : pd.mode != 2 ? 0.35f
-                     : pd.idle == IDLE_CHAT ? 1.6f : pd.idle == IDLE_CALL ? 1.f : 0.5f;
-        talk += k * k * chatty;
-    }
+    float traffic = cachedTraffic, music = cachedMusic, talk = cachedTalk, bellD = cachedBellD;
     if (onTrain) talk += 0.8f;
     float above = ear.y - w.terrain(ear.x, ear.z);
     float high = std::max(w.onBridge(ear.x, ear.z) ? 0.75f : 0.f, smooth01(70.f, 200.f, ear.y));

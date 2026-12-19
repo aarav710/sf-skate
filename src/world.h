@@ -317,7 +317,7 @@ struct World {
     void compactHeightfields();
     bool hasPendingBake() const;
     // slim: position and color only (the far pass)
-    void drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim);
+    void drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly = false);
     void drawWater(const Shader& sh, bool slim);
     bool hasNearWater(Vector3 cam, float rad) const;
     // shadow maps: draw every chunk inside the light's box (lightView space: |x|,|y| < half, -zFar < z < 0).

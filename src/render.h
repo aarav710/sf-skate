@@ -67,6 +67,7 @@ struct Renderer {
     float half[MAXC]{};
     bool farCasc = false;      // the far cascade is in use this frame
     bool farDirty = true;      // ... and needs drawing again (moved, or the sun turned)
+    bool casc1Dirty = true;    // cascade 1 (1024^2, 30 Hz amortized) needs redrawing this frame
     bool shadowsActive = false; // deferred until first non-title shadow pass (saves 32 MB on title)
 
     // street lamps the near pass lights with (sized into the city shader's uniform array). 64 covers every street
@@ -80,11 +81,12 @@ struct Renderer {
     // off-screen scene: multisampled color + depth, resolved into `scene`; alpha = 1 - bloom. Half-float on High
     // (HDR: lights and the sun don't clip, the post pass tone maps them).
     // 4-level bloom pyramid: A (w/2), B (w/4), D (w/8), E (w/16) in R11G11B10F.
-    unsigned msFbo = 0, msColor = 0, msDepthTex = 0;
+    unsigned msFbo = 0, msColor = 0, msDepthTex = 0, msDepthRbo = 0;
     int msSamples = 0;
     bool hdr = false;
     int allocQuality = -1;
-    RenderTexture2D scene{}, bloomA{}, bloomB{}, bloomD{}, bloomE{};
+    RenderTexture2D scene{}, postOut{}, bloomA{}, bloomB{}, bloomD{}, bloomE{};
+    bool postOutValid = false;
     int w = 0, h = 0;
     // ambient occlusion + short-range contact shadows (High): reads msDepthTex directly (sampler2DMS),
     // half size RGBA16F (r = AO, g = view depth, b = contact shadow)
@@ -129,7 +131,10 @@ struct Renderer {
     void uploadSigns(World& w);
     void drawSigns(const Camera3D& cam, float nearD, float farD, bool farPass);
     void endScene(bool sunShafts);  // resolve, AO, bloom
-    void present(const Grade& g);   // draw the graded scene to the screen
+    void present(const Grade& g);   // grade scene at scene res into postOut and upscale to screen
+    bool hasCachedFrame() const { return postOutValid && postOut.id != 0; }
+    void invalidateCachedFrame() { postOutValid = false; }
+    void presentCached();           // blit last tonemapped frame to screen (zero 3D/shader cost on pause/map/unfocused)
 
 private:
     struct CityLocs {
@@ -157,7 +162,6 @@ private:
     };
 
     Matrix savedP{}, savedMV{};
-    int vp[4]{};
     CityLocs locCity{}, locFar{}, locSign{}, locSignFar{};
     CityLocs locSea{}, locSeaFar{};
     SkyLocs locSky{};
@@ -179,6 +183,8 @@ private:
     Matrix shProj[MAXC]{};
     Vector3 farAt{1e9f, 0, 0}, farSun{};   // where the far cascade was last drawn, and for which sun
     int farWait = 0;                       // frames since it was last drawn
+    Vector3 casc1At{1e9f, 0, 0}, casc1Fwd{0, 0, 1}, casc1Sun{};
+    int casc1Wait = 0;
     std::vector<std::pair<float, int>> nightLightScratch;
     void ambientOcclusion(bool sunShafts);
     void ensureShadows();

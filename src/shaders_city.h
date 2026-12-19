@@ -315,7 +315,7 @@ void main() {
         envAmt = 1.0;
     } else if (m == MAT_FOLIAGE) {
         rough = 0.55;
-        envAmt = 0.14;
+        envAmt = 0.0;
         base *= mix(vec3(.70, .78, .84), vec3(1.24, 1.14, .95), clamp(N.y * .5 + .5, 0.0, 1.0));
     } else if (m == MAT_ROOF) {
         evalRoof(N, base, rough);
@@ -404,6 +404,7 @@ void main() {
     }
 #else
     vec3 Nspec = N;
+    float wetS = 0.0;
 #endif
 
     vec3 col = base * (1.0 - metallic * 0.82) * light;
@@ -413,9 +414,12 @@ void main() {
         col += base * vec3(1.30, 1.40, 0.50) * sunL * backLit * (0.40 + 0.60 * sh) * 0.55 * (1.0 - night * 0.85);
     }
 
-    vec3 sunSpec = (m == MAT_INTERIOR) ? vec3(0.0) : sunL * evalPBRSpec(Nspec, V, sunDir, rough, F0) * sh * (1.0 - wet * 0.55);
-    if (clearcoat > 0.0) {
-        sunSpec += sunL * evalPBRSpec(N, V, sunDir, 0.14, vec3(0.04)) * clearcoat * 1.15 * sh * (1.0 - wet * 0.55);
+    vec3 sunSpec = vec3(0.0);
+    if (m != MAT_INTERIOR && sh > 0.001 && (nl > 0.0 || wetS > 0.0)) {
+        float specScale = sh * (1.0 - wet * 0.55);
+        sunSpec = sunL * evalPBRSpec(Nspec, V, sunDir, rough, F0) * specScale;
+        if (clearcoat > 0.0)
+            sunSpec += sunL * evalPBRSpec(N, V, sunDir, 0.14, vec3(0.04)) * clearcoat * 1.15 * specScale;
     }
 #if !FAR
     vec3 totalSpec = sunSpec + lampSpec;
@@ -425,12 +429,11 @@ void main() {
     col += totalSpec;
     bloom += clamp(dot(totalSpec, vec3(0.33)) - 0.55, 0.0, 0.85);
 
-    // Unified roughness-aware directional environment reflection (near wet puddles + near/far clearcoat & PBR)
-    float envCutoff = 0.56;
+    // Unified roughness-aware directional environment reflection (skip dry matte asphalt/foliage where Fresnel < 0.3%)
+    float envCutoff = 0.40;
     float envWet = 0.0;
     float envAo = 1.0;
 #if !FAR
-    envCutoff = 0.60;
     envWet = wetS;
     envAo = 0.58 + 0.42 * ao;
 #endif
@@ -473,22 +476,28 @@ void main() {
     if (m == MAT_GROUND && wPos.y < 0.35) {
         float depth = max(-wPos.y, 0.0);
         vec2 p = wPos.xz;
-        float fade = clamp(1.0 - dist / 700.0, 0.0, 1.0);
-        float c1 = vnoise(p * 0.7 + vec2(time * 0.35, time * 0.2)), c2 = vnoise(p * 0.9 - vec2(time * 0.25, -time * 0.3) + 7.0);
-        float caustic = pow(1.0 - abs(c1 - c2), 10.0);
-        col += sunL * caustic * 0.55 * smoothstep(0.05, 0.4, depth) * exp(-depth * 0.55) * sh * fade;
-        float surge = washLevel(p);
-        float lace = smoothstep(0.35, 0.65, vnoise(p * 1.3 + vec2(time * 0.3, 0.0)));
-        float e = wPos.y - surge;
-        float foam = (1.0 - smoothstep(0.0, 0.1, e)) * smoothstep(-0.55 - 0.15 * lace, -0.03, e) * (0.5 + 0.5 * lace) * clamp(1.0 - dist / 900.0, 0.0, 1.0);
-        if (wPos.y > surge && wPos.y < surge + 0.35) col *= 0.72;
-        col = mix(col, vec3(0.84, 0.90, 0.90) * light, foam * 0.8);
+        if (depth > 0.05 && depth < 12.0 && dist < 700.0) {
+            float fade = 1.0 - dist / 700.0;
+            float c1 = vnoise(p * 0.7 + vec2(time * 0.35, time * 0.2)), c2 = vnoise(p * 0.9 - vec2(time * 0.25, -time * 0.3) + 7.0);
+            float ca = 1.0 - abs(c1 - c2);
+            float ca2 = ca * ca;
+            float caustic = ca2 * ca2 * ca2 * ca2 * ca2;
+            col += sunL * caustic * 0.55 * smoothstep(0.05, 0.4, depth) * exp(-depth * 0.55) * sh * fade;
+        }
+        if (wPos.y > -1.0 && dist < 900.0) {
+            float surge = washLevel(p);
+            float lace = smoothstep(0.35, 0.65, vnoise(p * 1.3 + vec2(time * 0.3, 0.0)));
+            float e = wPos.y - surge;
+            float foam = (1.0 - smoothstep(0.0, 0.1, e)) * smoothstep(-0.55 - 0.15 * lace, -0.03, e) * (0.5 + 0.5 * lace) * (1.0 - dist / 900.0);
+            if (wPos.y > surge && wPos.y < surge + 0.35) col *= 0.72;
+            col = mix(col, vec3(0.84, 0.90, 0.90) * light, foam * 0.8);
+        }
         vec3 deepLit = vec3(0.012, 0.048, 0.056) * (ambL * 1.2 + sunL * 0.3);
         col = mix(deepLit, col, exp(-depth * vec3(0.42, 0.16, 0.10)));
     }
 
     float f = fogAmount(dist, fogC);
-    if (length(emis) > 0.05) f *= 0.75;
+    if (dot(emis, emis) > 0.0025) f *= 0.75;
     col = mix(col, fogC, f);
 #if SIGN
     float outA = max(signCov, signHalo);

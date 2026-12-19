@@ -278,8 +278,12 @@ float farShadow(vec3 p, vec3 Ng) {
     float e = max(abs(l.x), abs(l.y));
     if (e >= 0.97) return 1.0;
     vec3 uvc = l.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00004);
+#if FAR
+    float s = texture(shadowMap2, uvc);
+#else
     float pcfElev = mix(1.45, 0.95, smoothstep(0.18, 0.75, sunDir.y));
     float s = qual >= 1 ? tapsPoisson4(shadowMap2, uvc, shadowMisc.x * 1.25 * pcfElev) : texture(shadowMap2, uvc);
+#endif
     return mix(s, 1.0, smoothstep(0.8, 0.97, e));
 }
 
@@ -309,20 +313,24 @@ float sunShadow(vec3 p, vec3 Ng, float dist) {
         float pcfElev = mix(1.45, 0.95, smoothstep(0.18, 0.75, sunDir.y));
         vec4 l0 = lightVP0 * vec4(p + shadowOffset(Ng, k, shadowInfo.y), 1.0);
         float e0 = max(abs(l0.x), abs(l0.y));
-        if (e0 < 0.97) {
+        bool pickC1 = false;
+        if (e0 > 0.85 && shadowInfo.x > 1.5) {
+            pickC1 = (e0 >= 0.97) || (ign(gl_FragCoord.xy + vec2(17.0, 31.0)) < smoothstep(0.85, 0.97, e0));
+        }
+        if (pickC1) {
+            vec4 l1 = lightVP1 * vec4(p + shadowOffset(Ng, k, shadowInfo.z), 1.0);
+            float e1 = max(abs(l1.x), abs(l1.y));
+            if (e1 >= 0.98) return mix(1.0, farShadow(p, Ng), shadowInfo.w);
+            // Cascade 1 is half the resolution of Cascade 0 (shSize / 2), so uv texel is 2 * shadowMisc.x.
+            s = tapsPoisson4(shadowMap1, l1.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00004), shadowMisc.x * 2.2 * pcfElev);
+            fade = max(fade, smoothstep(0.88, 0.98, e1));
+        } else if (e0 < 0.97) {
             vec3 c0 = l0.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00002);
             s = qual >= 2 ? tapsPoisson8(shadowMap0, c0, shadowMisc.x * 1.6 * pcfElev)
                           : tapsPoisson4(shadowMap0, c0, shadowMisc.x * 1.3 * pcfElev);
-        }
-        if (e0 > 0.85 && shadowInfo.x > 1.5) {
-            vec4 l1 = lightVP1 * vec4(p + shadowOffset(Ng, k, shadowInfo.z), 1.0);
-            float e1 = max(abs(l1.x), abs(l1.y));
-            if (e0 >= 0.97 && e1 >= 0.98) return mix(1.0, farShadow(p, Ng), shadowInfo.w);
-            float s1 = tapsPoisson4(shadowMap1, l1.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00004), shadowMisc.x * 1.4 * pcfElev);
-            if (e0 < 0.97) s = mix(s, s1, smoothstep(0.85, 0.97, e0));
-            else { s = s1; fade = max(fade, smoothstep(0.88, 0.98, e1)); }
-        } else if (e0 > 0.90) {
-            fade = max(fade, smoothstep(0.9, 0.97, e0));
+            if (shadowInfo.x <= 1.5 && e0 > 0.90) fade = max(fade, smoothstep(0.9, 0.97, e0));
+        } else {
+            fade = 1.0;
         }
     }
     float tail = fade > 0.0 ? farShadow(p, Ng) : 1.0;

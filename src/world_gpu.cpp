@@ -665,7 +665,7 @@ static void endStatic(int locOrg) {
     rlDisableShader();
 }
 
-void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim) {
+void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly) {
     int locOrg = beginStatic(sh, drawScratch->orgCache);
     Matrix mvp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     ViewFrustum fr = ViewFrustum::fromMVP(cam, mvp);
@@ -673,6 +673,7 @@ void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader&
     vis.clear();
 
     auto consider = [&](const Chunk& ch) {
+        if (coverOnly && ch.layer != LAYER_MAIN) return;
         float nearest = fr.testBox(ch.mn, ch.mx, nearD, farD);
         if (nearest < 0) return;
         if (ch.layer != LAYER_MAIN) {
@@ -699,7 +700,13 @@ void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader&
         if (a.rank != b.rank) return a.rank < b.rank;
         return a.dist2 < b.dist2;
     });
-    for (const auto& it : vis) drawChunk(locOrg, *it.ch, slim);
+    const bool useSlimVao = slim || coverOnly;
+    for (const auto& it : vis) drawChunk(locOrg, *it.ch, useSlimVao);
+
+    if (coverOnly) {
+        endStatic(locOrg);
+        return;
+    }
 
     auto& visFol = drawScratch->visFol;
     visFol.clear();

@@ -8,6 +8,7 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #endif
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -221,6 +222,14 @@ struct World::FolWork {
     Vector3 previousCam{};
     double previousTime = 0;
     bool quit = false;
+    std::atomic<int> busy{0};
+    Vector3 lastPlanCam{1e9f, 0, 1e9f}, lastPlanPlayer{1e9f, 0, 1e9f};
+    FoliageStats lastStats{};
+    bool hasLastStats = false;
+    // Persistent interior staging + dirty check (trimmed after 120 idle frames)
+    BakeScratch roomScratch;
+    Vector3 lastRoomCam{1e9f, 0, 1e9f};
+    int roomIdle = 0;
 
     void stop() {
         {
@@ -376,6 +385,15 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
     InteriorStats st;
     double t0 = GetTime();
     if (intPool) intPool->beginFrame();
+    if (!folWork) folWork.reset(new FolWork());
+    FolWork& fw = *folWork;
+    bool moved = Vector3DistanceSqr(cam, fw.lastRoomCam) >= 1.f;
+    if (!moved && roomQueue.empty()) {
+        if (++fw.roomIdle == 120 && fw.roomScratch.g.capacity() > 0) fw.roomScratch = BakeScratch{};
+        st.cached = (int)interiorMesh.size();
+        return st;
+    }
+    fw.lastRoomCam = cam;
     for (auto it = interiorMesh.begin(); it != interiorMesh.end();) {
         const House& h = houses[interiorSrc[it->first].houseIdx];
         if (roomDistance(cam, h) > INTERIOR_DROP) {
@@ -386,7 +404,11 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
     }
     auto& want = roomQueue;
     nearbyRooms(cam, want);
-    BakeScratch sc;
+    if (want.empty()) {
+        if (++fw.roomIdle == 120 && fw.roomScratch.g.capacity() > 0) fw.roomScratch = BakeScratch{};
+    } else {
+        fw.roomIdle = 0;
+    }
     size_t k = 0;
     for (; k < want.size() && (k == 0 || GetTime() - t0 < budget); k++) {
         if (!intPool) intPool.reset(new DynPool(131072, 393216, 3000));
@@ -397,7 +419,7 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
         RNG hr = s.hr;
         buildHouseInteriorMesh(h, s.base, s.top, s.doorU, hr, m);
         Baked bk;
-        bakeChunkSingle(*this, m, bk, sc);
+        bakeChunkSingle(*this, m, bk, fw.roomScratch);
         Chunk ch = intPool->upload(bk);
         ch.layer = LAYER_INTERIOR;
         ch.c0 = {ch.mn.x, ch.mn.z};
@@ -406,6 +428,7 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
         st.built++;
     }
     for (; k < want.size() && want[k].first < 30.f; k++) st.missingNear++;
+    if (k >= want.size()) want.clear();
     st.cached = (int)interiorMesh.size();
     st.ms = (GetTime() - t0) * 1000.0;
     return st;
@@ -417,6 +440,11 @@ void World::freeInteriors() {
         else freeStandaloneChunk(kv.second);
     }
     interiorMesh.clear();
+    roomQueue.clear();
+    if (folWork) {
+        folWork->lastRoomCam = {1e9f, 0, 1e9f};
+        folWork->roomScratch = BakeScratch{};
+    }
     if (intPool) intPool->clear();
     releaseMallocPages();
 }
@@ -442,7 +470,10 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
                     {
                         std::unique_lock<std::mutex> lk(fw.m);
                         while (!fw.quit && fw.head >= fw.queue.size()) {
-                            if (fw.cv.wait_for(lk, std::chrono::seconds(2)) == std::cv_status::timeout) {
+                            // Once scratch buffers are already released, sleep indefinitely without waking every 2 s.
+                            if (sc.g.capacity() == 0) {
+                                fw.cv.wait(lk);
+                            } else if (fw.cv.wait_for(lk, std::chrono::seconds(2)) == std::cv_status::timeout) {
                                 if (!fw.quit && fw.head >= fw.queue.size() && sc.g.capacity() > 0) {
                                     lk.unlock();
                                     sc = BakeScratch{};
@@ -452,6 +483,7 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
                         }
                         if (fw.quit) return;
                         i = fw.queue[fw.head++];
+                        fw.busy.fetch_add(1, std::memory_order_relaxed);
                     }
                     double b0 = GetTime();
                     MeshBuilder mbd;
@@ -459,11 +491,31 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
                     FolWork::FolDone d{i, Baked{}, 0};
                     bakeChunkSingle(*this, mbd, d.bk, sc);
                     d.ms = (GetTime() - b0) * 1000.0;
-                    std::lock_guard<std::mutex> lk(fw.m);
-                    fw.done.push_back(std::move(d));
+                    {
+                        std::lock_guard<std::mutex> lk(fw.m);
+                        fw.done.push_back(std::move(d));
+                    }
+                    fw.busy.fetch_sub(1, std::memory_order_relaxed);
                 }
             });
     }
+    // Fast idle path: if camera & player barely moved and no background work is pending, skip full replanning.
+    bool moved = Vector3DistanceSqr(cam, fw.lastPlanCam) >= 1.f || Vector3DistanceSqr(player, fw.lastPlanPlayer) >= 1.f;
+    if (!moved && fw.hasLastStats && fw.busy.load(std::memory_order_relaxed) == 0) {
+        bool idle = false;
+        {
+            std::lock_guard<std::mutex> lk(fw.m);
+            idle = fw.done.empty() && fw.head >= fw.queue.size();
+        }
+        if (idle) {
+            st = fw.lastStats;
+            st.uploaded = 0; st.freed = 0; st.wanted = 0; st.ms = 0;
+            if (folPool) st.reservedMB = folPool->reservedBytes / 1048576.0;
+            return st;
+        }
+    }
+    fw.lastPlanCam = cam;
+    fw.lastPlanPlayer = player;
     auto& load = fw.loadScratch;
     auto& drop = fw.dropScratch;
     foliagePlan(cam, player, load, drop);
@@ -553,6 +605,8 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
         st.cellsReady += c.ready();
     }
     st.ms = (GetTime() - t0) * 1000.0;
+    fw.lastStats = st;
+    fw.hasLastStats = (st.wanted == 0 && keep.empty());
     return st;
 }
 

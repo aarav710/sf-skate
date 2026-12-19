@@ -213,8 +213,8 @@ void Traffic::updateCats(float dt, const World& w, const Player& pl) {
     }
 }
 
-void Traffic::advanceCarPose(Car& c, float dt, float backOff, const World& w, RNG& r) {
-    Vector2 tp, tan = {cosf(c.yaw), sinf(c.yaw)};
+void Traffic::advanceCarPose(Car& c, float dt, float backOff, const World& w, RNG& r, bool nearPose) {
+    Vector2 tp, tan = {c.fwdX, c.fwdZ};
     bool deck = false;
     auto dirOf = [](int d) { return Vector2{(float)DI[d], (float)DJ[d]}; };
     if (c.mode == 0) {
@@ -282,10 +282,18 @@ void Traffic::advanceCarPose(Car& c, float dt, float backOff, const World& w, RN
     Vector2 cur = c.placed ? Vector2{c.pos.x, c.pos.z} : tp;
     Vector2 np = Vector2Lerp(cur, tp, c.placed ? 1 - expf(-dt * 7) : 1.f);
     c.yaw = wrapPi(lerpAngle(c.yaw, atan2f(tan.y, tan.x), c.placed ? 1 - expf(-dt * 10) : 1.f));
+    c.fwdX = cosf(c.yaw);
+    c.fwdZ = sinf(c.yaw);
     auto H = [&](float x, float z) { return deck ? w.ground(x, z, 1e5f) : w.terrain(x, z) + 0.08f; };
-    const CarModel& cm = carModel(c.type);
-    float cy = 0.f;
-    fitVehicleSlope(np.x, np.y, c.yaw, cm.halfLen * 0.8f, cm.halfWid * 0.85f, H, cy, c.pitch, c.roll, !deck);
+    float cy = c.pos.y;
+    if (nearPose || !c.placed) {
+        const CarModel& cm = carModel(c.type);
+        fitVehicleSlope(np.x, np.y, c.yaw, cm.halfLen * 0.8f, cm.halfWid * 0.85f, H, cy, c.pitch, c.roll, !deck);
+    } else {
+        if (c.speed > 0.05f || deck) cy = H(np.x, np.y);
+        c.pitch = 0.f;
+        c.roll = 0.f;
+    }
     c.pos = {np.x, cy, np.y};
     c.placed = true;
 }
@@ -294,16 +302,28 @@ void Traffic::updateCars(float dt, World& w, const Player& pl) {
     RNG& r = rng;
     Vector3 pp = pl.pos;
     const float CELL = 40.f;
-    auto cellKey = [](int cx, int cz) { return (uint64_t)((uint32_t)(cx + 2048) << 12 | (uint32_t)(cz + 2048)); };
-    carCells.clear();
-    for (size_t k = 0; k < cars.size(); k++)
-        if (cars[k].placed)
-            carCells.push_back(cellKey((int)floorf(cars[k].pos.x / CELL), (int)floorf(cars[k].pos.z / CELL)) << 32 | k);
-    std::sort(carCells.begin(), carCells.end());
+    auto cellKey = [](int cx, int cz) -> uint32_t { return ((uint32_t)(cx + 2048) << 12) | (uint32_t)(cz + 2048); };
+    auto cellBucket = [](int cx, int cz) -> uint32_t {
+        return (((uint32_t)cx * 73856093u) ^ ((uint32_t)cz * 19349663u)) & (CAR_HASH_SIZE - 1);
+    };
+    if ((int)carHead.size() != CAR_HASH_SIZE) carHead.assign(CAR_HASH_SIZE, -1);
+    else std::fill(carHead.begin(), carHead.end(), -1);
+    if (carNext.size() != cars.size()) {
+        carNext.resize(cars.size());
+        carCellKey.resize(cars.size());
+    }
+    for (int k = 0; k < (int)cars.size(); k++) {
+        if (!cars[k].placed) continue;
+        int cx = (int)floorf(cars[k].pos.x / CELL), cz = (int)floorf(cars[k].pos.z / CELL);
+        uint32_t b = cellBucket(cx, cz);
+        carCellKey[k] = cellKey(cx, cz);
+        carNext[k] = carHead[b];
+        carHead[b] = k;
+    }
 
     auto inWay = [](const Car& a, const Car& b, bool gap, float fwd, float from = 0) {
         const CarModel &ma = carModel(a.type), &mb = carModel(b.type);
-        Vector2 f = {cosf(a.yaw), sinf(a.yaw)}, g = {cosf(b.yaw), sinf(b.yaw)};
+        Vector2 f = {a.fwdX, a.fwdZ}, g = {b.fwdX, b.fwdZ};
         float rx = b.pos.x + g.x * fwd * 0.5f - a.pos.x, rz = b.pos.z + g.y * fwd * 0.5f - a.pos.z;
         float along = rx * f.x + rz * f.y, l = -rx * f.y + rz * f.x;
         float ga = fabsf(Vector2DotProduct(g, f)), gl = -g.x * f.y + g.y * f.x;
@@ -348,12 +368,32 @@ void Traffic::updateCars(float dt, World& w, const Player& pl) {
         return false;
     };
 
-    for (auto& c : cars) {
-        float distP = sqrtf(sq(c.pos.x - pp.x) + sq(c.pos.z - pp.z));
+    const bool hasCamera = view.x < 1e5f;
+    const float CAR_NEAR = 480.f, CAR_NEAR2 = CAR_NEAR * CAR_NEAR;
+    const int CAR_FAR_SLICES = 8;
+    carFarTurn = (carFarTurn + 1) % CAR_FAR_SLICES;
+    int skitchIdx = pl.state == Player::SKITCH ? pl.skitch.car : -1;
+
+    for (size_t ci = 0; ci < cars.size(); ci++) {
+        Car& c = cars[ci];
+        float distP2 = sq(c.pos.x - pp.x) + sq(c.pos.z - pp.z);
+        float distV2 = hasCamera ? (sq(c.pos.x - view.x) + sq(c.pos.z - view.z)) : distP2;
+        float minD2 = std::min(distP2, distV2);
+        bool nearPose = !hasCamera || minD2 <= CAR_NEAR2 || (int)ci == rideCar || (int)ci == skitchIdx;
+        float cdt = dt;
+        if (hasCamera && c.placed && !nearPose) {
+            c.lag += dt;
+            if ((int)(ci % CAR_FAR_SLICES) != carFarTurn) continue;
+            cdt = c.lag;
+            c.lag = 0.f;
+        } else if (c.lag > 0.f) {
+            cdt = dt + c.lag;
+            c.lag = 0.f;
+        }
         float target = c.maxSpeed;
-        if (c.stopT > 0) { c.stopT -= dt; target = 0; }
-        Vector2 f = {cosf(c.yaw), sinf(c.yaw)};
-        if (c.placed && distP < 40) {
+        if (c.stopT > 0) { c.stopT -= cdt; target = 0; }
+        Vector2 f = {c.fwdX, c.fwdZ};
+        if (c.placed && distP2 < 1600.f) {
             float rx = pp.x - c.pos.x, rz = pp.z - c.pos.z;
             float along = rx * f.x + rz * f.y, lat = fabsf(-rx * f.y + rz * f.x);
             const CarModel& cm = carModel(c.type);
@@ -364,7 +404,7 @@ void Traffic::updateCars(float dt, World& w, const Player& pl) {
                 if (c.honkCD <= 0 && c.speed > 3 && along < 14) { evHonk = true; c.honkCD = 4; }
             }
         }
-        c.honkCD -= dt;
+        c.honkCD -= cdt;
         float backOff = 0, tailAhead = 1e9f, laneAhead = 1e9f;
         const Car* laneAheadCar = nullptr;
         bool passing = false, queued = false;
@@ -404,9 +444,10 @@ void Traffic::updateCars(float dt, World& w, const Player& pl) {
             int cx = (int)floorf(c.pos.x / CELL), cz = (int)floorf(c.pos.z / CELL);
             for (int zz = cz - 1; zz <= cz + 1; zz++)
                 for (int xx = cx - 1; xx <= cx + 1; xx++) {
-                    uint64_t key = cellKey(xx, zz) << 32;
-                    for (auto it = std::lower_bound(carCells.begin(), carCells.end(), key); it != carCells.end() && (*it >> 32) == (key >> 32); ++it) {
-                        Car& o = cars[(uint32_t)*it];
+                    uint32_t key = cellKey(xx, zz);
+                    for (int oi = carHead[cellBucket(xx, zz)]; oi >= 0; oi = carNext[oi]) {
+                        if (carCellKey[oi] != key) continue;
+                        Car& o = cars[oi];
                         if (&o == &c) continue;
                         float rx = o.pos.x - c.pos.x, rz = o.pos.z - c.pos.z;
                         bool sameLane = c.mode == 1 && o.mode == 1 && c.path == o.path && c.type != CT_STREETCAR && o.type != CT_STREETCAR;
@@ -414,7 +455,7 @@ void Traffic::updateCars(float dt, World& w, const Player& pl) {
                         if (fabsf(rx) > CELL || fabsf(rz) > CELL || (!sameLane && fabsf(o.pos.y - c.pos.y) >= 3)) continue;
                         float along = rx * f.x + rz * f.y, lat = fabsf(-rx * f.y + rz * f.x);
                         float gap = carModel(c.type).halfLen + carModel(o.type).halfLen + 2.5f;
-                        float of = cosf(o.yaw) * f.x + sinf(o.yaw) * f.y;
+                        float of = o.fwdX * f.x + o.fwdZ * f.y;
                         if (sameLane) {
                             float loop, uc = loopPos(c, &loop);
                             along = fmodf(loopPos(o, &loop) - uc + loop, loop);
@@ -574,23 +615,23 @@ void Traffic::updateCars(float dt, World& w, const Player& pl) {
             }
         }
         float dv = target - c.speed;
-        c.speed += clampf(dv, -14 * dt, 3.5f * dt);
+        c.speed += clampf(dv, -14 * cdt, 3.5f * cdt);
         c.speed = std::max(c.speed, 0.f);
-        if (c.type == CT_PEDALBUS) c.pedal += c.speed * dt * 1.7f;
+        if (c.type == CT_PEDALBUS) c.pedal += c.speed * cdt * 1.7f;
         c.braking = dv < -0.5f;
         c.queued = queued;
-        c.still = c.speed < 0.3f ? c.still + dt : 0;
+        c.still = c.speed < 0.3f ? c.still + cdt : 0;
         float previousYaw = c.yaw;
         bool moving = c.placed && c.speed > .5f;
-        advanceCarPose(c, dt, backOff, w, r);
-        if (c.mode < 2 && c.type != CT_STREETCAR) {
-            float response = std::min(1.f, dt * 10.f);
-            float turn = moving ? wrapPi(c.yaw - previousYaw) / std::max(.01f, c.speed * dt) : 0.f;
+        advanceCarPose(c, cdt, backOff, w, r, nearPose);
+        if (nearPose && c.mode < 2 && c.type != CT_STREETCAR) {
+            float response = std::min(1.f, cdt * 10.f);
+            float turn = moving ? wrapPi(c.yaw - previousYaw) / std::max(.01f, c.speed * cdt) : 0.f;
             c.steering = lerpf(c.steering, clampf(2.8f * turn, -.48f, .48f), response);
             float dive = clampf(dv * .012f, -.026f, .012f);
             c.bodyPitch = lerpf(c.bodyPitch, dive, response);
             float light = c.braking || (queued && c.speed < .5f) ? 1.f : 0.f;
-            c.brakeLight = lerpf(c.brakeLight, light, std::min(1.f, dt * (light > 0 ? 24.f : 9.f)));
+            c.brakeLight = lerpf(c.brakeLight, light, std::min(1.f, cdt * (light > 0 ? 24.f : 9.f)));
         }
     }
 }
@@ -766,8 +807,9 @@ void Traffic::updatePedsAndDogs(float dt, World& w, const Player& pl) {
     Vector2 skV = pl.state == Player::AIR ? Vector2{pl.vel.x, pl.vel.z} : Vector2{cosf(pl.yaw) * pl.speed, sinf(pl.yaw) * pl.speed};
     float skSp = Vector2Length(skV);
     Vector2 skDir = skSp > 0.1f ? Vector2Scale(skV, 1.f / skSp) : Vector2{1, 0};
-    const float PED_NEAR = 300.f;
-    const int FAR_SLICES = 16;
+    const bool hasCamera = view.x < 1e5f;
+    const float PED_NEAR = hasCamera ? 245.f : 300.f;
+    const int FAR_SLICES = hasCamera ? 32 : 16;
     farTurn = (farTurn + 1) % FAR_SLICES;
     for (size_t pi = 0; pi < peds.size(); pi++) {
         Ped& p = peds[pi];
@@ -782,13 +824,14 @@ void Traffic::updatePedsAndDogs(float dt, World& w, const Player& pl) {
         if (p.mode == 3) continue;
         updateNearPed(pi, p, dt, w, pl, skDir, skSp, r);
     }
+    const float dogK = 1.f - expf(-dt * 10.f);
     for (auto& p : peds) {
         if (!p.pet) continue;
         if (std::min(sq(p.pos.x - pp.x) + sq(p.pos.z - pp.z), sq(p.pos.x - view.x) + sq(p.pos.z - view.z)) > 160 * 160) continue;
         Vector3 to = dogSpot(p, w);
         Vector2 off = {to.x - p.pos.x, to.z - p.pos.z}, go = Vector2Subtract(off, p.dogOff);
         if (sq(to.x - p.dog.x) + sq(to.z - p.dog.z) > 3 * 3 || Vector2LengthSqr(go) < 1e-4f) { p.dogOff = off; p.dog = to; continue; }
-        p.dogOff = Vector2Add(p.dogOff, Vector2Scale(go, 1 - expf(-dt * 10)));
+        p.dogOff = Vector2Add(p.dogOff, Vector2Scale(go, dogK));
         float x = p.pos.x + p.dogOff.x, z = p.pos.z + p.dogOff.y;
         p.dog = {x, w.ground(x, z, std::max(w.terrain(x, z), to.y)), z};
     }
@@ -816,7 +859,13 @@ void Traffic::updateTrains(float dt, const World& w) {
 void Traffic::update(float dt, World& w, Player& pl) {
     evHonk = false;
     clock += dt;
-    for (auto& c : cars) { c.lastPos = c.pos; c.lastYaw = c.yaw; c.lastPitch = c.pitch; c.lastRoll = c.roll; c.lastPlaced = c.placed; }
+    int skitchIdx = pl.state == Player::SKITCH ? pl.skitch.car : -1;
+    for (int ci = 0; ci < (int)cars.size(); ci++) {
+        Car& c = cars[ci];
+        if (ci == rideCar || ci == skitchIdx || sq(c.pos.x - pl.pos.x) + sq(c.pos.z - pl.pos.z) < 60.f * 60.f) {
+            c.lastPos = c.pos; c.lastYaw = c.yaw; c.lastPitch = c.pitch; c.lastRoll = c.roll; c.lastPlaced = c.placed;
+        }
+    }
     updateCats(dt, w, pl);
     updateCars(dt, w, pl);
     updatePedsAndDogs(dt, w, pl);

@@ -120,6 +120,7 @@ void Birds::update(float dt, const World& w, Vector3 sk, float skSpeed) {
         b.t += dt;
         if (b.gull) {   // wheel round in a lazy circle that wanders, rising and dipping on the breeze
             b.phase += b.speed * dt;
+            if (sq(b.home.x - sk.x) + sq(b.home.z - sk.z) > 520.f * 520.f && Vector3LengthSqr(b.pos) > 0) continue;
             float r = b.radius * (1 + 0.25f * sinf(b.t * 0.13f));
             Vector3 c = {b.home.x + sinf(b.t * 0.05f) * 25, 0, b.home.z + cosf(b.t * 0.043f) * 25};
             Vector3 np = {c.x + cosf(b.phase) * r, b.alt + sinf(b.t * 0.4f) * 3, c.z + sinf(b.phase) * r};
@@ -130,6 +131,7 @@ void Birds::update(float dt, const World& w, Vector3 sk, float skSpeed) {
         }
         float dx = b.pos.x - sk.x, dz = b.pos.z - sk.z, d2 = dx * dx + dz * dz;
         if (b.state == 0) {
+            if (d2 > 200.f * 200.f) continue;
             // pecking about: little steps, turning now and then
             if (fmodf(b.t + b.phase, 2.3f) < dt * 1.5f) b.yaw += sinf(b.phase * 7 + b.t) * 1.4f;
             if (fmodf(b.t * 1.7f + b.phase, 3.f) < 0.6f) {

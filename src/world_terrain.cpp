@@ -3,6 +3,7 @@
 #include "world_cache.h"
 #include "gfx_util.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <thread>

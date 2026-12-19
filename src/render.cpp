@@ -33,19 +33,24 @@ static Shader cityShader(bool far, bool sign = false, const char* body = CITY_FS
 // Store all four corners per cell so cloud noise needs a single fetch.
 // Match skyHash's unsigned wraparound and 24-bit values exactly.
 static unsigned buildSkyLattice() {
-    auto value = [](unsigned x, unsigned y) {
+    auto value = [](unsigned x, unsigned y) -> unsigned char {
         unsigned h = x * 374761393u + y * 668265263u;
         h = (h ^ (h >> 13)) * 1274126177u;
-        return float((h ^ (h >> 16)) & 0xffffffu) / 16777216.f;
+        return (unsigned char)(((h ^ (h >> 16)) >> 16) & 0xffu);
     };
-    std::vector<Vector4> cells(256 * 256);
+    std::vector<unsigned char> cells(256 * 256 * 4);
     for (int y = -64; y < 192; ++y)
-        for (int x = -64; x < 192; ++x)
-            cells[(y + 64) * 256 + x + 64] = {value(x,y), value(x+1,y), value(x,y+1), value(x+1,y+1)};
+        for (int x = -64; x < 192; ++x) {
+            size_t idx = ((size_t)(y + 64) * 256 + (size_t)(x + 64)) * 4;
+            cells[idx + 0] = value(x, y);
+            cells[idx + 1] = value(x + 1, y);
+            cells[idx + 2] = value(x, y + 1);
+            cells[idx + 3] = value(x + 1, y + 1);
+        }
     unsigned tex;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 256, 256, 0, GL_RGBA, GL_FLOAT, cells.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, cells.data());
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -250,12 +255,13 @@ void Renderer::freeShadows() {
     }
     glActiveTexture(GL_TEXTURE0);
     farDirty = true;
+    casc1Dirty = true;
     shadowsActive = false;
 }
 
 void Renderer::ensureShadows() {
     // Low: 0 cascades; Medium: cascades 0 & 2; High: cascades 0, 1 & 2.
-    // Cascade 0 uses 24-bit depth for tight near skater/curb shadows; cascades 1 & 2 use 16-bit depth.
+    // Cascade 0 uses 24-bit 2048^2 depth; cascade 1 uses 16-bit 1024^2 (4x less fillrate); cascade 2 uses 16-bit 2048^2.
     bool want[MAXC] = {quality >= 1, quality >= 2, quality >= 1};
     for (int k = 0; k < MAXC; k++) {
         if (!want[k] && shTex[k]) {
@@ -265,10 +271,11 @@ void Renderer::ensureShadows() {
             glDeleteTextures(1, &shTex[k]); shTex[k] = 0;
         } else if (want[k] && !shTex[k]) {
             bool d16 = (k != 0);
+            int sz = (k == 1) ? (shSize / 2) : shSize;
             glActiveTexture(GL_TEXTURE10 + k);
             glGenTextures(1, &shTex[k]);
             glBindTexture(GL_TEXTURE_2D, shTex[k]);
-            glTexImage2D(GL_TEXTURE_2D, 0, d16 ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24, shSize, shSize, 0,
+            glTexImage2D(GL_TEXTURE_2D, 0, d16 ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24, sz, sz, 0,
                          GL_DEPTH_COMPONENT, d16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -282,6 +289,7 @@ void Renderer::ensureShadows() {
             glDrawBuffer(GL_NONE);
             glReadBuffer(GL_NONE);
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) TraceLog(LOG_WARNING, "SFSKATE: shadow map %d incomplete", k);
+            if (k == 1) casc1Dirty = true;
             if (k == 2) farDirty = true;
         }
     }
@@ -292,11 +300,12 @@ void Renderer::ensureShadows() {
 
 void Renderer::setQuality(int q) {
     quality = q;
-    int samples = 4;   // the resolve is cheap, and 2x measured no faster here
+    int samples = (q == 0) ? 1 : 4;   // Low skips 4x MSAA to cut fillrate & save ~99 MiB VRAM
     bool wantHdr = q == 2;
     if (samples != msSamples || wantHdr != hdr || allocQuality != quality) freeTargets();
     msSamples = samples;
     hdr = wantHdr;
+    postOutValid = false;
     SetShaderValue(city, locCity.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(cityFar, locFar.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(sea, locSea.qual, &quality, SHADER_UNIFORM_INT);
@@ -315,13 +324,15 @@ void Renderer::freeTargets() {
     glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
     glActiveTexture(GL_TEXTURE0);
     glDeleteFramebuffers(1, &msFbo);
-    glDeleteRenderbuffers(1, &msColor);
-    glDeleteTextures(1, &msDepthTex);
-    msFbo = msColor = msDepthTex = 0;
-    for (auto* t : {&scene, &bloomA, &bloomB, &bloomD, &bloomE, &aoA, &aoB}) {
+    if (msColor) glDeleteRenderbuffers(1, &msColor);
+    if (msDepthTex) glDeleteTextures(1, &msDepthTex);
+    if (msDepthRbo) glDeleteRenderbuffers(1, &msDepthRbo);
+    msFbo = msColor = msDepthTex = msDepthRbo = 0;
+    for (auto* t : {&scene, &postOut, &bloomA, &bloomB, &bloomD, &bloomE, &aoA, &aoB}) {
         if (t->id) UnloadRenderTexture(*t);
         *t = {};
     }
+    postOutValid = false;
     w = h = 0;
     allocQuality = -1;
 }
@@ -361,21 +372,32 @@ void Renderer::ensureTargets() {
     freeTargets();
     w = W; h = H;
     allocQuality = quality;
-    glGenRenderbuffers(1, &msColor);
-    glBindRenderbuffer(GL_RENDERBUFFER, msColor);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, msSamples, hdr ? GL_RGBA16F : GL_RGBA8, w, h);
-    // Multisampled depth texture (sample 0 read directly by SSAO and post bilateral upsample, avoiding dsTex + depth blit)
-    glGenTextures(1, &msDepthTex);
-    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
-    glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, msSamples, GL_DEPTH_COMPONENT24, w, h, GL_TRUE);
-    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+    scene = makeTarget(w, h, hdr ? GL_RGBA16F : GL_RGBA8, true);
+    // Scene-resolution graded output: runs POST_FS at scene res (saving 44-75% fragments on Retina)
+    // and caches the tonemapped image for zero-cost pause/map/menu/unfocused redraws.
+    postOut = makeTarget(w, h, GL_RGBA8, true);
     glGenFramebuffers(1, &msFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, msFbo);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msColor);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D_MULTISAMPLE, msDepthTex, 0);
+    if (msSamples > 1) {
+        glGenRenderbuffers(1, &msColor);
+        glBindRenderbuffer(GL_RENDERBUFFER, msColor);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, msSamples, hdr ? GL_RGBA16F : GL_RGBA8, w, h);
+        // Multisampled depth texture (sample 0 read directly by SSAO and post bilateral upsample, avoiding dsTex + depth blit)
+        glGenTextures(1, &msDepthTex);
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
+        glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, msSamples, GL_DEPTH_COMPONENT24, w, h, GL_TRUE);
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msColor);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D_MULTISAMPLE, msDepthTex, 0);
+    } else {
+        glGenRenderbuffers(1, &msDepthRbo);
+        glBindRenderbuffer(GL_RENDERBUFFER, msDepthRbo);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scene.texture.id, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, msDepthRbo);
+    }
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) TraceLog(LOG_WARNING, "SFSKATE: scene target incomplete");
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    scene = makeTarget(w, h, hdr ? GL_RGBA16F : GL_RGBA8, true);
     if (quality >= 1) {
         // 4-level linear HDR bloom pyramid in R11F_G11F_B10F (non-negative RGB, no alpha needed)
         bloomA = makeTarget(std::max(1, w / 2), std::max(1, h / 2), GL_R11F_G11F_B10F, true);
@@ -485,7 +507,11 @@ void Renderer::setLamps(const Vector4* l, int n) {
     const std::pair<const Shader*, const CityLocs*> nearPasses[2] = {{&city, &locCity}, {&citySign, &locSign}};
     for (const auto& [s, C] : nearPasses) {
         if (n > 0) SetShaderValueV(*s, C->lamps, l, SHADER_UNIFORM_VEC4, n);
-        if (n > 0) SetShaderValueV(*s, C->lampBins, bins, SHADER_UNIFORM_UIVEC4, 24);
+        if (n > 0 && C->lampBins >= 0) {
+            glUseProgram(s->id);
+            glUniform4uiv(C->lampBins, 24, &bins[0][0]);
+            glUseProgram(0);
+        }
         SetShaderValue(*s, C->lampN, &n, SHADER_UNIFORM_INT);
         SetShaderValue(*s, C->lampBMin, &bMin, SHADER_UNIFORM_VEC3);
         SetShaderValue(*s, C->lampBMax, &bMax, SHADER_UNIFORM_VEC3);
@@ -544,7 +570,6 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
         shadowsActive = true;
         ensureShadows();
     }
-    const float DIST = 1300.f;
     Vector3 up = fabsf(sunDir.y) > 0.98f ? V3(1, 0, 0) : V3(0, 1, 0);
     // light basis (matches MatrixLookAt)
     Vector3 zA = Vector3Normalize(sunDir), xA = Vector3Normalize(Vector3CrossProduct(up, zA)), yA = Vector3CrossProduct(zA, xA);
@@ -552,14 +577,28 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
     for (int k = 0; k < nCasc; k++) {
         float hf = k == 0 ? (nCasc == 1 ? 90.f : 50.f) : 185.f;
         float ahead = k == 0 ? (nCasc == 1 ? 70.f : 38.f) : 150.f;
+        int sz = (k == 1) ? (shSize / 2) : shSize;
         half[k] = hf;
+        if (k == 1) {
+            bool jump = sq(camPos.x - casc1At.x) + sq(camPos.z - casc1At.z) > 6.f * 6.f;
+            bool turned = Vector3DotProduct(flat, casc1Fwd) < 0.98f;
+            bool sunMoved = Vector3DotProduct(sunDir, casc1Sun) < 0.99999f;
+            casc1Wait++;
+            if (!casc1Dirty && !jump && !turned && !sunMoved && casc1Wait < 2) continue;
+            casc1Dirty = true;
+            casc1Wait = 0;
+            casc1At = camPos;
+            casc1Fwd = flat;
+            casc1Sun = sunDir;
+        }
+        float dist = (k == 0) ? 550.f : 1300.f;
         Vector3 c = Vector3Add(camPos, Vector3Scale(flat, ahead));
         c.y = camPos.y - 2.f;
-        float tex = 2 * hf / shSize;
+        float tex = 2 * hf / sz;
         float a = Vector3DotProduct(c, xA), b = Vector3DotProduct(c, yA);
         c = Vector3Add(c, Vector3Add(Vector3Scale(xA, floorf(a / tex) * tex - a), Vector3Scale(yA, floorf(b / tex) * tex - b)));
-        lightView[k] = MatrixLookAt(Vector3Add(c, Vector3Scale(zA, DIST)), c, up);
-        shProj[k] = MatrixOrtho(-hf, hf, -hf, hf, 1.0, 2 * DIST);
+        lightView[k] = MatrixLookAt(Vector3Add(c, Vector3Scale(zA, dist)), c, up);
+        shProj[k] = MatrixOrtho(-hf, hf, -hf, hf, 1.0, 2 * dist);
         lightVP[k] = MatrixMultiply(lightView[k], shProj[k]);
     }
     // the far cascade (Medium and High): a 2.9 km square around the camera with only the static city in it, so it is
@@ -586,7 +625,7 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
             lightVP[2] = MatrixMultiply(lightView[2], shProj[2]);
         }
     }
-    float info[4] = {(float)nCasc, 2 * half[0] / shSize, 2 * half[1] / shSize, shStrength};
+    float info[4] = {(float)nCasc, 2 * half[0] / shSize, 2 * half[1] / (shSize / 2), shStrength};
     float far[4] = {farCasc ? 1.f : 0.f, 2 * half[2] / shSize, 0, 0};
     struct ShPass { const Shader* s; const CityLocs* loc; bool farOnly; };
     const ShPass passes[] = {
@@ -607,9 +646,9 @@ void Renderer::beginCascade(int k) {
     rlDrawRenderBatchActive();
     savedP = rlGetMatrixProjection();
     savedMV = rlGetMatrixModelview();
-    glGetIntegerv(GL_VIEWPORT, vp);
+    int sz = (k == 1) ? (shSize / 2) : shSize;
     glBindFramebuffer(GL_FRAMEBUFFER, shFbo[k]);
-    glViewport(0, 0, shSize, shSize);
+    glViewport(0, 0, sz, sz);
     rlEnableDepthTest();   // off outside BeginMode3D, and without it nothing is written
     glClear(GL_DEPTH_BUFFER_BIT);
     glEnable(GL_POLYGON_OFFSET_FILL);
@@ -625,7 +664,7 @@ void Renderer::endCascade() {
     rlSetMatrixProjection(savedP);
     rlSetMatrixModelview(savedMV);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glViewport(0, 0, GetRenderWidth(), GetRenderHeight());
 #ifdef __APPLE__
     // The same context consumes each shadow map in submission order.
     // A far refresh used to block on all three cascades in succession.
@@ -739,9 +778,11 @@ void Renderer::endScene(bool sunShafts) {
     rlDrawRenderBatchActive();
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, msFbo);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scene.id);
-    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (msSamples > 1) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, msFbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scene.id);
+        glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     if (quality == 2) ambientOcclusion(sunShafts);
     if (quality == 0) return;
@@ -766,7 +807,7 @@ void Renderer::endScene(bool sunShafts) {
     down(bloomD, bloomB, 0);
     down(bloomE, bloomD, 0);
 
-    // Additive 9-tap tent upsample chain: E -> D -> B -> A
+    // Additive 4-tap bilinear tent upsample chain: E -> D -> B -> A
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
     auto up = [&](RenderTexture2D& dst, const RenderTexture2D& src, float g) {
@@ -808,11 +849,8 @@ void Renderer::ambientOcclusion(bool sunShafts) {
 
 void Renderer::present(const Grade& g) {
     rlDrawRenderBatchActive();
-    // Low skips texture passes entirely and still has the scaled scene viewport.
-    glViewport(0, 0, GetRenderWidth(), GetRenderHeight());
-    rlSetMatrixProjection(savedP);
-    rlSetMatrixModelview(savedMV);
     glDisable(GL_BLEND);
+    BeginTextureMode(postOut);
     BeginShaderMode(post);
     // Grade is uniform across the frame, including during weather transitions.
     auto gainChannel = [](float v) { return powf(std::max(v, .01f), 1.15f); };
@@ -852,13 +890,37 @@ void Renderer::present(const Grade& g) {
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
         glActiveTexture(GL_TEXTURE0);
     }
-    DrawTexturePro(scene.texture, {0, 0, (float)w, -(float)h}, {0, 0, (float)GetScreenWidth(), (float)GetScreenHeight()}, {0, 0}, 0, WHITE);
+    // Run POST_FS at scene resolution (w x h) into postOut, then hardware-upscale to native window.
+    DrawTexturePro(scene.texture, {0, 0, (float)w, -(float)h}, {0, 0, (float)w, (float)h}, {0, 0}, 0, WHITE);
     EndShaderMode();
+    EndTextureMode();
     if (quality >= 1 && msDepthTex) {
         glActiveTexture(GL_TEXTURE8);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
         glActiveTexture(GL_TEXTURE0);
     }
+    postOutValid = true;
+    int rw = GetRenderWidth(), rh = GetRenderHeight();
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, postOut.id);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, (w == rw && h == rh) ? GL_NEAREST : GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, rw, rh);
+    rlSetMatrixProjection(savedP);
+    rlSetMatrixModelview(savedMV);
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+}
+
+void Renderer::presentCached() {
+    if (!hasCachedFrame()) return;
+    rlDrawRenderBatchActive();
+    int rw = GetRenderWidth(), rh = GetRenderHeight();
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, postOut.id);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, (w == rw && h == rh) ? GL_NEAREST : GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, rw, rh);
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 }

@@ -133,33 +133,47 @@ void CameraRig::update(float dt, float now, float titleT, bool title, bool runni
         Vector3 target = {p.pos.x, p.pos.y + 1.2f, p.pos.z};
         // squeezed against a wall (tight rooms): swing round to whichever side has the most room
         auto freeFrac = [&](float cyy) {
-            Vector3 d = {-cosf(cyy) * dist, hgt, -sinf(cyy) * dist};
+            Vector3 d = {-cosf(cyy) * dist, hgt - 1.2f, -sinf(cyy) * dist};
             for (int i = 1; i <= 14; i++)
                 if (w.solidAt(Vector3Add(target, Vector3Scale(d, i / 14.f)), true)) return (i - 1) / 14.f;
             return 1.f;
         };
+        float curFree = 1.f;
         {
-            float base = yaw + orbit, wantSq = squeezeYaw;
-            float cur = freeFrac(base + squeezeYaw);
-            if (cur < 0.55f && !IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) {
-                float bestF = cur;
-                for (int k = -8; k <= 8; k++) {
-                    float a = k * PI / 8.f, f = freeFrac(base + a) - fabsf(a) * 0.03f;
-                    if (f > bestF + 0.05f) { bestF = f; wantSq = a; }
+            float base = yaw + orbit;
+            curFree = freeFrac(base + squeezeYaw);
+            squeezeT -= dt;
+            if (curFree < 0.55f && !IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) {
+                if (squeezeT <= 0.f) {
+                    squeezeT = 1.f / 15.f;
+                    wantSqueeze = squeezeYaw;
+                    float bestF = curFree;
+                    for (int k = -8; k <= 8; k++) {
+                        float a = k * PI / 8.f, f = freeFrac(base + a) - fabsf(a) * 0.03f;
+                        if (f > bestF + 0.05f) { bestF = f; wantSqueeze = a; }
+                    }
                 }
-            } else if (freeFrac(base) > 0.9f) wantSq = 0.f;
-            squeezeYaw += wrapPi(wantSq - squeezeYaw) * (1.f - expf(-dt * 3.f));
+            } else if (fabsf(squeezeYaw) < 1e-4f) {
+                if (curFree > 0.9f) wantSqueeze = 0.f;
+            } else if (freeFrac(base) > 0.9f) {
+                wantSqueeze = 0.f;
+            }
+            squeezeYaw += wrapPi(wantSqueeze - squeezeYaw) * (1.f - expf(-dt * 3.f));
         }
         float cy = yaw + orbit + squeezeYaw;
         Vector3 camRt = {-sinf(cy), 0.f, cosf(cy)};
         Vector3 desired = {p.pos.x - cosf(cy) * dist + camRt.x * slideLat, p.pos.y + hgt,
                            p.pos.z - sinf(cy) * dist + camRt.z * slideLat};
-        // pull the camera in front of walls
+        // pull the camera in front of walls (reuse freeFrac when angle & lateral drift are unchanged)
         Vector3 dir = Vector3Subtract(desired, target);
         float best = 1.f;
-        for (int i = 1; i <= 14; i++) {
-            float t = i / 14.f;
-            if (w.solidAt(Vector3Add(target, Vector3Scale(dir, t)), true)) { best = std::max(0.12f, (i - 1) / 14.f); break; }
+        if (fabsf(squeezeYaw) < 1e-4f && fabsf(slideLat) < 1e-3f) {
+            best = curFree < 1.f ? std::max(0.12f, curFree) : 1.f;
+        } else {
+            for (int i = 1; i <= 14; i++) {
+                float t = i / 14.f;
+                if (w.solidAt(Vector3Add(target, Vector3Scale(dir, t)), true)) { best = std::max(0.12f, (i - 1) / 14.f); break; }
+            }
         }
         desired = Vector3Add(target, Vector3Scale(dir, best));
         if (best < 0.6f) {
@@ -180,7 +194,8 @@ void CameraRig::update(float dt, float now, float titleT, bool title, bool runni
         if (desired.y < gy) desired.y = gy;
         pos = Vector3Lerp(pos, desired, 1.f - expf(-dt * 12.f));
         if (best < 0.99f) pos = Vector3Lerp(pos, desired, 1.f - perFrame60(0.5f, dt));
-        pos.y = std::max(pos.y, w.terrain(pos.x, pos.z) + 0.6f);
+        float posTerr = w.terrain(pos.x, pos.z);
+        pos.y = std::max(pos.y, posTerr + 0.6f);
         // a hard landing or big stomp dips the camera and punches the field of view, then it settles
         if (p.landShake > 0.f) { landKick = std::max(landKick, p.landShake); p.landShake = 0.f; }
         landKick *= expf(-dt * 6.5f);
@@ -188,7 +203,7 @@ void CameraRig::update(float dt, float now, float titleT, bool title, bool runni
         launchKick *= expf(-dt * 5.8f);
         cam.position = pos;
         float dipAmt = landKick * 0.42f + stompDip * 0.28f;
-        cam.position.y = std::max(cam.position.y - dipAmt, w.terrain(pos.x, pos.z) + 0.4f);
+        cam.position.y = std::max(cam.position.y - dipAmt, posTerr + 0.4f);
         // fine micro-rumble during fast grinds, powerslides, skitching, and heavy impacts
         if (running && !autotest) {
             float rumble = 0.f;

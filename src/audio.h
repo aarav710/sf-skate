@@ -42,6 +42,7 @@ struct Weather;
 
 struct AmbienceDriver {
     float waterK = 0, waterT = 0, treeK = 0;
+    float actorT = 0, cachedTraffic = 0, cachedMusic = 0, cachedTalk = 0, cachedBellD = 1e9f;
     float gullT = 3, cooT = 2, bellT = 3;
     void update(float dt, bool title, bool onTrain, Vector3 ear, float skyNight,
                 const World& w, const Traffic& t, const Seaplanes& sp,

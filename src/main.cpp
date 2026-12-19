@@ -35,31 +35,43 @@
 // ---------------------------------------------------------------- frame pacing
 struct FramePacer {
     bool cap60 = true;
+    int hz = 60;
     double period = 1 / 60.0;
     double next = 0.0;
-    double wakeMargin = .00035;
+    double wakeMargin = .00018;
     int frames = 0;
 
     void updatePeriod() {
-        int hz = GetMonitorRefreshRate(GetCurrentMonitor());
+        hz = GetMonitorRefreshRate(GetCurrentMonitor());
         if (hz <= 0) hz = 60;
         period = std::max(1L, lround(hz / 60.0)) / (double)hz;
     }
     void waitSlot() {
         if (++frames % 120 == 0) updatePeriod();
         double now = GetTime();
+        // On a 60 Hz display with VSync enabled, swap presentation already paces natively
+        // at 60 fps without burning a CPU core in a software spin loop.
+        if (!cap60 || (hz <= 65 && IsWindowState(FLAG_VSYNC_HINT))) { next = now; return; }
         next += period;
         // Keep the display cadence through small overruns. Reset after a
         // stall so the next frame never has to catch up a whole refresh.
-        if (!cap60 || now >= next + period * .5) { next = now; return; }
+        if (now >= next + period * .5) { next = now; return; }
         if (now >= next) return;
         if (next - now > wakeMargin) {
             double wake = next - wakeMargin;
             std::this_thread::sleep_for(std::chrono::duration<double>(wake - now));
-            // Respond to scheduler jitter quickly, then taper the spin window.
-            wakeMargin = std::clamp(std::max(wakeMargin * .97, GetTime() - wake + .00008), .00015, .002);
+            // Respond to scheduler jitter quickly, then taper the short spin window (<= 350 us).
+            wakeMargin = std::clamp(std::max(wakeMargin * .95, GetTime() - wake + .00004), .00005, .00035);
         }
-        while (GetTime() < next) {}
+        while (GetTime() < next) {
+#if defined(__x86_64__) || defined(_M_X64)
+            __builtin_ia32_pause();
+#elif defined(__aarch64__)
+            asm volatile("yield");
+#else
+            std::this_thread::yield();
+#endif
+        }
     }
 };
 
@@ -258,6 +270,7 @@ struct App {
         S.finishInit();
         if (getenv("SFSKATE_UNCAP")) pacer.cap60 = false;
         else SetWindowState(FLAG_VSYNC_HINT);
+        pacer.updatePeriod();
 
         TraceLog(LOG_INFO, "SFSKATE: %d seaplanes moored", (int)SP.moored.size());
         if (getenv("SFSKATE_SKI")) for (auto& s : SP.moored) TraceLog(LOG_INFO, "SFSKATE: seaplane at %.0f,%.0f yaw %.2f", s.pos.x, s.pos.z, s.yaw);
@@ -557,10 +570,12 @@ struct App {
             float strength = title ? 0.f : (1.f - .65f * immersion) * (1.f - 0.75f * rainK);
             int nc = R.planShadows(cam.position, camFwd, sky.sunDir, strength);
             for (int k = 0; k < nc; k++) {
+                if (k == 1 && !R.casc1Dirty) continue;
                 R.beginCascade(k);
                 bool farCasc = (k > 0), coarseFoliage = (k > 0 || nc == 1);
-                W.drawCasters(R.lightView[k], R.half[k], 2600.f, R.depth, farCasc, coarseFoliage);
-                inst::drawStaticCasters(W, R.lightView[k], R.half[k], 2600.f, R.depth, farCasc, coarseFoliage);
+                float zFar = (k == 0) ? 1100.f : 2600.f;
+                W.drawCasters(R.lightView[k], R.half[k], zFar, R.depth, farCasc, coarseFoliage);
+                inst::drawStaticCasters(W, R.lightView[k], R.half[k], zFar, R.depth, farCasc, coarseFoliage);
                 BeginShaderMode(R.depth);
                 float ahead = k == 0 ? (nc == 1 ? 70.f : 38.f) : 150.f;
                 Vector3 c = Vector3Add(cam.position, Vector3Scale(Vector3Normalize({camFwd.x, 0, camFwd.z}), ahead));
@@ -574,6 +589,7 @@ struct App {
                 inst::flush(R.depth);
                 EndShaderMode();
                 R.endCascade();
+                if (k == 1) R.casc1Dirty = false;
             }
             if (R.farCasc && R.farDirty) {
                 R.beginCascade(2);
@@ -606,7 +622,7 @@ struct App {
             BeginMode3D(cam);
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
             glDepthRange(0.0, 0.0);
-            W.drawPass(cam, 0, 270, R.cover, false);
+            W.drawPass(cam, 0, 270, R.cover, true, true);
             glDepthRange(0.0, 1.0);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             EndMode3D();
@@ -724,13 +740,53 @@ struct App {
         // Autotest measures the real frame intervals separately with GetFrameTime.
         const bool replay = at.enabled() && getenv("SFSKATE_FIXED_STEP");
         int replayFrame = 0;
+        // Cached-frame state snapshot for zero-3D-cost pause / map / picker / unfocused frames.
+        int cSw = 0, cSh = 0, cRw = 0, cRh = 0, cPreset = -1, cQual = -1, cScale = -1, cSharp = -1, cCamMode = -1;
+        bool cFog = false, cRaining = false, cBlur = false, cTitle = true;
+        Vector3 cCamPos{}, cCamTgt{};
         auto snapFn = [this](Vector3 p, float y) { snapCameraAndFx(p, y); };
         while (!WindowShouldClose()) {
             float dt = replay ? 1.f / 60.f : std::min(GetFrameTime(), 1.f / 30.f);
             float now = replay ? replayFrame++ / 60.f : (float)GetTime();
             int sw = GetScreenWidth(), sh = GetScreenHeight();
+            int rw = GetRenderWidth(), rh = GetRenderHeight();
             if (at.beforeFrame(W, P, T, JS, SP, WX, CAM, ride, menloStation, title, picker, preset, snapFn)) break;
             Input in = handleInput(dt, sw, sh);
+
+            bool focused = at.enabled() || IsWindowFocused();
+            bool wantFreeze = !at.enabled() && !firstFrame && (paused || showMap || (picker && !title) || !focused);
+            float fogTarget = heavyFog ? 0.0022f : (preset == 2 ? 0.00009f : 0.00011f);
+            bool transitioning = fabsf(sky.night - PRESETS[preset].night) > 0.002f ||
+                                 Vector3Distance(sky.sunDir, PRESETS[preset].sunDir) > 0.002f ||
+                                 fabsf(fogDen - fogTarget) > 1e-5f ||
+                                 (WX.raining ? WX.rain < 0.999f : WX.rain > 0.001f);
+            bool stateChanged = sw != cSw || sh != cSh || rw != cRw || rh != cRh ||
+                                preset != cPreset || heavyFog != cFog || WX.raining != cRaining ||
+                                R.quality != cQual || R.scalePercent != cScale ||
+                                R.motionBlur != cBlur || R.sharpen != cSharp ||
+                                title != cTitle || CAM.mode != cCamMode ||
+                                Vector3Distance(CAM.cam.position, cCamPos) > 0.005f ||
+                                Vector3Distance(CAM.cam.target, cCamTgt) > 0.005f;
+            if (stateChanged) R.invalidateCachedFrame();
+
+            if (wantFreeze && !transitioning && !stateChanged && R.hasCachedFrame() && W.backgroundUploadDone()) {
+                if (paused || !focused) {
+                    S.setLevels(0.f, 0.f, 0.f);
+                    S.setSlide(0.f, 0.f, 0.f);
+                    S.setSkitch(0.f, 0.f);
+                    S.setAmbience({});
+                }
+                if (!title) HUD.updateActiveMap(W, ride.on ? CAM.cam.target : P.pos);
+                BeginDrawing();
+                R.presentCached();
+                HUD.draw(dt, sw, sh, {W, P, T, JS, SP, WX, R, ride, CAM.cam.target, {}, tokensGot, preset, pickIdx,
+                                      -1, -1, -1, menloStation, title, picker, showHelp,
+                                      showMap, paused, false, pacer.cap60});
+                EndDrawing();
+                std::this_thread::sleep_for(std::chrono::milliseconds(focused ? 33 : 66));
+                pacer.next = GetTime();
+                continue;
+            }
 
             bool running = !title && !paused && !showMap && !picker && !ride.on && !JS.riding && !SP.riding;
             bool hitstopFrozen = running && !at.enabled() && P.fx.hitstopT > 0.f;
@@ -784,7 +840,6 @@ struct App {
                     if (BI.evScatter) S.play(S.flutter, 0.8f, 1.f + GetRandomValue(-10, 10) / 100.f);
                 }
             }
-            float fogTarget = heavyFog ? 0.0022f : (preset == 2 ? 0.00009f : 0.00011f);
             fogDen = lerpf(fogDen, fogTarget, 1.f - expf(-dt * 1.5f));
             marine = clampf((fogDen - .00011f) / (.0022f - .00011f), 0.f, 1.f);
             // In daylight the cloud deck scatters nearly white light. Keep
@@ -843,6 +898,11 @@ struct App {
             at.onStreamStats(rooms, W.updateFoliage(CAM.cam.position, P.pos, leafBudget));
 
             renderFrame(dt, now, sw, sh, running, in, vp, skitchHint, lit, fogC, horizonC, rainK);
+            cSw = sw; cSh = sh; cRw = rw; cRh = rh;
+            cPreset = preset; cFog = heavyFog; cRaining = WX.raining;
+            cQual = R.quality; cScale = R.scalePercent; cBlur = R.motionBlur; cSharp = R.sharpen;
+            cTitle = title; cCamMode = CAM.mode;
+            cCamPos = CAM.cam.position; cCamTgt = CAM.cam.target;
             if (firstFrame) {
                 firstFrame = false;
                 TraceLog(LOG_INFO, "SFSKATE: first frame done %.2fs after InitWindow", GetTime());

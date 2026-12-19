@@ -477,7 +477,9 @@ void Renderer::drawSigns(const Camera3D& cam, float nearD, float farD, bool farP
 
     for (const SignCell& c : signCells) {
         if (!c.count) continue;
-        if (fr.testBox(c.mn, c.mx, nearD, farD) < 0.f) continue;
+        // The far sign pass also has a radial lettering limit, independent of clipping.
+        float nearest = fr.testBox(c.mn, c.mx, nearD, farD);
+        if (nearest < 0.f || (farPass && nearest > farD)) continue;
         size_t base = (size_t)c.first * sizeof(FacadeSign);
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(FacadeSign), (const void*)(base + offsetof(FacadeSign, origin)));
         glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(FacadeSign), (const void*)(base + offsetof(FacadeSign, uAxis)));

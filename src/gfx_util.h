@@ -8,7 +8,7 @@
 #include <mach/mach.h>
 #endif
 
-// Gribb & Hartmann view-frustum side planes + [nearD, farD] distance culling.
+// Gribb & Hartmann view-frustum side planes + camera-space depth interval.
 struct ViewFrustum {
     Vector4 planes[4]{};
     Vector3 camPos{};
@@ -29,11 +29,15 @@ struct ViewFrustum {
         return f;
     }
 
-    // Returns nearest distance from camPos to the box if visible and overlapping [nearD, farD], else -1.
+    // Clip planes use forward depth. Return radial distance for LOD and draw ordering.
     float testBox(const Vector3& mn, const Vector3& mx, float nearD, float farD) const {
-        Vector3 c = Vector3Scale(Vector3Add(mn, mx), 0.5f);
-        float rad = Vector3Distance(mn, mx) * 0.5f;
-        if (Vector3DotProduct(Vector3Subtract(c, camPos), fwd) < -rad) return -1.f;
+        // Project the entire box onto the view axis. A distance sphere cuts
+        // off the corners of the near pass before the far pass can draw them.
+        Vector3 center = Vector3Scale(Vector3Add(mn, mx), 0.5f);
+        Vector3 halfSize = Vector3Scale(Vector3Subtract(mx, mn), 0.5f);
+        float depth = Vector3DotProduct(Vector3Subtract(center, camPos), fwd);
+        float extent = fabsf(fwd.x) * halfSize.x + fabsf(fwd.y) * halfSize.y + fabsf(fwd.z) * halfSize.z;
+        if (depth + extent < nearD || depth - extent > farD) return -1.f;
         for (const auto& p : planes) {
             float v = p.x * (p.x > 0 ? mx.x : mn.x) + p.y * (p.y > 0 ? mx.y : mn.y) + p.z * (p.z > 0 ? mx.z : mn.z) + p.w;
             if (v < 0) return -1.f;
@@ -41,13 +45,7 @@ struct ViewFrustum {
         Vector3 q = {std::max(std::max(mn.x - camPos.x, 0.f), camPos.x - mx.x),
                      std::max(std::max(mn.y - camPos.y, 0.f), camPos.y - mx.y),
                      std::max(std::max(mn.z - camPos.z, 0.f), camPos.z - mx.z)};
-        float nearest = Vector3Length(q);
-        if (nearest > farD) return -1.f;
-        Vector3 f = {std::max(fabsf(mn.x - camPos.x), fabsf(mx.x - camPos.x)),
-                     std::max(fabsf(mn.y - camPos.y), fabsf(mx.y - camPos.y)),
-                     std::max(fabsf(mn.z - camPos.z), fabsf(mx.z - camPos.z))};
-        if (Vector3Length(f) < nearD) return -1.f;
-        return nearest;
+        return Vector3Length(q);
     }
 };
 

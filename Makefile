@@ -36,6 +36,21 @@ clean:
 
 .PHONY: run clean
 
+# Measure actual throughput while replaying the same motion on every run.
+# These flags apply only to this target. Normal play retains the 60 FPS cap.
+.PHONY: benchmark
+benchmark: sfskate
+	@set -e; export SFSKATE_AUTOTEST=1 SFSKATE_FIXED_STEP=1 SFSKATE_NO_CAPTURE=1 SFSKATE_UNCAP=1; \
+	measure_scene() { \
+	    echo "$$1"; shift; \
+	    log=$$(env "$$@" ./sfskate 2>&1) || { echo "$$log"; exit 1; }; \
+	    printf '%s\n' "$$log" | grep 'SFSKATE: gameplay'; \
+	}; \
+	measure_scene 'Daytime skating' SFSKATE_PUSH=1 SFSKATE_SHOTS=6; \
+	measure_scene 'Rainy night skating' SFSKATE_PUSH=1 SFSKATE_SHOTS=3 SFSKATE_TOD=2 SFSKATE_RAIN=1; \
+	measure_scene 'Jet ski' SFSKATE_SKIRIDE=1; \
+	measure_scene 'Foggy sunset flight' SFSKATE_FLY=4 SFSKATE_FOG=1 SFSKATE_TOD=1
+
 # headless gameplay checks
 SIM_TEST_SRC := $(wildcard tests/sim*.cpp)
 SIM_TEST_OBJ := $(SIM_TEST_SRC:tests/%.cpp=build/tests/%.o)

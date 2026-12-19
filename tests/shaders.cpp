@@ -57,8 +57,11 @@ int main() {
         auto head = cityShaderPrefix(variant & 1, variant & 2);
         const char* names[] = {"city", "far city", "sign", "far sign"};
         ok &= check(names[variant], head + CITY_VS, head + CITY_FS_COMMON + CITY_FS_MATERIALS + CITY_FS_MAIN);
+        if (variant < 2)
+            ok &= check("sea", head + CITY_VS, head + CITY_FS_COMMON + CITY_FS_MATERIALS + SEA_FS_MAIN);
     }
     ok &= check("depth", DEPTH_VS, DEPTH_FS);
+    ok &= check("near cover", cityShaderPrefix(false, false) + CITY_VS, DEPTH_FS);
     ok &= check("effects", FX_VS, FX_FS);
     ok &= check("sky", SKY_VS, SKY_FS);
     // Match the varying interface of raylib's default fullscreen vertex shader.
@@ -76,6 +79,6 @@ int main() {
     ok &= check("AO blur", quad, AOBLUR_FS);
     CGLSetCurrentContext(nullptr);
     CGLReleaseContext(ctx);
-    if (ok) puts("All 13 shader programs compiled and linked.");
+    if (ok) puts("All 16 shader programs compiled and linked.");
     return ok ? 0 : 1;
 }

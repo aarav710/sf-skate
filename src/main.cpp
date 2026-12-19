@@ -49,7 +49,10 @@ struct FramePacer {
         if (++frames % 120 == 0) updatePeriod();
         double now = GetTime();
         next += period;
-        if (!cap60 || now >= next) { next = now; return; }
+        // Keep the display cadence through small overruns. Reset after a
+        // stall so the next frame never has to catch up a whole refresh.
+        if (!cap60 || now >= next + period * .5) { next = now; return; }
+        if (now >= next) return;
         if (next - now > wakeMargin) {
             double wake = next - wakeMargin;
             std::this_thread::sleep_for(std::chrono::duration<double>(wake - now));
@@ -173,6 +176,7 @@ struct App {
     Sky sky = PRESETS[0];
     bool skySnap = true, heavyFog = false;
     float fogDen = 0.00011f, titleT = 0, airT = 0;
+    float marine = 0, immersion = 0;
     bool showHelp = true, showMap = false, title = true, paused = false, picker = true;
     CaltrainRide ride{};
 
@@ -550,7 +554,7 @@ struct App {
         BeginDrawing();
         // shadow cascades
         {
-            float strength = title ? 0.f : (heavyFog ? 0.45f : 1.f) * (1.f - 0.75f * rainK);
+            float strength = title ? 0.f : (1.f - .65f * immersion) * (1.f - 0.75f * rainK);
             int nc = R.planShadows(cam.position, camFwd, sky.sunDir, strength);
             for (int k = 0; k < nc; k++) {
                 R.beginCascade(k);
@@ -587,20 +591,33 @@ struct App {
             sl.tanHalf = tanf(cam.fovy * 0.5f * DEG2RAD);
             sl.aspect = (float)sw / sh;
             sl.sunDir = sky.sunDir; sl.sunCol = sky.sunCol;
-            sl.top = heavyFog ? Vector3Lerp(lit.top, fogC, 0.7f) : lit.top;
+            sl.top = lit.top;
             sl.horizon = horizonC; sl.fog = fogC;
             sl.night = sky.night; sl.time = now; sl.rain = rainK;
-            sl.fogK = clampf((fogDen - 0.00011f) / (0.0022f - 0.00011f), 0, 1);
+            sl.fogK = immersion;
+            sl.marine = marine;
         }
         // far pass + early-Z sky
         R.opaque(true);
+        // Mask pixels that the near opaque city will overwrite. The normal
+        // depth clear between passes discards this mask before near shading.
+        if (!title && !SP.riding && !JS.riding) {
+            rlSetClipPlanes(0.3, 270.0);
+            BeginMode3D(cam);
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthRange(0.0, 0.0);
+            W.drawPass(cam, 0, 270, R.cover, false);
+            glDepthRange(0.0, 1.0);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            EndMode3D();
+        }
         rlSetClipPlanes(250.0, 40000.0);
         BeginMode3D(cam);
         R.staticNormals(true);
         W.drawPass(cam, 250, 40000, R.cityFar, true);
         inst::drawStaticPass(W, cam, 250, 40000, R.cityFar);
         R.drawSigns(cam, 250.f, 480.f, true);
-        R.opaque(false); W.drawWater(R.cityFar, true); R.opaque(true);
+        R.opaque(false); W.drawWater(R.seaFar, true); R.opaque(true);
         R.staticNormals(false);
         drawMovers(cam, camFwd, now, false);
         inst::flush(R.cityFar);
@@ -618,7 +635,7 @@ struct App {
         inst::drawStaticPass(W, cam, 0, 270, R.city);
         R.drawSigns(cam, 0.f, 270.f, false);
         if (W.hasNearWater(cam.position, 270.f)) {
-            R.opaque(false); W.drawWater(R.city, false); R.opaque(true);
+            R.opaque(false); W.drawWater(R.sea, false); R.opaque(true);
         }
         R.staticNormals(false);
         drawMovers(cam, camFwd, now, true);
@@ -667,12 +684,11 @@ struct App {
                               ? (1.f - smooth01(0.35f, 0.65f, sky.night)) * (1.f - sl.fogK) * (1.f - rainK) : 0.f;
             R.setView(cam.fovy, 0.3f, 270.f, sunDirV, sscsK);
         }
-        R.endScene();
         // post-process & present
         Grade g;
         g.gain = lit.gain; g.sat = lit.sat; g.contrast = sky.contrast;
         g.lift = sky.lift; g.roll = sky.roll;
-        g.bloom = sky.bloom * (heavyFog ? 1.2f : 1.f);
+        g.bloom = sky.bloom * (1.f + .08f * immersion);
         g.vignette = 0.22f;
         float fz = Vector3DotProduct(sky.sunDir, sl.fwd);
         if (fz > 0.12f && sky.sunDir.y > 0.02f) {
@@ -687,19 +703,31 @@ struct App {
             g.shaftCol = Vector3Lerp({1.0f, 0.92f, 0.78f}, {1.18f, 0.64f, 0.28f}, gK);
         }
         g.blur = CAM.updateSpeedBlur(dt, title, paused, running, at.enabled(), P, in);
+        R.endScene(g.sunScreen.z > .005f);
         R.present(g);
         HUD.draw(dt, sw, sh, {W, P, T, JS, SP, WX, R, ride, cam.target, skitchHint, tokensGot, preset, pickIdx,
                               vp.nearStation, vp.nearSki, vp.nearPlane, menloStation, title, picker, showHelp,
                               showMap, paused, running, pacer.cap60});
+        // Submit the frame before waiting, then pace presentation itself.
+        // EndDrawing samples the clock and polls input after the swap.
+        if (pacer.cap60) {
+            rlDrawRenderBatchActive();
+            glFlush();
+        }
+        pacer.waitSlot();
         EndDrawing();
     }
 
     void run() {
         bool firstFrame = true;
+        // In benchmarks only, replay identical motion regardless of GPU speed.
+        // Autotest measures the real frame intervals separately with GetFrameTime.
+        const bool replay = at.enabled() && getenv("SFSKATE_FIXED_STEP");
+        int replayFrame = 0;
         auto snapFn = [this](Vector3 p, float y) { snapCameraAndFx(p, y); };
         while (!WindowShouldClose()) {
-            float dt = std::min(GetFrameTime(), 1.f / 30.f);
-            float now = (float)GetTime();
+            float dt = replay ? 1.f / 60.f : std::min(GetFrameTime(), 1.f / 30.f);
+            float now = replay ? replayFrame++ / 60.f : (float)GetTime();
             int sw = GetScreenWidth(), sh = GetScreenHeight();
             if (at.beforeFrame(W, P, T, JS, SP, WX, CAM, ride, menloStation, title, picker, preset, snapFn)) break;
             Input in = handleInput(dt, sw, sh);
@@ -758,9 +786,14 @@ struct App {
             }
             float fogTarget = heavyFog ? 0.0022f : (preset == 2 ? 0.00009f : 0.00011f);
             fogDen = lerpf(fogDen, fogTarget, 1.f - expf(-dt * 1.5f));
-            Vector3 fogC = sky.fog;
-            if (heavyFog) fogC = Vector3Lerp(fogC, Vector3Scale({0.78f, 0.8f, 0.83f}, 1.0f - sky.night * 0.8f), 0.7f);
-            Vector3 horizonC = heavyFog ? fogC : sky.horizon;
+            marine = clampf((fogDen - .00011f) / (.0022f - .00011f), 0.f, 1.f);
+            // In daylight the cloud deck scatters nearly white light. Keep
+            // some of the sunset colour without turning the whole bay orange.
+            float dusk = smooth01(0.f, .35f, sky.night);
+            Vector3 mist = Vector3Lerp({.855f, .902f, .947f}, {.84f, .79f, .80f}, dusk);
+            mist = Vector3Lerp(mist, {.105f, .145f, .205f}, smooth01(.35f, 1.f, sky.night));
+            Vector3 fogC = Vector3Lerp(sky.fog, mist, marine);
+            Vector3 horizonC = Vector3Lerp(sky.horizon, fogC, marine);
             Sky lit = sky;
             float rainK = WX.rain;
             if (rainK > 0.001f) {
@@ -777,6 +810,12 @@ struct App {
 
             CAM.update(dt, now, titleT, title, running, at.enabled(), ride, W, P, SP, in);
             at.afterCamera(W, P, T, CAM.cam);
+            // Diffuse skylight replaces direct sun below the marine layer.
+            immersion = marine * (1.f - smooth01(30.f, 122.f, CAM.cam.position.y));
+            lit.sunCol = Vector3Scale(lit.sunCol, 1.f - .32f * immersion);
+            lit.amb = Vector3Scale(lit.amb, 1.f + .19f * immersion);
+            lit.top = Vector3Lerp(lit.top, fogC, .46f * immersion);
+            lit.gain = Vector3Lerp(lit.gain, {.985f, 1.f, 1.02f}, .65f * immersion);
             Vector3 camFwd = CAM.fwd();
             T.view = CAM.cam.position;
             if (!title) {
@@ -787,11 +826,12 @@ struct App {
             }
 
             Look look{CAM.cam.position, sky.sunDir, lit.sunCol, lit.amb, fogC, horizonC, fogUse, sky.night, now};
-            look.clear = (1.f - clampf((fogDen - 0.00011f) / (0.0022f - 0.00011f), 0, 1)) * (1.f - rainK);
+            look.clear = (1.f - marine) * (1.f - rainK);
+            look.marine = marine;
             look.roll = sky.roll;
-            look.fogH = heavyFog ? 70.f : 300.f - 120.f * rainK;
+            look.fogH = 300.f - 120.f * rainK;
             look.wet = WX.wet;
-            look.skyTop = heavyFog ? Vector3Lerp(lit.top, fogC, 0.7f) : lit.top;
+            look.skyTop = lit.top;
             R.setLook(look);
             R.uploadNightLights(CAM.cam, camFwd, sky.night, title, W, T);
             bool wasCompacted = W.hfCompacted;
@@ -803,7 +843,6 @@ struct App {
             at.onStreamStats(rooms, W.updateFoliage(CAM.cam.position, P.pos, leafBudget));
 
             renderFrame(dt, now, sw, sh, running, in, vp, skitchHint, lit, fogC, horizonC, rainK);
-            pacer.waitSlot();
             if (firstFrame) {
                 firstFrame = false;
                 TraceLog(LOG_INFO, "SFSKATE: first frame done %.2fs after InitWindow", GetTime());

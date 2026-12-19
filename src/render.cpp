@@ -24,10 +24,32 @@ const char* Renderer::QUALITY_NAMES[3] = {"Low", "Medium", "High"};
 #include "shaders_post.h"
 
 // ---------------------------------------------------------------- setup
-static Shader cityShader(bool far, bool sign = false) {
+static Shader cityShader(bool far, bool sign = false, const char* body = CITY_FS_MAIN) {
     const auto head = cityShaderPrefix(far, sign);
-    std::string fs = head + CITY_FS_COMMON + CITY_FS_MATERIALS + CITY_FS_MAIN;
+    std::string fs = head + CITY_FS_COMMON + CITY_FS_MATERIALS + body;
     return LoadShaderFromMemory((head + CITY_VS).c_str(), fs.c_str());
+}
+
+// Store all four corners per cell so cloud noise needs a single fetch.
+// Match skyHash's unsigned wraparound and 24-bit values exactly.
+static unsigned buildSkyLattice() {
+    auto value = [](unsigned x, unsigned y) {
+        unsigned h = x * 374761393u + y * 668265263u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return float((h ^ (h >> 16)) & 0xffffffu) / 16777216.f;
+    };
+    std::vector<Vector4> cells(256 * 256);
+    for (int y = -64; y < 192; ++y)
+        for (int x = -64; x < 192; ++x)
+            cells[(y + 64) * 256 + x + 64] = {value(x,y), value(x+1,y), value(x,y+1), value(x+1,y+1)};
+    unsigned tex;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 256, 256, 0, GL_RGBA, GL_FLOAT, cells.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return tex;
 }
 
 void Renderer::init(const World& world) {
@@ -37,9 +59,15 @@ void Renderer::init(const World& world) {
     Vector4 grids[] = {gridInfo(world.sf), gridInfo(world.oak), gridInfo(world.mp)};
     SetShaderValueV(city, GetShaderLocation(city, "streetGrid[0]"), grids, SHADER_UNIFORM_VEC4, 3);
     cityFar = cityShader(true, false);
+    sea = cityShader(false, false, SEA_FS_MAIN);
+    seaFar = cityShader(true, false, SEA_FS_MAIN);
     citySign = cityShader(false, true);
     citySignFar = cityShader(true, true);
     depth = LoadShaderFromMemory(DEPTH_VS, DEPTH_FS);
+    // Reuse the actual near vertex shader, including wind displacement.
+    cover = LoadShaderFromMemory((cityShaderPrefix(false, false) + CITY_VS).c_str(), DEPTH_FS);
+    coverCamera = GetShaderLocation(cover, "camPos");
+    coverTime = GetShaderLocation(cover, "time");
     fx = LoadShaderFromMemory(FX_VS, FX_FS);
     extract = LoadShaderFromMemory(nullptr, EXTRACT_FS);
     bloomDown = LoadShaderFromMemory(nullptr, BLOOM_DOWN_FS);
@@ -49,6 +77,9 @@ void Renderer::init(const World& world) {
     ssao = LoadShaderFromMemory(nullptr, SSAO_FS);
     aoBlur = LoadShaderFromMemory(nullptr, AOBLUR_FS);
     glGenVertexArrays(1, &skyVao);
+    skyLattice = buildSkyLattice();
+    int skyUnit = 7;
+    SetShaderValue(sky, GetShaderLocation(sky, "skyLattice"), &skyUnit, SHADER_UNIFORM_INT);
 
     // Cache ALL shader uniform locations once at startup (zero per-frame GetShaderLocation calls)
     auto cacheCity = [](const Shader& s, CityLocs& L) {
@@ -73,6 +104,7 @@ void Renderer::init(const World& world) {
         L.lamps = GetShaderLocation(s, "lamps");
         L.lampN = GetShaderLocation(s, "lampN");
         L.lampBMin = GetShaderLocation(s, "lampBMin");
+        L.lampBins = GetShaderLocation(s, "lampBins[0]");
         L.lampBMax = GetShaderLocation(s, "lampBMax");
         L.carHeadPos = GetShaderLocation(s, "carHeadPos");
         L.carHeadDir = GetShaderLocation(s, "carHeadDir");
@@ -89,6 +121,8 @@ void Renderer::init(const World& world) {
     };
     cacheCity(city, locCity);
     cacheCity(cityFar, locFar);
+    cacheCity(sea, locSea);
+    cacheCity(seaFar, locSeaFar);
     cacheCity(citySign, locSign);
     cacheCity(citySignFar, locSignFar);
     locSignChars = GetShaderLocation(citySign, "signChars");
@@ -131,6 +165,7 @@ void Renderer::init(const World& world) {
     locSsaoTexel = GetShaderLocation(ssao, "texel");
     locSsaoDepth = GetShaderLocation(ssao, "depthMS");
     locSsaoSun = GetShaderLocation(ssao, "sunV");
+    locShaftMask = GetShaderLocation(ssao, "makeShaftMask");
     locAoBlurDir = GetShaderLocation(aoBlur, "dir");
 
     locExtTexel = GetShaderLocation(extract, "texel");
@@ -175,9 +210,11 @@ void Renderer::init(const World& world) {
         int u = 10 + k;
         SetShaderValue(city, locCity.shadowMap[k], &u, SHADER_UNIFORM_INT);
         SetShaderValue(citySign, locSign.shadowMap[k], &u, SHADER_UNIFORM_INT);
+        SetShaderValue(sea, locSea.shadowMap[k], &u, SHADER_UNIFORM_INT);
     }
     int u2 = 12;
     SetShaderValue(cityFar, locFar.shadowMap[2], &u2, SHADER_UNIFORM_INT);
+    SetShaderValue(seaFar, locSeaFar.shadowMap[2], &u2, SHADER_UNIFORM_INT);
     SetShaderValue(citySignFar, locSignFar.shadowMap[2], &u2, SHADER_UNIFORM_INT);
     setQuality(quality);
 }
@@ -186,6 +223,8 @@ void Renderer::shutdown() {
     freeTargets();
     freeShadows();
     if (skyVao) { glDeleteVertexArrays(1, &skyVao); skyVao = 0; }
+    UnloadShader(cover);
+    if (skyLattice) { glDeleteTextures(1, &skyLattice); skyLattice = 0; }
     if (signVao) { glDeleteVertexArrays(1, &signVao); signVao = 0; }
     if (signQuadVbo) { glDeleteBuffers(1, &signQuadVbo); signQuadVbo = 0; }
     if (signInstVbo) { glDeleteBuffers(1, &signInstVbo); signInstVbo = 0; }
@@ -193,7 +232,7 @@ void Renderer::shutdown() {
     if (signCharBuf) { glDeleteBuffers(1, &signCharBuf); signCharBuf = 0; }
     if (signAtlasTex) { glDeleteTextures(1, &signAtlasTex); signAtlasTex = 0; }
     signCells.clear();
-    for (Shader* s : {&city, &cityFar, &citySign, &citySignFar, &depth, &fx, &extract, &bloomDown, &bloomUp, &post, &sky, &ssao, &aoBlur}) {
+    for (Shader* s : {&city, &cityFar, &sea, &seaFar, &citySign, &citySignFar, &depth, &fx, &extract, &bloomDown, &bloomUp, &post, &sky, &ssao, &aoBlur}) {
         if (s->id) UnloadShader(*s);
         *s = {};
     }
@@ -260,6 +299,8 @@ void Renderer::setQuality(int q) {
     hdr = wantHdr;
     SetShaderValue(city, locCity.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(cityFar, locFar.qual, &quality, SHADER_UNIFORM_INT);
+    SetShaderValue(sea, locSea.qual, &quality, SHADER_UNIFORM_INT);
+    SetShaderValue(seaFar, locSeaFar.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(citySign, locSign.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(citySignFar, locSignFar.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(sky, locSky.qual, &quality, SHADER_UNIFORM_INT);
@@ -363,9 +404,11 @@ static float goldenCpu(float sunY, float nightK) {
 }
 
 void Renderer::setLook(const Look& L) {
+    SetShaderValue(cover, coverCamera, &L.camPos, SHADER_UNIFORM_VEC3);
+    SetShaderValue(cover, coverTime, &L.time, SHADER_UNIFORM_FLOAT);
     lastNight = L.night;
     float golden = goldenCpu(L.sunDir.y, L.night);
-    float misc[3] = {1.f / shSize, L.fogH, golden};
+    float misc[4] = {1.f / shSize, L.fogH, golden, L.marine};
     // High writes linear HDR directly into RGBA16F (outScale = 1). Medium & Low write sqrt(col * outScale)
     // into RGBA8 so darks keep smooth precision and highlights keep 2.0-2.6x HDR headroom before tone mapping.
     outScale = hdr ? 1.f : (L.roll > 0.f ? 0.38f : 0.50f);
@@ -388,10 +431,12 @@ void Renderer::setLook(const Look& L) {
         SetShaderValue(s, C.wet, &L.wet, SHADER_UNIFORM_FLOAT);
         SetShaderValue(s, C.clearK, &L.clear, SHADER_UNIFORM_FLOAT);
         SetShaderValue(s, C.outScale, &outScale, SHADER_UNIFORM_FLOAT);
-        SetShaderValue(s, C.shadowMisc, misc, SHADER_UNIFORM_VEC3);
+        SetShaderValue(s, C.shadowMisc, misc, SHADER_UNIFORM_VEC4);
     };
     upload(city, locCity);
     upload(cityFar, locFar);
+    upload(sea, locSea);
+    upload(seaFar, locSeaFar);
     upload(citySign, locSign);
     upload(citySignFar, locSignFar);
 
@@ -406,11 +451,15 @@ void Renderer::setLook(const Look& L) {
     SetShaderValue(fx, locFx.wet, &L.wet, SHADER_UNIFORM_FLOAT);
     SetShaderValue(fx, locFx.clearK, &L.clear, SHADER_UNIFORM_FLOAT);
     SetShaderValue(fx, locFx.outScale, &outScale, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(fx, locFx.shadowMisc, misc, SHADER_UNIFORM_VEC3);
+    SetShaderValue(fx, locFx.shadowMisc, misc, SHADER_UNIFORM_VEC4);
 }
 
 void Renderer::setLamps(const Vector4* l, int n) {
     n = std::min(n, MAXLAMPS);
+    // Two 32-bit masks per axis. Intersect them in the fragment shader
+    // to visit just the lamps overlapping a 16 m square, in original order.
+    static_assert(MAXLAMPS <= 64);
+    unsigned bins[24][4]{};
     Vector3 bMin{1e9f, 1e9f, 1e9f}, bMax{-1e9f, -1e9f, -1e9f};
     if (n > 0) {
         for (int i = 0; i < n; i++) {
@@ -421,10 +470,22 @@ void Renderer::setLamps(const Vector4* l, int n) {
         bMin.x -= LAMP_REACH; bMax.x += LAMP_REACH;
         bMin.y -= LAMP_REACH; bMax.y += 7.5f;   // downward cone cuts off at Ldir.y = -0.35 -> +7.0 m max
         bMin.z -= LAMP_REACH; bMax.z += LAMP_REACH;
+        auto mark = [&](int axis, float offset, int index) {
+            // Expand slightly to include points on a floating-point boundary.
+            int lo = std::clamp(int((offset - LAMP_REACH - .01f) / 16.f), 0, 23);
+            int hi = std::clamp(int((offset + LAMP_REACH + .01f) / 16.f), 0, 23);
+            for (int k = lo; k <= hi; ++k)
+                bins[k][axis + index / 32] |= 1u << (index % 32);
+        };
+        for (int i = 0; i < n; ++i) {
+            mark(0, l[i].x - bMin.x, i);
+            mark(2, l[i].z - bMin.z, i);
+        }
     }
     const std::pair<const Shader*, const CityLocs*> nearPasses[2] = {{&city, &locCity}, {&citySign, &locSign}};
     for (const auto& [s, C] : nearPasses) {
         if (n > 0) SetShaderValueV(*s, C->lamps, l, SHADER_UNIFORM_VEC4, n);
+        if (n > 0) SetShaderValueV(*s, C->lampBins, bins, SHADER_UNIFORM_UIVEC4, 24);
         SetShaderValue(*s, C->lampN, &n, SHADER_UNIFORM_INT);
         SetShaderValue(*s, C->lampBMin, &bMin, SHADER_UNIFORM_VEC3);
         SetShaderValue(*s, C->lampBMax, &bMax, SHADER_UNIFORM_VEC3);
@@ -528,7 +589,8 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
     float info[4] = {(float)nCasc, 2 * half[0] / shSize, 2 * half[1] / shSize, shStrength};
     float far[4] = {farCasc ? 1.f : 0.f, 2 * half[2] / shSize, 0, 0};
     struct ShPass { const Shader* s; const CityLocs* loc; bool farOnly; };
-    const ShPass passes[4] = {
+    const ShPass passes[] = {
+        {&sea, &locSea, false}, {&seaFar, &locSeaFar, true},
         {&city, &locCity, false}, {&cityFar, &locFar, true},
         {&citySign, &locSign, false}, {&citySignFar, &locSignFar, true}
     };
@@ -565,10 +627,9 @@ void Renderer::endCascade() {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
 #ifdef __APPLE__
-    // Submit each cascade without stalling the CPU. Only drain on the large
-    // static-map refresh to limit transient tile storage during teleports.
-    if (farDirty && farCasc) glFinish();
-    else glFlush();
+    // The same context consumes each shadow map in submission order.
+    // A far refresh used to block on all three cascades in succession.
+    glFlush();
 #endif
 }
 
@@ -600,7 +661,7 @@ void Renderer::drawSky(const SkyLook& k) {
     float misc[4] = {k.night, k.time, k.rain, k.fogK};
     float cov = cloudCover(k.rain);   // overcast in the rain
     float ck[3] = {cov, (1.f - 0.85f * k.fogK) * lerpf(0.95f, 0.85f, k.night), k.time};
-    float skyK[2] = {goldenCpu(k.sunDir.y, k.night), (1.f - k.fogK) * (1.f - k.rain)};
+    float skyK[3] = {goldenCpu(k.sunDir.y, k.night), (1.f - k.fogK) * (1.f - k.rain), k.marine};
     Vector3 sunL = sunLin3(k.sunCol);
     Vector3 topL = toLin3(k.top);
     Vector3 horL = toLin3(k.horizon);
@@ -617,12 +678,16 @@ void Renderer::drawSky(const SkyLook& k) {
     SetShaderValue(sky, locSky.fogCol, &fogL, SHADER_UNIFORM_VEC3);
     SetShaderValue(sky, locSky.misc, misc, SHADER_UNIFORM_VEC4);
     SetShaderValue(sky, locSky.cloudK, ck, SHADER_UNIFORM_VEC3);
-    SetShaderValue(sky, locSky.skyK, skyK, SHADER_UNIFORM_VEC2);
+    SetShaderValue(sky, locSky.skyK, skyK, SHADER_UNIFORM_VEC3);
     SetShaderValue(sky, locSky.outScale, &outScale, SHADER_UNIFORM_FLOAT);
     glUseProgram(sky.id);
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D, skyLattice);
     glBindVertexArray(skyVao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
     glUseProgram(0);
     glDepthMask(GL_TRUE);
     glDisable(GL_DEPTH_TEST);
@@ -670,7 +735,7 @@ static void blit(RenderTexture2D& dst, Texture2D src, Shader& sh) {
     EndTextureMode();
 }
 
-void Renderer::endScene() {
+void Renderer::endScene(bool sunShafts) {
     rlDrawRenderBatchActive();
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -678,7 +743,7 @@ void Renderer::endScene() {
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scene.id);
     glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (quality == 2) ambientOcclusion();
+    if (quality == 2) ambientOcclusion(sunShafts);
     if (quality == 0) return;
 
     // 4-level Karis/Tent bloom pyramid: extract (w/2) -> downsample (w/4, w/8, w/16) -> additive tent upsample
@@ -716,7 +781,7 @@ void Renderer::endScene() {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
-void Renderer::ambientOcclusion() {
+void Renderer::ambientOcclusion(bool sunShafts) {
     glDisable(GL_BLEND);
     float th = tanf(viewFovy * 0.5f * DEG2RAD);
     float proj[4] = {th * w / (float)h, th, viewNear, viewFar}, tx[2] = {1.f / w, 1.f / h};
@@ -724,6 +789,8 @@ void Renderer::ambientOcclusion() {
     SetShaderValue(ssao, locSsaoProj, proj, SHADER_UNIFORM_VEC4);
     SetShaderValue(ssao, locSsaoTexel, tx, SHADER_UNIFORM_VEC2);
     SetShaderValue(ssao, locSsaoSun, sunV, SHADER_UNIFORM_VEC4);
+    int mask = sunShafts;
+    SetShaderValue(ssao, locShaftMask, &mask, SHADER_UNIFORM_INT);
     glActiveTexture(GL_TEXTURE8);
     glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
     glActiveTexture(GL_TEXTURE0);

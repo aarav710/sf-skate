@@ -42,7 +42,7 @@ uniform float time;
 uniform float wet;
 uniform float clearK;
 uniform float outScale;
-uniform vec3 shadowMisc;   // uv texel, fog height scale, goldenK
+uniform vec4 shadowMisc;   // uv texel, haze height, goldenK, marine layer
 uniform int fxMode;        // 0 = lit diffuse (dust/steam/rain/spray/skids), 1 = unlit HDR emissive (sparks), 2 = dark shadow decal
 out vec4 finalColor;
 )" FOG_FN R"(
@@ -57,7 +57,8 @@ void main() {
     vec3 wPos = camPos + vRel;
     float dist = length(vRel);
     vec3 V = -vRel / max(dist, 1e-3);
-    float f = fogAmountAt(wPos, dist, false);
+    vec3 mist = fogColorAt(wPos, V);
+    float f = fogAmountAt(wPos, dist, false, mist);
     vec3 base = toLin(tex.rgb * fragColor.rgb);
     if (fxMode == 1) {
         vec3 col = base * 3.8 * (1.0 - f * 0.5);
@@ -66,7 +67,7 @@ void main() {
     }
     float fwd = pow(max(dot(-V, sunDir), 0.0), 4.0) * (1.0 - night * 0.85) * clearK;
     vec3 col = base * (ambCol * 1.15 + sunCol * (0.58 + 0.35 * fwd) + vec3(0.032, 0.030, 0.036) * night);
-    col = mix(col, fogColorAt(wPos, V), f);
+    col = mix(col, mist, f);
     finalColor = vec4(encodeOut(col, outScale), a);
 })";
 
@@ -94,27 +95,27 @@ float skyHash(uint h) {
     return float(h & 0xffffffu) / 16777216.0;
 }
 float hash2(vec2 p) { return skyHash(skySeed(p)); }
+uniform sampler2D skyLattice;
+vec4 corners(vec2 cell) {
+    // Long-running weather drift can move beyond the cached region.
+    ivec2 xy = ivec2(cell) + 64;
+    if (all(lessThan(uvec2(xy), uvec2(256u)))) return texelFetch(skyLattice, xy, 0);
+    uint h = skySeed(cell);
+    return vec4(skyHash(h), skyHash(h + sx), skyHash(h + sy), skyHash(h + sx + sy));
+}
 float vnoise2(vec2 p) {
-    uint h = skySeed(floor(p));
+    vec4 v = corners(floor(p));
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(skyHash(h), skyHash(h + sx), f.x), mix(skyHash(h + sy), skyHash(h + sx + sy), f.x), f.y);
+    return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y);
 }
 // Seamless 2x2 Worley cellular noise (jitter constrained to [0.22, 0.78] guarantees zero cell seams at 4 taps vs 9)
 float worley2(vec2 p) {
     vec2 i = floor(p - 0.5);
-    uint origin = skySeed(i);
-    float md = 1.5;
-    for (int dy = 0; dy <= 1; dy++) {
-        for (int dx = 0; dx <= 1; dx++) {
-            vec2 cell = i + vec2(float(dx), float(dy));
-            uint h = origin + uint(dx) * sx + uint(dy) * sy;
-            vec2 pt = cell + 0.22 + 0.56 * vec2(skyHash(h + 13u * sx + 7u * sy), skyHash(h + 37u * sx + 19u * sy));
-            vec2 d = p - pt;
-            md = min(md, dot(d, d));
-        }
-    }
-    return sqrt(md);
+    vec4 dx = p.x - (i.x + vec4(0,1,0,1) + .22 + .56 * corners(i + vec2(13,7)));
+    vec4 dy = p.y - (i.y + vec4(0,0,1,1) + .22 + .56 * corners(i + vec2(37,19)));
+    vec4 d = dx * dx + dy * dy;
+    return sqrt(min(1.5, min(min(d.x, d.y), min(d.z, d.w))));
 }
 float cloudShape(vec2 uv, int octs) {
     float s = vnoise2(uv) * 0.54 + (vnoise2(uv * 0.43 + vec2(41.0, 13.0)) - 0.5) * 0.34;
@@ -135,7 +136,7 @@ uniform vec2 lens;         // tan(fovy / 2) * aspect, tan(fovy / 2)
 uniform vec3 sunDir, sunCol, top, horizon, fogCol; // pre-linearized on CPU
 uniform vec4 misc;         // night, time, rain, fog
 uniform vec3 cloudK;       // coverage threshold, opacity, drift time
-uniform vec2 skyK;         // golden, clearSky (CPU precomputed)
+uniform vec3 skyK;         // golden, clearSky, marine layer
 uniform float outScale;    // as in the city shader
 uniform int qual;          // 0 Low, 1 Medium, 2 High
 out vec4 finalColor;
@@ -330,6 +331,16 @@ void main() {
     col = mix(col, cloudCol + cloudRim, cloud);
     col += halo * mix(0.28, 1.0, sunTrans);
     col = mix(col, discCol, disc * sunTrans);
+    if (skyK.z > .001 && e < .085 + fogK * .74) {
+        // Let blue sky show through breaks in the low stratus. At altitude
+        // only a thin band remains along the waterline.
+        vec2 uv = dir.xz / (max(e, 0.0) + .16) - vec2(.018, .003) * t;
+        float roll = vnoise2(uv * 1.6) * .74 + vnoise2(uv * 4.8) * .26;
+        float veil = 1.0 - smoothstep(.0, .085 + fogK * (.28 + .46 * roll), e);
+        vec3 mist = fogL * (vec3(.955, .975, 1.0) + vec3(.23, .17, .11) * sunAmt);
+        mist += vec3(.005, .007, .011) * night;
+        col = mix(col, mist * (.94 + .12 * roll), veil * skyK.z);
+    }
 
     float bloom = disc * sunTrans * mix(0.88, 0.45, moonK) * (1.0 - fogK);
     finalColor = vec4(encodeOut(col, outScale), 1.0 - bloom);
@@ -342,6 +353,7 @@ void main() {
 static const char* SSAO_FS = R"(#version 330
 in vec2 fragTexCoord;
 uniform sampler2DMS depthMS;  // multisampled near-pass depth, full size (sample 0)
+uniform bool makeShaftMask;
 uniform vec4 proj;            // tan(fovy / 2) * aspect, tan(fovy / 2), near, far
 uniform vec2 texel;           // one full-size texel
 uniform vec4 sunV;            // sunDir in camera view space (xyz), SSCS strength (w: 0 at night/fog/rain)
@@ -357,12 +369,25 @@ void main() {
     ivec2 sz = textureSize(depthMS);
     ivec2 p0 = clamp(ivec2(floor(fragTexCoord * vec2(sz))), ivec2(0), sz - 1);
     float d = texelFetch(depthMS, p0, 0).r;
-    if (d > 0.99999) { finalColor = vec4(1.0, 1e4, 1.0, 1.0); return; }
+    // Pack four full-resolution visibility tests in the unused AO alpha.
+    // Every mask from 0 to 15 is exact in the half-float target.
+    float mask = 0.0;
+    if (makeShaftMask) {
+        ivec2 p = ivec2(gl_FragCoord.xy) * 2;
+        if (all(lessThan(p + 1, sz))) {
+            vec4 depths = vec4(texelFetch(depthMS, p, 0).r,
+                              texelFetch(depthMS, p + ivec2(1,0), 0).r,
+                              texelFetch(depthMS, p + ivec2(0,1), 0).r,
+                              texelFetch(depthMS, p + 1, 0).r);
+            mask = dot(vec4(greaterThan(depths, vec4(.9999))), vec4(1,2,4,8));
+        }
+    }
+    if (d > 0.99999) { finalColor = vec4(1.0, 1e4, 1.0, mask); return; }
     vec2 uv = (vec2(p0) + 0.5) * texel;
     vec3 P = vec3((uv * 2.0 - 1.0) * proj.xy, -1.0) * linz(d);
     float z = -P.z;
     // Both AO and contact shadows have faded completely by this depth.
-    if (z >= 190.0) { finalColor = vec4(1.0, z, 1.0, 1.0); return; }
+    if (z >= 190.0) { finalColor = vec4(1.0, z, 1.0, mask); return; }
     // 1-texel normal reconstruction step for crisp curb/skater/rail edges (explicit screen-border guard avoids 0/0 NaN)
     vec2 ex = vec2(texel.x, 0.0), ey = vec2(0.0, texel.y);
     vec3 a = viewPos(uv + ex) - P, b = P - viewPos(uv - ex);
@@ -425,7 +450,7 @@ void main() {
         float fade = (1.0 - smoothstep(28.0, 45.0, z)) * sunV.w;
         cs = mix(0.55, 1.0, 1.0 - hit * fade);
     }
-    finalColor = vec4(ao, z, cs, 1.0);
+    finalColor = vec4(ao, z, cs, mask);
 })";
 
 // separable bilateral blur for AO (.r) and SSCS (.b) that stops cleanly at depth edges (.g)
@@ -435,8 +460,8 @@ uniform sampler2D texture0;
 uniform vec2 dir;
 out vec4 finalColor;
 void main() {
-    vec3 c = texture(texture0, fragTexCoord).rgb;
-    if (c.g >= 190.0) { finalColor = vec4(c, 1.0); return; }
+    vec4 c = texture(texture0, fragTexCoord);
+    if (c.g >= 190.0) { finalColor = c; return; }
     vec2 sum = c.rb;
     float ws = 1.0;
     float falloff = -1.0 / (0.03 * c.g + 0.05);
@@ -448,7 +473,7 @@ void main() {
         sum += a.rb * w.x + b.rb * w.y;
         ws += w.x + w.y;
     }
-    finalColor = vec4(sum.x / ws, c.g, sum.y / ws, 1.0);
+    finalColor = vec4(sum.x / ws, c.g, sum.y / ws, c.a);
 })";
 
 // ---------------------------------------------------------------- 4-level Karis/Tent bloom pyramid & post
@@ -578,10 +603,11 @@ vec2 aoAt(vec2 uv) {
     vec2 b = uv / aoTexel - 0.5, f = fract(b);
     vec2 b0 = (floor(b) + 0.5) * aoTexel;
     float sAO = 0.0, sCS = 0.0, ws = 0.0;
+    float falloff = -1.0 / (0.02 * z + 0.05);
     for (int i = 0; i < 4; i++) {
         vec2 o = vec2(float(i & 1), float(i >> 1));
         vec3 a = texture(aoTex, b0 + o * aoTexel).rgb;
-        float w = (o.x > 0.5 ? f.x : 1.0 - f.x) * (o.y > 0.5 ? f.y : 1.0 - f.y) * exp(-abs(a.g - z) / (0.02 * z + 0.05)) + 1e-4;
+        float w = (o.x > 0.5 ? f.x : 1.0 - f.x) * (o.y > 0.5 ? f.y : 1.0 - f.y) * exp(abs(a.g - z) * falloff) + 1e-4;
         sAO += a.r * w;
         sCS += a.b * w;
         ws += w;
@@ -620,7 +646,8 @@ void main() {
     vec2 d = uv - vec2(0.5);
     float k = blur * smoothstep(0.25, 0.61, length(d));
     float casFade = sharpness * (1.0 - smoothstep(0.0005, 0.0025, k));
-    if (casFade > 0.01) {
+    // At full blur the next mix replaces the sharpened color entirely.
+    if (casFade > 0.01 && k < 0.0015) {
         vec3 n = sqrt(decodeIn(texture(texture0, uv + vec2(0.0, sceneTexel.y)).rgb));
         vec3 s = sqrt(decodeIn(texture(texture0, uv - vec2(0.0, sceneTexel.y)).rgb));
         vec3 e = sqrt(decodeIn(texture(texture0, uv + vec2(sceneTexel.x, 0.0)).rgb));
@@ -676,8 +703,14 @@ void main() {
                 vec2 suv = uv + stepV * (float(i) + jit);
                 if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
                 ivec2 dp = clamp(ivec2(floor(suv * vec2(dsz))), ivec2(0), dsz - 1);
-                float dNear = texelFetch(depthTex, dp, 0).r;
-                if (dNear > 0.9999) {
+                // Medium has no AO. Odd sizes leave one row or column
+                // outside the packed region, so read those pixels directly.
+                bool openRay;
+                if (aoInfo.x > .5 && all(lessThan(dp / 2, dsz / 2))) {
+                    int mask = int(texelFetch(aoTex, dp / 2, 0).a);
+                    openRay = (mask & (1 << ((dp.x & 1) + 2 * (dp.y & 1)))) != 0;
+                } else openRay = texelFetch(depthTex, dp, 0).r > .9999;
+                if (openRay) {
                     vec3 sc = decodeIn(texture(texture0, suv).rgb);
                     float lum = dot(sc, vec3(0.2126, 0.7152, 0.0722));
                     float farOpen = smoothstep(0.55, 1.25, lum);

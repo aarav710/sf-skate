@@ -1,6 +1,5 @@
 // HUD, minimap, full map, landmark/time picker, and loading screen overlays.
 #include "hud.h"
-#include "gfx_util.h"
 #include "world.h"
 #include "player.h"
 #include "jetski.h"
@@ -69,7 +68,7 @@ void Hud::updateActiveMap(World& w, Vector3 focus) {
             ? MapView{w.loadMapTexture(true), 1000, 8500, 4}
             : MapView{w.loadMapTexture(false), -1700, -3300, 4};
         SetTextureFilter(maps[want].tex, TEXTURE_FILTER_BILINEAR);
-        releaseMallocPages();
+        // Map pixels use BigVec and are already unmapped after upload.
     }
     activeMap = want;
 }

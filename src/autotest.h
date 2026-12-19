@@ -39,6 +39,7 @@ struct AutotestRunner {
     int frame = 0, spot = -1, rideFrame = 0;
     double spotMs = 0, elapsedSeconds = 0;
     int spotMsN = 0, fpsN = 0;
+    std::vector<float> frameTimesMs;
     AutotestAction act;
 
     // streaming telemetry counters (used during autotest spot tours)

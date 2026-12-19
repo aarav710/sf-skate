@@ -12,7 +12,8 @@ struct Look {
     Vector3 camPos, sunDir, sunCol, amb, fog, sky;
     float fogDen, night, time;
     float wet = 0;            // 0 dry .. 1 soaked streets (rain)
-    float fogH = 300;         // haze scale height: low for Karl the Fog, which pools in the valleys
+    float fogH = 300;         // background atmospheric scale height
+    float marine = 0;         // strength of the low marine layer
     float clear = 1;          // 1 clear .. 0 in Karl the Fog or rain: turns the golden-hour haze tint off
     float roll = 0;           // the grade's roll (see Grade): buys an 8-bit scene headroom above white
     Vector3 skyTop{0.32f, 0.55f, 0.88f}; // zenith sky color for directional PBR environment reflections
@@ -25,6 +26,7 @@ struct SkyLook {
     Vector3 sunDir, sunCol, top, horizon, fog;
     float night, time;
     float rain = 0, fogK = 0; // overcast 0..1, Karl the Fog 0..1
+    float marine = 0;         // still visible at the horizon above the layer
 };
 
 // The post pass: color grading per time of day, bloom, speed blur.
@@ -43,6 +45,9 @@ enum class FxMode : int {
 };
 
 struct Renderer {
+    Shader sea{}, seaFar{};
+    Shader cover{};
+    int coverCamera = -1, coverTime = -1;
     Shader city{}, cityFar{}, citySign{}, citySignFar{}, depth{}, fx{}, post{}, extract{}, bloomDown{}, bloomUp{}, sky{}, ssao{}, aoBlur{};
     // 2 high (two shadow cascades + a wide far one, ambient occlusion, HDR), 1 medium (one cascade + the far one), 0 low
     // (no shadows or bloom). 4x MSAA and bloom on all but low.
@@ -123,7 +128,7 @@ struct Renderer {
     // shader-decoded multi-style SDF facade text signs (1 instanced quad per sign; releases World::signs/signChars)
     void uploadSigns(World& w);
     void drawSigns(const Camera3D& cam, float nearD, float farD, bool farPass);
-    void endScene();                // resolve, bloom
+    void endScene(bool sunShafts);  // resolve, AO, bloom
     void present(const Grade& g);   // draw the graded scene to the screen
 
 private:
@@ -132,6 +137,7 @@ private:
         int fogDen = -1, night = -1, time = -1, wet = -1, clearK = -1, outScale = -1, shadowMisc = -1;
         int useVN = -1, qual = -1, shadowInfo = -1, farInfo = -1, lamps = -1, lampN = -1;
         int lampBMin = -1, lampBMax = -1;
+        int lampBins = -1;
         int carHeadPos = -1, carHeadDir = -1, carTailPos = -1, carLightN = -1, carLightMin = -1, carLightMax = -1;
         int shadowMap[MAXC]{-1, -1, -1}, lightVP[MAXC]{-1, -1, -1};
     };
@@ -153,11 +159,14 @@ private:
     Matrix savedP{}, savedMV{};
     int vp[4]{};
     CityLocs locCity{}, locFar{}, locSign{}, locSignFar{};
+    CityLocs locSea{}, locSeaFar{};
     SkyLocs locSky{};
     FxLocs locFx{};
     PostLocs locPost{};
     unsigned skyVao = 0;
+    unsigned skyLattice = 0;
     int locSsaoProj = -1, locSsaoTexel = -1, locSsaoDepth = -1, locSsaoSun = -1, locAoBlurDir = -1;
+    int locShaftMask = -1;
     int locSignChars = -1, locSignCharsFar = -1;
     int locSignAtlas = -1, locSignAtlasFar = -1;
     std::vector<SignCell> signCells;
@@ -171,7 +180,7 @@ private:
     Vector3 farAt{1e9f, 0, 0}, farSun{};   // where the far cascade was last drawn, and for which sun
     int farWait = 0;                       // frames since it was last drawn
     std::vector<std::pair<float, int>> nightLightScratch;
-    void ambientOcclusion();
+    void ambientOcclusion(bool sunShafts);
     void ensureShadows();
     void freeShadows();
     void ensureTargets();

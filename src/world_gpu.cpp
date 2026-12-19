@@ -208,7 +208,8 @@ struct World::FarSouthSpill {
         for (auto& a : bd.arenas) a->releaseGL();
         bd.arenas.clear();
         bd.loaded = false;
-        releaseMallocPages();
+        // The large staging buffers are mmap-backed and GL storage was
+        // released above. Avoid scanning every malloc zone mid-frame.
         TraceLog(LOG_INFO, "SFSKATE: unloaded far-south band %d", b);
     }
 };

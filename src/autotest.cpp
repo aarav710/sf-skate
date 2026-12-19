@@ -238,6 +238,8 @@ bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, S
                                  CameraRig& cam, CaltrainRide& ride, int menloStation, bool& title, bool& picker,
                                  int& preset, const std::function<void(Vector3, float)>& snapCameraAndFx) {
     if (!on) return false;
+    // Include streaming and teleports, but exclude loading and the title.
+    if (frame > 61 || rideFrame > 5) frameTimesMs.push_back(GetFrameTime() * 1000.f);
     if (getenv("SFSKATE_RIDE")) {
         rideFrame++;
         if (rideFrame == 5) {
@@ -255,10 +257,21 @@ bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, S
     if (getenv("SFSKATE_FLY") && frame > 61) {
         int fr = frame - 62;
         bool runway = getenv("SFSKATE_FLY")[0] == '3';
+        bool gate = getenv("SFSKATE_FLY")[0] == '4';
         if (fr == 0) {
             p.spawn(sp.moored[0].pos, 0);
             sp.mount(0, p);
-            if (runway) {  // Final approach to SFO, then brake to a stop.
+            if (gate) {
+                // Westbound over the Golden Gate with normal flight physics
+                // and chase camera. Set SFSKATE_FLY_HEIGHT in metres.
+                const char* height = getenv("SFSKATE_FLY_HEIGHT");
+                sp.pos = {-595, height ? (float)atof(height) : 106.f, -1713};
+                sp.onWater = false;
+                sp.setPose(PI - .255f, 0, 0);
+                sp.speed = 58;
+                sp.throttle = .80736f;
+                cam.pos = Vector3Add(sp.pos, {16, 4, -4});
+            } else if (runway) {  // Final approach to SFO, then brake to a stop.
                 sp.pos = {1650, AIRPORT_Y + 9, 2262};
                 sp.onWater = false;
                 sp.setPose(0, -.1f, 0);
@@ -268,7 +281,8 @@ bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, S
             } else sp.yaw -= PI / 2;
             cam.yaw = sp.yaw;
         }
-        if (fr == 90 || fr == 300 || fr == 600) captureFrame(TextFormat("fly_%d.png", fr));
+        if (gate ? (fr == 150 || fr == 365 || fr == 480) : (fr == 90 || fr == 300 || fr == 600))
+            captureFrame(TextFormat("fly_%d.png", fr));
         if (fr % 100 == 0)
             TraceLog(LOG_INFO, "SFSKATE: fly fr=%d riding=%d water=%d speed=%.1f alt=%.0f pitch=%.2f",
                      fr, (int)sp.riding, (int)sp.onWater, sp.speed, sp.altitude(w), sp.pitch);
@@ -330,6 +344,11 @@ void AutotestRunner::applyInput(Player& p, Input& in) const {
 
 void AutotestRunner::applyFlyInput(const World& w, const Seaplanes& sp, Input& in, bool& climb, bool& dive) const {
     if (!on || !getenv("SFSKATE_FLY")) return;
+    if (getenv("SFSKATE_FLY")[0] == '4') {
+        in.push = in.brake = climb = dive = false;
+        in.steer = 0;
+        return;
+    }
     if (getenv("SFSKATE_FLY")[0] == '3') {
         in.brake = sp.onLand;
         in.push = climb = dive = false;
@@ -383,6 +402,19 @@ void AutotestRunner::onStreamStats(const InteriorStats& is, const FoliageStats& 
 }
 
 void AutotestRunner::logSummary() const {
+    if (!frameTimesMs.empty()) {
+        auto times = frameTimesMs;
+        std::sort(times.begin(), times.end());
+        double total = 0;
+        int late = 0;
+        for (float ms : times) {
+            total += ms;
+            if (ms > 20.f) ++late;
+        }
+        TraceLog(LOG_INFO, "SFSKATE: gameplay %.2f fps, p95 %.2f ms, p99 %.2f ms, worst %.2f ms, >20ms %d/%d",
+                 total > 0 ? 1000. * times.size() / total : 0., times[(times.size()-1)*95/100],
+                 times[(times.size()-1)*99/100], times.back(), late, (int)times.size());
+    }
     if (on) TraceLog(LOG_INFO, "SFSKATE: average fps %.1f", elapsedSeconds > 0 ? fpsN / elapsedSeconds : 0.0);
 }
 

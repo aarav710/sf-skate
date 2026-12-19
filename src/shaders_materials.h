@@ -532,7 +532,7 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     }
     col += spec;
     float lon = lightsOn();
-    if (lon > 0.01) {
+    if (lon > 0.01 && abs(R.y) < 0.34) {
         float az = atan(R.z, R.x);
         float cityBand = (1.0 - smoothstep(0.0, 0.34, abs(R.y))) * (0.45 + 0.55 * vnoise(vec2(az * 7.5, 1.3)));
         float shimmer = pow(max(vnoise(vec2(az * 24.0 + g.x * 5.0, dist * 0.022 + g.y * 8.5 + t * 0.75)), 0.0), 3.0);
@@ -557,7 +557,7 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
 #if FAR
     col = aerial(col, dist, fogC);
 #endif
-    float f = fogAmount(dist);
+    float f = fogAmount(dist, fogC);
     float a = mix(0.42 + 0.58 * fres, 1.0, smoothstep(220.0, 650.0, dist));
     a = max(a, cap * 0.9);
     if (m == MAT_SEA) {

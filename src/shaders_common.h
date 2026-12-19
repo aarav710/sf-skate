@@ -38,27 +38,71 @@ vec3 encodeOut(vec3 c, float sc) { return sc < 0.99 ? sqrt(max(c * sc, vec3(0.0)
 float fogNoise2(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    vec2 p00 = fract(i * vec2(123.34, 456.21)); p00 += dot(p00, p00 + 45.32);
-    vec2 p10 = fract((i + vec2(1.0, 0.0)) * vec2(123.34, 456.21)); p10 += dot(p10, p10 + 45.32);
-    vec2 p01 = fract((i + vec2(0.0, 1.0)) * vec2(123.34, 456.21)); p01 += dot(p01, p01 + 45.32);
-    vec2 p11 = fract((i + vec2(1.0, 1.0)) * vec2(123.34, 456.21)); p11 += dot(p11, p11 + 45.32);
-    return mix(mix(fract(p00.x * p00.y), fract(p10.x * p10.y), f.x),
-               mix(fract(p01.x * p01.y), fract(p11.x * p11.y), f.x), f.y);
+    // Opposite corners share each axis. Calculate the four lattice values together.
+    vec4 c = fract(vec4(i, i + 1.0) * vec4(123.34, 456.21, 123.34, 456.21));
+    vec4 q = c * (c + 45.32);
+    vec4 h = q.xzxz + q.yyww;
+    vec4 v = fract((c.xzxz + h) * (c.yyww + h));
+    return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y);
 }
-float fogAmountAt(vec3 wP, float dist, bool twoOctave) {
+// Integral of a density ramp: empty air above the bank, a feathered
+// transition through the top 38 m and constant density underneath.
+float fogColumn(float depth) {
+    float edge = clamp(depth, 0.0, 38.0);
+    return edge * edge / 76.0 + max(depth - 38.0, 0.0);
+}
+float fogAmountAt(vec3 wP, float dist, bool twoOctave, inout vec3 mist) {
     float H = shadowMisc.y;
     float dy = wP.y - camPos.y;
+    float marine = shadowMisc.w;
+    if (marine > .001) {
+        float background = 1.0 / (1.0 + 19.0 * marine);
+        float haze = fogDen * 1.3 * background * exp(-max(0.0, camPos.y + .5 * dy) / H);
+        if (dist <= 5.0 || min(wP.y, camPos.y) > 129.0) return 1.0 - exp(-dist * haze);
+        // Sample along the horizontal path so adjacent floors on a tower
+        // see the same bank. Limit the footprint on distant hills.
+        vec2 path = wP.xz - camPos.xz;
+        float along = mix(.47, .86, smoothstep(60.0, 156.0, camPos.y));
+        vec2 p = camPos.xz + path * (along / (1.0 + .00046 * length(path))) - vec2(3.8, .65) * time;
+        float bank = fogNoise2(p * vec2(.0023, .0036));
+        float wisp = twoOctave ? fogNoise2(p * vec2(.007, .012) + vec2(17.0, time * .008)) : .5;
+        float top = 48.0 + 69.0 * bank + 23.0 * (wisp - .5);
+        float a = top - camPos.y, b = top - wP.y;
+        float coverage = abs(dy) > .5 ? (fogColumn(a) - fogColumn(b)) / dy
+                                       : clamp((a + b) / 76.0, 0.0, 1.0);
+        float visibility = smoothstep(5.0, 75.0, dist);
+        // Split the interpolated density into background haze and sea fog.
+        // Full fog is 20 times the clear-day density.
+        float optical = fogDen * 1.3 * coverage * (.62 + 1.37 * bank + .43 * wisp) * visibility;
+        float depth = dist * (haze + optical * (1.0 - background));
+
+        // The Golden Gate channels a denser tongue of marine stratus.
+        // A steep view from above crosses this layer even when the visible
+        // horizontal distance is short. Sample where the ray meets the bank,
+        // so its gaps stay over the same stretch of water as the camera moves.
+        float above = smoothstep(45.0, 102.0, camPos.y);
+        if (above > 0.0 && wP.y < 112.0 && dy < -1.0) {
+            float t = clamp((camPos.y - 61.0) / -dy, 0.0, 1.0);
+            vec2 point = camPos.xz + path * t;
+            vec2 gate = (point - vec2(-1200.0, -1670.0)) / vec2(1540.0, 595.0);
+            float channel = 1.0 - smoothstep(.25, 1.55, dot(gate, gate));
+            if (channel > .001) {
+                vec2 wind = point - vec2(3.8, .65) * time;
+                float roll = fogNoise2(wind * vec2(.004, .007));
+                // Reuse the fine detail already sampled along the sightline.
+                float cloud = .72 * roll + .28 * wisp;
+                float ceiling = 60.0 + 48.0 * cloud;
+                float under = 1.0 - smoothstep(ceiling - 44.0, ceiling, wP.y);
+                float crossing = above * channel * under * smoothstep(12.0, 115.0, dist)
+                               * smoothstep(1.0, 18.0, -dy) * marine;
+                depth += crossing * (.28 + 1.75 * smoothstep(.19, .81, cloud));
+                mist *= 1.0 + crossing * (.26 * (cloud - .4) + .10 * (wisp - .5));
+            }
+        }
+        return 1.0 - exp(-depth);
+    }
     float k = abs(dy) > 0.5 ? (1.0 - exp(-dy / H)) / (dy / H) : 1.0;
     float dens = fogDen * 1.3 * exp(-max(camPos.y, 0.0) / H);
-    if (H < 150.0) {
-        float n0 = fogNoise2(wP.xz * 0.0045 + vec2(time * 0.018, time * 0.009));
-        float bank = twoOctave
-            ? 0.78 + 0.44 * (n0 * 0.65 + fogNoise2(wP.xz * 0.011 - vec2(time * 0.012, -time * 0.015)) * 0.35)
-            : 0.78 + 0.44 * n0;
-        float marine = 1.0 - smoothstep(85.0, 150.0, H);
-        float layer = 1.0 - smoothstep(12.0, 85.0, wP.y);
-        dens *= mix(1.0, bank * (.91 + .32 * layer), marine);
-    }
     // Keep the immediate riding line clear in fair weather, preserving dense fog.
     float local = clearK * smoothstep(100.0, 180.0, H) * (1.0 - smoothstep(15.0, 180.0, dist));
     return 1.0 - exp(-dist * dens * k * (1.0 - 0.42 * local));
@@ -70,7 +114,13 @@ vec3 fogColorAt(vec3 wP, vec3 V) {
     float away = golden * (1.0 - smoothstep(-0.3, 0.8, sd)) * clearK;
     vec3 fc = fogCol * mix(vec3(1.0), vec3(0.76, 0.84, 1.18), away);
     fc = mix(fc, sunCol * 0.72, sunAmt * (0.22 + 0.36 * golden) * (1.0 - night * 0.85) * clearK);
-    fc += vec3(0.014, 0.007, 0.0025) * night * exp(-max(wP.y, 0.0) / 120.0) * (1.0 - wet * 0.25);
+    float marine = shadowMisc.w;
+    if (marine > .001) {
+        float above = smoothstep(42.0, 145.0, camPos.y);
+        vec3 silver = vec3(.955, .975, 1.0) + vec3(.23, .17, .11) * sunAmt + .10 * above;
+        fc *= mix(vec3(1.0), silver, marine * (1.0 - night));
+    }
+    fc += mix(vec3(.014, .007, .0025), vec3(.005, .007, .011), marine) * night * exp(-max(wP.y, 0.0) / 120.0) * (1.0 - wet * 0.25);
     return fc;
 }
 )"
@@ -113,13 +163,14 @@ uniform mat4 lightVP0;
 uniform mat4 lightVP1;
 #endif
 uniform vec4 shadowInfo;   // cascades, world texel of cascade 0 and 1, strength
-uniform vec3 shadowMisc;   // uv texel, fog height scale, goldenK (CPU precomputed)
+uniform vec4 shadowMisc;   // uv texel, haze height, goldenK, marine layer
 uniform sampler2DShadow shadowMap2;
 uniform mat4 lightVP2;
 uniform vec4 farInfo;      // the wide far cascade: on, world texel, -, -
 #if !FAR
 uniform vec4 lamps[MAXLAMPS];   // street lamps in view: position, strength (MAXLAMPS: Renderer::MAXLAMPS)
 uniform int lampN;
+uniform uvec4 lampBins[24]; // two words for x and two for z
 uniform vec3 lampBMin;
 uniform vec3 lampBMax;
 uniform vec4 carHeadPos[MAXCARLIGHTS]; // xyz = front headlight center, w = intensity
@@ -280,7 +331,7 @@ float sunShadow(vec3 p, vec3 Ng, float dist) {
 #endif
 
 )" FOG_FN R"(
-float fogAmount(float dist) { return fogAmountAt(wPos, dist, true); }
+float fogAmount(float dist, inout vec3 mist) { return fogAmountAt(wPos, dist, true, mist); }
 vec3 fogColor(vec3 V) { return fogColorAt(wPos, V); }
 
 #if !FAR
@@ -396,7 +447,14 @@ void evalLamps(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, float p
         rx = mix(0.11, 0.042, puddle);
         ry = mix(0.32, 0.16, puddle);
     }
-    for (int i = 0; i < lampN; i++) {
+    ivec2 bin = clamp(ivec2((p.xz - lampBMin.xz) / 16.0), ivec2(0), ivec2(23));
+    uvec2 candidates = lampBins[bin.x].xy & lampBins[bin.y].zw;
+    while (any(notEqual(candidates, uvec2(0u)))) {
+        int word = candidates.x != 0u ? 0 : 1;
+        uint bits = candidates[word];
+        candidates[word] = bits & (bits - 1u);
+        // GLSL 330 lacks findLSB. The isolated bit is an exact power of two.
+        int i = word * 32 + int(log2(float(bits & (0u - bits))) + .5);
         vec3 L = lamps[i].xyz - p;
         float d2 = dot(L, L);
         if (d2 >= maxR2) continue;

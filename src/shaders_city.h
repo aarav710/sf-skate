@@ -119,6 +119,23 @@ void main() {
 #endif
 )";
 
+// The ocean mesh contains only MAT_SEA. Specializing it keeps the large
+// facade, vehicle and lamp branches out of the two blended bay passes.
+static const char* SEA_FS_MAIN = R"(
+void main() {
+    wPos = camPos + vRel;
+    float dist = length(vRel);
+    vec3 V = -vRel / max(dist, 1e-3);
+    const vec3 up = vec3(0.0, 1.0, 0.0);
+#if FAR
+    float sh = mix(1.0, farShadow(wPos, up), shadowInfo.w);
+#else
+    float sh = sunShadow(wPos, up, dist);
+#endif
+    finalColor = evalWater(MAT_SEA, vec3(0.0), V, dist, sh, sunLin(), ambLin());
+}
+)";
+
 static const char* CITY_FS_MAIN = R"(
 void main() {
     int m = decodeMat(vCol.a);
@@ -470,7 +487,7 @@ void main() {
         col = mix(deepLit, col, exp(-depth * vec3(0.42, 0.16, 0.10)));
     }
 
-    float f = fogAmount(dist);
+    float f = fogAmount(dist, fogC);
     if (length(emis) > 0.05) f *= 0.75;
     col = mix(col, fogC, f);
 #if SIGN

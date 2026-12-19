@@ -375,6 +375,25 @@ static void dedup(size_t n, F get, BigVec<V>& uniq, BigVec<uint32_t>& idx, BigVe
     }
 }
 
+// Two identical indices produce identical shader outputs, so a filled
+// triangle with a repeated index cannot cover a sample. Check after packing
+// (including quantization) and smoothing, keeping the remaining draw order.
+template <class Index>
+static void writeTriangles(Baked& out, const BigVec<uint32_t>& indices) {
+    out.idx.resize(indices.size() * sizeof(Index));
+    Index* dst = reinterpret_cast<Index*>(out.idx.data());
+    size_t count = 0;
+    for (size_t i = 0; i < indices.size(); i += 3) {
+        uint32_t a = indices[i], b = indices[i + 1], c = indices[i + 2];
+        if (a == b || b == c || c == a) continue;
+        dst[count++] = (Index)a;
+        dst[count++] = (Index)b;
+        dst[count++] = (Index)c;
+    }
+    out.ch.count = (int)count;
+    out.idx.resize(count * sizeof(Index));
+}
+
 // Runs on the worker threads: normals, then packing and dedup; frees the builder as soon as it is done with.
 // Packed chunks exceeding 65,532 unique vertices are automatically split into triangle-aligned 16-bit sub-chunks
 // (so every packed sub-chunk uses 16-bit indices and gets tighter per-sub-chunk frustum bounds).
@@ -420,12 +439,8 @@ void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& outs, BakeSc
             QB* pb = reinterpret_cast<QB*>(out.b.data());
             const QV* src = sc.uniqQ.data();
             for (size_t i = 0; i < nv; i++) { pa[i] = src[i].a; pb[i] = src[i].b; }
-            size_t ni = sc.idx.size();
-            out.ch.count = (int)ni;
-            out.idx.resize(ni * 2);
-            uint16_t* dst = reinterpret_cast<uint16_t*>(out.idx.data());
-            const uint32_t* idxSrc = sc.idx.data();
-            for (size_t i = 0; i < ni; i++) dst[i] = (uint16_t)idxSrc[i];
+            writeTriangles<uint16_t>(out, sc.idx);
+            if (!out.ch.count) outs.pop_back();
             vd.clear();
             sc.idx.clear();
             sMn = {1e9f, 1e9f, 1e9f};
@@ -484,18 +499,10 @@ void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& outs, BakeSc
         NG* pb = reinterpret_cast<NG*>(out.b.data());
         const FV* src = sc.uniqF.data();
         for (size_t i = 0; i < nv; i++) { pa[i] = src[i].a; pb[i] = src[i].b; }
-        ch.count = (int)sc.idx.size();
         ch.idx32 = out.verts > 65536;
-        if (ch.idx32) {
-            out.idx.resize(sc.idx.size() * 4);
-            memcpy(out.idx.data(), sc.idx.data(), out.idx.size());
-        } else {
-            size_t ni = sc.idx.size();
-            out.idx.resize(ni * 2);
-            uint16_t* dst = reinterpret_cast<uint16_t*>(out.idx.data());
-            const uint32_t* idxSrc = sc.idx.data();
-            for (size_t i = 0; i < ni; i++) dst[i] = (uint16_t)idxSrc[i];
-        }
+        if (ch.idx32) writeTriangles<uint32_t>(out, sc.idx);
+        else writeTriangles<uint16_t>(out, sc.idx);
+        if (!ch.count) outs.pop_back();
     }
     // Release oversized scratch allocations immediately so bake workers never retain peak spikes
     if (sc.g.capacity() > 262144) sc = BakeScratch{};

@@ -13,8 +13,8 @@ static float pavementLift(const World& w, Vector3 p) {
     return clampf(w.terrain(p.x, p.z) + .08f - p.y, 0.f, .08f);
 }
 
-void Player::draw(const World& w) const {
-    Color skin = {214, 170, 134, 255}, shirt = {40, 110, 190, 255}, pants = {50, 52, 60, 255};
+void Player::draw(const World& w, Color shirt) const {
+    Color skin = {214, 170, 134, 255}, pants = {50, 52, 60, 255};
     Color shoe = {235, 235, 235, 255}, cap = {200, 40, 40, 255};
     Color deck = {30, 30, 32, 255}, deckBottom = {210, 120, 40, M_WOOD}, wheel = {240, 238, 225, 255}, truck = {150, 150, 155, M_METAL};
 

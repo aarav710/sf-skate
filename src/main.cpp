@@ -2,6 +2,7 @@
 #include "common.h"
 #include "world.h"
 #include "player.h"
+#include "tag_mode.h"
 #include "skybasis.h"
 #include "gfx_util.h"
 #include "traffic.h"
@@ -166,6 +167,7 @@ static Texture2D buildSoftShadowTex() {
 struct App {
     World W;
     Player P;
+    TagMode tag;
     Traffic T;
     Sfx S;
     JetSkis JS;
@@ -206,7 +208,15 @@ struct App {
         SP.forceDismount();
     }
 
+    void startTag(int zone) {
+        leaveVehicles();
+        paused = showMap = false;
+        tag.start(W, P, GetRandomValue(1, 1000000000), zone);
+        snapCameraAndFx(P.pos, P.yaw);
+    }
+
     void teleportTo(int idx, const char* subtitle, bool unpause) {
+        tag.it = -1;
         W.updateRegions(W.spots[idx].pos, W.spots[idx].pos.z > 2400.f);
         leaveVehicles();
         P.spawn(W.spots[idx].pos, W.spots[idx].yaw);
@@ -296,12 +306,22 @@ struct App {
 
     Input handleInput(float dt, int sw, int sh) {
         bool justStarted = false;
+        if (tag.finished() && !picker) {
+            if (IsKeyPressed(KEY_ENTER)) startTag(tag.zone);
+            else if (IsKeyPressed(KEY_TAB)) picker = true;
+            else if (IsKeyPressed(KEY_Q)) {
+                tag.it = -1;
+                P.say("Free Skate", WHITE);
+            }
+            return {};
+        }
         if (title) titleT += dt;
         if (picker && !at.enabled()) {
             PickerAction pa = HUD.updatePicker(sw, sh, (int)W.spots.size(), title, pickIdx, preset);
             if (pa.confirmed) {
                 title = false; picker = false; justStarted = true;
-                teleportTo(pickIdx, PRESET_NAMES[preset], true);
+                if (pa.tagZone >= 0) startTag(pa.tagZone);
+                else teleportTo(pickIdx, PRESET_NAMES[preset], true);
             } else if (pa.closed) {
                 picker = false;
             }
@@ -356,6 +376,14 @@ struct App {
             for (int k = 0; k < n; k++)
                 if (IsKeyPressed(k == 9 ? KEY_ZERO : KEY_ONE + k))
                     teleportTo(k, "Teleported", false);
+            if (!justStarted && IsKeyPressed(KEY_Q) && !paused && !showMap && !ride.on && !JS.riding && !SP.riding) {
+                if (tag.active()) {
+                    tag.it = -1;
+                    P.say("Free Skate", WHITE);
+                } else {
+                    startTag(0);
+                }
+            }
             if (IsKeyPressed(KEY_R)) {
                 JS.forceDismount(true, P.pos);
                 SP.forceDismount();
@@ -385,6 +413,7 @@ struct App {
     VehiclePrompts updateVehicles(float dt, Input& in, bool& running, bool& hitstopFrozen) {
         VehiclePrompts vp{};
         auto enterVehicle = [&]() {
+            tag.it = -1;
             P.ev = {};
             P.fx.hitstopT = 0.f;
             running = false;
@@ -584,6 +613,7 @@ struct App {
                 GO.draw(W, cam.position);
                 if (k == 0) {
                     if (!ride.on && !JS.riding && !SP.riding) P.draw(W);
+                    tag.draw(W);
                     JS.draw(now, cam.position);
                 }
                 inst::flush(R.depth);
@@ -657,6 +687,7 @@ struct App {
         drawMovers(cam, camFwd, now, true);
         if (!title && !ride.on && !JS.riding && !SP.riding) P.draw(W);
         JS.draw(now, cam.position);
+        tag.draw(W);
         for (const auto& t : W.tokens) {
             if (t.got || Vector3Distance(t.pos, cam.position) > 260) continue;
             rlPushMatrix();
@@ -723,7 +754,8 @@ struct App {
         R.present(g);
         HUD.draw(dt, sw, sh, {W, P, T, JS, SP, WX, R, ride, cam.target, skitchHint, tokensGot, preset, pickIdx,
                               vp.nearStation, vp.nearSki, vp.nearPlane, menloStation, title, picker, showHelp,
-                              showMap, paused, running, pacer.cap60});
+                              showMap, paused, running, pacer.cap60, tag.active() ? &tag : nullptr});
+        if (running || (tag.finished() && !picker)) tag.drawStatus(cam, sw, sh, P);
         // Submit the frame before waiting, then pace presentation itself.
         // EndDrawing samples the clock and polls input after the swap.
         if (pacer.cap60) {
@@ -751,6 +783,17 @@ struct App {
             int sw = GetScreenWidth(), sh = GetScreenHeight();
             int rw = GetRenderWidth(), rh = GetRenderHeight();
             if (at.beforeFrame(W, P, T, JS, SP, WX, CAM, ride, menloStation, title, picker, preset, snapFn)) break;
+            if (at.enabled() && getenv("SFSKATE_TAG")) {
+                // Short deterministic rendering smoke test. Exercise real contact and expiry.
+                if (at.frame == 1) {
+                    title = picker = showHelp = false;
+                    tag.start(W, P, 42, atoi(getenv("SFSKATE_TAG")) == 1, false);
+                    tag.it = 1;
+                    snapCameraAndFx(P.pos, P.yaw);
+                }
+                if (at.frame == 3) tag.bots[0].rider.pos = P.pos;
+                if (at.frame == 6) tag.remaining = .001;
+            }
             Input in = handleInput(dt, sw, sh);
 
             bool focused = at.enabled() || IsWindowFocused();
@@ -781,14 +824,14 @@ struct App {
                 R.presentCached();
                 HUD.draw(dt, sw, sh, {W, P, T, JS, SP, WX, R, ride, CAM.cam.target, {}, tokensGot, preset, pickIdx,
                                       -1, -1, -1, menloStation, title, picker, showHelp,
-                                      showMap, paused, false, pacer.cap60});
+                                      showMap, paused, false, pacer.cap60, tag.active() ? &tag : nullptr});
                 EndDrawing();
                 std::this_thread::sleep_for(std::chrono::milliseconds(focused ? 33 : 66));
                 pacer.next = GetTime();
                 continue;
             }
 
-            bool running = !title && !paused && !showMap && !picker && !ride.on && !JS.riding && !SP.riding;
+            bool running = !tag.finished() && !title && !paused && !showMap && !picker && !ride.on && !JS.riding && !SP.riding;
             bool hitstopFrozen = running && !at.enabled() && P.fx.hitstopT > 0.f;
             if (!paused && !showMap && (!picker || title) && !hitstopFrozen) airT = fmodf(airT + dt, 75.f * 76.f);
 
@@ -802,6 +845,19 @@ struct App {
                     T.trySkitch(in, W, P);
                     T.update(dt, W, P);
                     T.interact(P);
+                    bool returning = tag.active() && tag.outside[0] > 0;
+                    int previousIt = tag.it;
+                    int clock = (int)ceil(tag.remaining);
+                    tag.update(dt, W, P, WX.wet, &T);
+                    if (tag.finished()) S.play(S.finish);
+                    else if (previousIt != tag.it) {
+                        if (tag.it == 0) S.play(S.tagged);
+                        else if (previousIt == 0) S.play(S.passed);
+                        else if (Vector3Distance(P.pos, tag.contact) < 45) S.play(S.clack, .35f, 1.3f);
+                    } else if (tag.active() && clock <= 6 && ceil(tag.remaining) < clock)
+                        S.play(S.clack, .6f, 1.5f);
+                    if (returning && tag.outside[0] == 0 && Vector3Distance(P.pos, CAM.cam.position) > 100)
+                        snapCameraAndFx(P.pos, P.yaw);
                     Jet jets[2];
                     airTraffic(airT, jets);
                     for (const auto& j : jets) {

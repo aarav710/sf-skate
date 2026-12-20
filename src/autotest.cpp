@@ -241,6 +241,13 @@ bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, S
                                  CameraRig& cam, CaltrainRide& ride, int menloStation, bool& title, bool& picker,
                                  int& preset, const std::function<void(Vector3, float)>& snapCameraAndFx) {
     if (!on) return false;
+    if (getenv("SFSKATE_TAG")) {
+        ++frame;
+        if (frame == 3) captureFrame("tag_start.png");
+        if (frame == 6) captureFrame("tag_contact.png");
+        if (frame == 9) captureFrame("tag_results.png");
+        return frame >= 9;
+    }
     // Include streaming and teleports, but exclude loading and the title.
     if (frame > 61 || rideFrame > 5) frameTimesMs.push_back(GetFrameTime() * 1000.f);
     if (getenv("SFSKATE_RIDE")) {

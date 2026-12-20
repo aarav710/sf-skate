@@ -1,5 +1,6 @@
 // HUD, minimap, full map, landmark/time picker, and loading screen overlays.
 #include "hud.h"
+#include "tag_mode.h"
 #include "world.h"
 #include "player.h"
 #include "jetski.h"
@@ -78,29 +79,52 @@ void Hud::unload() {
     activeMap = -1;
 }
 
-void Hud::drawMinimap(int x, int y, int size, const World& w, const Player& p, const Traffic& t) const {
-    float span = 900.f; // meters across
+void Hud::drawMinimap(int x, int y, int size, const World& w, const Player& p, const Traffic& t, const TagMode* tag) const {
+    float span = tag ? TagMode::radius * 2.22f : 900.f; // meters across
     const MapView& mv = curMap();
     Vector3 c = mapFocus;
+    if (tag) c = {tag->center.x, 0, tag->center.y};
     float srcW = span / mv.res;
     float px = (c.x - mv.x0) / mv.res, pz = (c.z - mv.z0) / mv.res;
     DrawRectangle(x - 4, y - 4, size + 8, size + 8, {0, 0, 0, 140});
     BeginScissorMode(x, y, size, size);
     DrawTexturePro(mv.tex, {px - srcW / 2, pz - srcW / 2, srcW, srcW}, {(float)x, (float)y, (float)size, (float)size}, {0, 0}, 0, WHITE);
     float k = size / span;
-    for (const auto& tk : w.tokens) {
-        if (tk.got) continue;
-        float sx = x + size / 2 + (tk.pos.x - c.x) * k, sy = y + size / 2 + (tk.pos.z - c.z) * k;
-        DrawCircle((int)sx, (int)sy, 5, {255, 200, 40, 255});
-        DrawCircleLines((int)sx, (int)sy, 5, {120, 80, 0, 255});
+    if (tag) {
+        Vector2 mid{float(x + size / 2), float(y + size / 2)};
+        DrawRectangle(x, y, size, size, {8, 18, 30, 94});
+        float r = TagMode::radius * k;
+        DrawRing(mid, r - 2, r, 0, 360, 96, SKYBLUE);
+        auto project = [&](Vector3 pos) {
+            return Vector2Add(mid, Vector2ClampValue({(pos.x - c.x)*k, (pos.z - c.z)*k}, 0, size / 2.f - 6));
+        };
+        for (int i = 1; i < TagMode::count; ++i) {
+            Vector2 pt = project(tag->bots[i - 1].rider.pos);
+            DrawCircleV(pt, 4, BLACK);
+            DrawCircleV(pt, 3, tag->immunity[i] > 0 ? SKYBLUE : GOLD);
+        }
+        Vector2 marker = project(tag->it ? tag->bots[tag->it - 1].rider.pos : p.pos);
+        DrawCircleV(marker, 8, MAROON);
+        DrawCircleV(marker, 6, RED);
+        DrawRing(marker, 8, 9, 0, 360, 32, WHITE);
+        drawPlayerArrow(project(p.pos), p.yaw, 10, BLACK);
+        drawPlayerArrow(project(p.pos), p.yaw, 8, WHITE);
+        EndScissorMode();
+    } else {
+        for (const auto& tk : w.tokens) {
+            if (tk.got) continue;
+            float sx = x + size / 2 + (tk.pos.x - c.x) * k, sy = y + size / 2 + (tk.pos.z - c.z) * k;
+            DrawCircle((int)sx, (int)sy, 5, {255, 200, 40, 255});
+            DrawCircleLines((int)sx, (int)sy, 5, {120, 80, 0, 255});
+        }
+        for (const auto& car : t.cars) {
+            float sx = x + size / 2 + (car.pos.x - c.x) * k, sy = y + size / 2 + (car.pos.z - c.z) * k;
+            if (sx > x && sx < x + size && sy > y && sy < y + size) DrawRectangle((int)sx - 1, (int)sy - 1, 3, 3, {60, 60, 70, 255});
+        }
+        EndScissorMode();
+        drawPlayerArrow({(float)x + size / 2, (float)y + size / 2},
+                        p.state == Player::AIR ? atan2f(p.vel.z, p.vel.x) : p.yaw, 9, {230, 40, 40, 255});
     }
-    for (const auto& car : t.cars) {
-        float sx = x + size / 2 + (car.pos.x - c.x) * k, sy = y + size / 2 + (car.pos.z - c.z) * k;
-        if (sx > x && sx < x + size && sy > y && sy < y + size) DrawRectangle((int)sx - 1, (int)sy - 1, 3, 3, {60, 60, 70, 255});
-    }
-    EndScissorMode();
-    drawPlayerArrow({(float)x + size / 2, (float)y + size / 2},
-                    p.state == Player::AIR ? atan2f(p.vel.z, p.vel.x) : p.yaw, 9, {230, 40, 40, 255});
     DrawRectangleLines(x - 1, y - 1, size + 2, size + 2, {255, 255, 255, 120});
     textShadow("N", x + size / 2 - 5, y + 4, 18, WHITE);
 }
@@ -140,8 +164,17 @@ void Hud::drawBigMap(int sw, int sh, const World& w, const Player& p) const {
 
 struct PickerLayout {
     int px, py;
-    PickerLayout(int sw, int sh) : px(sw / 2 - 330), py(sh / 2 - 230) {}
+    Camera2D camera{};
+    PickerLayout(int sw, int sh, int spots, bool title) : px(sw / 2 - 330), py(title ? 120 : 16) {
+        // Fit the entire list and the confirmation hint in one virtual canvas.
+        float height = py + 174.f + spots * 34;
+        camera.zoom = std::min({1.f, sw / 692.f, sh / height});
+        camera.target = {sw * .5f, height * .5f};
+        camera.offset = {sw * .5f, sh * .5f};
+    }
+    Vector2 mouse() const { return GetScreenToWorld2D(GetMousePosition(), camera); }
     Rectangle spotRect(int i) const { return {(float)px + 20, (float)py + 90 + i * 34, 380, 30}; }
+    Rectangle tagRect(int zone) const { return {(float)px + 430, (float)py + 306 + zone * 42, 210, 36}; }
     Rectangle todRect(int t) const { return {(float)px + 430, (float)py + 120 + t * 50, 210, 40}; }
 };
 
@@ -154,8 +187,8 @@ PickerAction Hud::updatePicker(int sw, int sh, int spotCount, bool title, int& p
     if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) preset = (preset + 2) % 3;
     for (int k = 0; k < 10 && k < spotCount; k++)
         if (IsKeyPressed(k == 9 ? KEY_ZERO : KEY_ONE + k)) pickIdx = k;
-    Vector2 m = GetMousePosition();
-    PickerLayout lay(sw, sh);
+    PickerLayout lay(sw, sh, spotCount, title);
+    Vector2 m = lay.mouse();
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         for (int i = 0; i < spotCount; i++) {
             if (CheckCollisionPointRec(m, lay.spotRect(i))) {
@@ -166,6 +199,13 @@ PickerAction Hud::updatePicker(int sw, int sh, int spotCount, bool title, int& p
         for (int t = 0; t < 3; t++)
             if (CheckCollisionPointRec(m, lay.todRect(t))) preset = t;
     }
+    for (int zone = 0; zone < 2; ++zone) {
+        if (IsKeyPressed(zone ? KEY_Z : KEY_Q) ||
+            (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(m, lay.tagRect(zone)))) {
+            act.tagZone = zone;
+            act.confirmed = true;
+        }
+    }
     if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE)) act.confirmed = true;
     else if (!title && IsKeyPressed(KEY_TAB)) act.closed = true;
     return act;
@@ -173,12 +213,14 @@ PickerAction Hud::updatePicker(int sw, int sh, int spotCount, bool title, int& p
 
 void Hud::drawPicker(int sw, int sh, const HudParams& hp) const {
     int n = (int)hp.w.spots.size();
-    PickerLayout lay(sw, sh);
+    PickerLayout lay(sw, sh, n, hp.title);
+    BeginMode2D(lay.camera);
+    if (hp.title) textCenter("SF SKATE", sw / 2, 20, 80, {245, 95, 60, 255});
     int px = lay.px, py = lay.py;
     DrawRectangle(px, py, 660, 120 + n * 34, {10, 14, 22, 215});
     DrawRectangleLines(px, py, 660, 120 + n * 34, {255, 255, 255, 60});
     textShadow(hp.title ? "WHERE DO YOU WANT TO START?" : "CHANGE LOCATION / TIME", px + 20, py + 18, 28, WHITE);
-    textShadow("LANDMARK", px + 20, py + 60, 18, {255, 210, 60, 255});
+    textShadow("FREE SKATE   /   LANDMARK", px + 20, py + 60, 18, {255, 210, 60, 255});
     textShadow("TIME OF DAY", px + 430, py + 60, 18, {255, 210, 60, 255});
     for (int i = 0; i < n; i++) {
         Rectangle r = lay.spotRect(i);
@@ -196,12 +238,17 @@ void Hud::drawPicker(int sw, int sh, const HudParams& hp) const {
         if (sel) DrawRectangleLines((int)r.x, (int)r.y, (int)r.width, (int)r.height, WHITE);
         DrawText(PRESET_NAMES[t], (int)r.x + 15, (int)r.y + 10, 22, WHITE);
     }
-    const char* hints[] = {"Up / Down   pick a landmark", "Left / Right  time of day", "1-0   jump to a landmark",
-                           "Click twice or ENTER  to go", hp.title ? "Esc  quit" : "Tab  back to skating"};
-    for (int k = 0; k < 5; k++) DrawText(hints[k], px + 430, py + 290 + k * 24, 17, {200, 205, 215, 255});
+    textShadow("STREET TAG   /   5 MIN", px + 430, py + 278, 17, GOLD);
+    for (int zone = 0; zone < 2; ++zone) {
+        Rectangle r = lay.tagRect(zone);
+        DrawRectangleRec(r, CheckCollisionPointRec(lay.mouse(), r) ? Color{190, 73, 46, 255} : Color{47, 66, 88, 255});
+        DrawText(zone ? "Z   The Mission" : "Q   Financial District", r.x + 10, r.y + 9, 17, WHITE);
+    }
+    DrawText(hp.title ? "Arrows to select" : "Tab to resume", px + 430, py + 396, 16, LIGHTGRAY);
     float a = 0.6f + 0.4f * sinf((float)GetTime() * 4.f);
     textCenter(hp.title ? "Press ENTER to drop in" : "Press ENTER to go there", sw / 2, py + 130 + n * 34, 28,
                {255, 230, 120, (unsigned char)(255 * a)});
+    EndMode2D();
 }
 
 void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
@@ -210,7 +257,7 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
         "A D         steer / spin / balance", "Shift       tuck (go faster)", "Space       ollie / jump / skitch launch",
         "J  K  L     kickflip, heelflip, shove-it", "I (hold)    grab", "E           skitch cars / train / jetski",
         "Land on rails & ledges to grind", "Right mouse  look around", "Wheel       zoom    C  camera",
-        "Tab  choose landmark / time", "M  map   1-0  teleport   T/F1-F3  time",
+        "Tab  landmark    Q  street tag", "M  map   1-0  teleport   T/F1-F3  time",
         "F fog  G rain  R reset  P pause", TextFormat("V  graphics: %s   U  scale: %d%%", Renderer::QUALITY_NAMES[hp.r.quality], hp.r.scalePercent),
         TextFormat("B  blur: %s   N  sharpen: %s", hp.r.motionBlur ? "On" : "Off", Renderer::SHARP_NAMES[hp.r.sharpen]),
         TextFormat("Y  frame rate: %s", hp.cap60 ? "60" : "Max"), "H  hide this help"};
@@ -221,8 +268,11 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
                                 "Hold|loops, rolls, upside down",
                                 "Landing|slow, level approach to water or clear land", "E|exit on land or near shore",
                                 "Wheel|zoom", "H|hide controls"};
-    const char** lines = hp.js.riding ? skiLines : hp.sp.riding ? planeLines : skateLines;
-    const int n = hp.js.riding ? (int)(sizeof(skiLines) / sizeof(*skiLines))
+    const char* tagLines[] = {"STREET TAG", "W / S|push / brake", "A / D|steer", "Space|ollie", "P|pause",
+                              "Tab|choose zone", "Q|leave tag", "H|hide controls"};
+    if (hp.tag && sh < 450) return;
+    const char** lines = hp.tag ? tagLines : hp.js.riding ? skiLines : hp.sp.riding ? planeLines : skateLines;
+    const int n = hp.tag ? (int)(sizeof(tagLines) / sizeof(*tagLines)) : hp.js.riding ? (int)(sizeof(skiLines) / sizeof(*skiLines))
                 : hp.sp.riding ? (int)(sizeof(planeLines) / sizeof(*planeLines)) : (int)(sizeof(skateLines) / sizeof(*skateLines));
     Color head = hp.js.riding ? Color{120, 220, 255, 255} : hp.sp.riding ? Color{255, 225, 140, 255} : Color{255, 210, 60, 255};
     auto split = [](const char* l, std::string& key) {
@@ -245,7 +295,7 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
     };
     auto panelH = [&](int fs) { return 10 + n * (fs + 4) + 8; };
     int fs = 18;
-    while (fs > 12 && (panelH(fs) > sh - 40 - 270 || panelW(fs) > sw - 32)) fs--;
+    while (fs > 10 && (panelH(fs) > sh - 40 - 270 || panelW(fs) > sw - 32)) fs--;
     while (fs > 10 && panelH(fs) > sh - 32) fs--;
     int hw = panelW(fs), hh = panelH(fs);
     int hx = std::max(16, sw - hw - 16), hy = std::max(16, std::min(270, sh - 40 - hh));
@@ -282,18 +332,19 @@ void Hud::drawCaltrainBanner(int sw, const HudParams& hp) const {
 }
 
 void Hud::draw(float dt, int sw, int sh, const HudParams& hp) {
-    if (hp.title) textCenter("SF SKATE", sw / 2, 30, 80, {245, 95, 60, 255});
-    if (hp.picker) drawPicker(sw, sh, hp);
+    if (hp.picker) { drawPicker(sw, sh, hp); return; }
     if (hp.title) return;
 
     const Player& p = hp.p;
     float spd = p.hspeed();
     if (!hp.ride.on) {
-        // score panel
-        DrawRectangle(16, 16, 300, 108, {0, 0, 0, 120});
-        textShadow(TextFormat("SCORE  %lld", p.score), 28, 26, 30, WHITE);
-        textShadow(TextFormat("Tokens  %d / %d", hp.tokensGot, (int)hp.w.tokens.size()), 28, 64, 22, {255, 210, 60, 255});
-        textShadow(TextFormat("Best combo  %d", p.bestCombo), 28, 92, 20, {200, 210, 230, 255});
+        if (!hp.tag) {
+            // score panel
+            DrawRectangle(16, 16, 300, 108, {0, 0, 0, 120});
+            textShadow(TextFormat("SCORE  %lld", p.score), 28, 26, 30, WHITE);
+            textShadow(TextFormat("Tokens  %d / %d", hp.tokensGot, (int)hp.w.tokens.size()), 28, 64, 22, {255, 210, 60, 255});
+            textShadow(TextFormat("Best combo  %d", p.bestCombo), 28, 92, 20, {200, 210, 230, 255});
+        }
         // speed + district
         const char* dist = hp.w.district(p.pos.x, p.pos.z);
         if (strcmp(dist, lastDistrict) != 0) { lastDistrict = dist; districtT = 3.0f; }
@@ -308,7 +359,7 @@ void Hud::draw(float dt, int sw, int sh, const HudParams& hp) {
         } else if (p.state == Player::SKITCH) {
             textShadow("SKITCH", 28, sh - 118, 20, {255, 190, 80, 240});
         }
-        if (districtT > 0.f) {
+        if (!hp.tag && districtT > 0.f) {
             unsigned char al = (unsigned char)(255 * clampf(districtT, 0.f, 1.f));
             textCenter(dist, sw / 2, 40, 40, {255, 255, 255, al});
         }
@@ -341,7 +392,7 @@ void Hud::draw(float dt, int sw, int sh, const HudParams& hp) {
             textCenter(p.popup.c_str(), sw / 2, sh / 2 - 140, 48, c);
             if (!p.subPopup.empty()) textCenter(p.subPopup.c_str(), sw / 2, sh / 2 - 86, 22, {255, 255, 255, c.a});
         }
-        drawMinimap(sw - 250, 20, 230, hp.w, p, hp.t);
+        drawMinimap(sw - 250, 20, 230, hp.w, p, hp.t, hp.tag);
         if (hp.showHelp) drawControlsHelp(sw, sh, hp);
         else if (hp.js.riding || hp.sp.riding)
             textShadow("H  show controls", sw - MeasureText("H  show controls", 18) - 24, 270, 18, {220, 225, 235, 220});

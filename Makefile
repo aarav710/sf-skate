@@ -54,7 +54,7 @@ benchmark: sfskate
 # headless gameplay checks
 SIM_TEST_SRC := $(wildcard tests/sim*.cpp)
 SIM_TEST_OBJ := $(SIM_TEST_SRC:tests/%.cpp=build/tests/%.o)
-SIM_ENG_SRC  := src/world_terrain.cpp src/world_terrain_mesh.cpp src/world_collision.cpp src/world_bake.cpp src/world_gpu.cpp src/world_stream.cpp src/world_roads.cpp src/world_city.cpp src/world_buildings.cpp src/world_lombard.cpp src/world_shops.cpp src/world_interiors.cpp src/world_landmarks.cpp src/world_bridges.cpp src/world_spots.cpp src/world_towers.cpp src/world_transit.cpp src/world_peninsula.cpp src/gondola.cpp src/mesh.cpp src/models.cpp src/instance.cpp src/static_props.cpp src/prop_prefabs.cpp src/player.cpp src/player_draw.cpp src/traffic.cpp src/traffic_init.cpp src/traffic_interact.cpp src/jetski.cpp src/seaplane.cpp src/birds.cpp
+SIM_ENG_SRC  := src/tag_mode.cpp src/world_terrain.cpp src/world_terrain_mesh.cpp src/world_collision.cpp src/world_bake.cpp src/world_gpu.cpp src/world_stream.cpp src/world_roads.cpp src/world_city.cpp src/world_buildings.cpp src/world_lombard.cpp src/world_shops.cpp src/world_interiors.cpp src/world_landmarks.cpp src/world_bridges.cpp src/world_spots.cpp src/world_towers.cpp src/world_transit.cpp src/world_peninsula.cpp src/gondola.cpp src/mesh.cpp src/models.cpp src/instance.cpp src/static_props.cpp src/prop_prefabs.cpp src/player.cpp src/player_draw.cpp src/traffic.cpp src/traffic_init.cpp src/traffic_interact.cpp src/jetski.cpp src/seaplane.cpp src/birds.cpp
 SIM_ENG_OBJ  := $(SIM_ENG_SRC:src/%.cpp=build/%.o) build/world_cache.o
 
 build/tests:

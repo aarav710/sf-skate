@@ -120,7 +120,7 @@ struct Player {
     Vector3 fwd() const { return {cosf(yaw), 0, sinf(yaw)}; }
     float activeBoardYaw() const { return state == BAIL ? boardYaw : yaw + (state == RIDE ? slide.angle : 0.f); }
     float hspeed() const { return state == AIR ? sqrtf(vel.x * vel.x + vel.z * vel.z) : fabsf(speed); }
-    void draw(const World& w) const;
+    void draw(const World& w, Color shirt = {40, 110, 190, 255}) const;
     void drawContactShadow(const World& w, Texture2D shadowTex, bool hasCascades) const;
     void say(const std::string& s, Color c, const std::string& sub = "") { popup = s; subPopup = sub; popupT = 2.2f; popupCol = c; }
     void addTrick(const std::string& n, float pts);   // chain a trick into the combo (the seaplane's stunts use these too)

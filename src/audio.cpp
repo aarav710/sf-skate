@@ -389,7 +389,7 @@ static float rnd(uint32_t& s) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return 
 
 enum {
     SFX_POP, SFX_LAND, SFX_CLACK, SFX_BAIL, SFX_SPLASH, SFX_HONK, SFX_TOKEN, SFX_GULL, SFX_FLUTTER, SFX_BELL, SFX_COO,
-    SFX_SKITCH_GRAB, SFX_SKITCH_RELEASE, SFX_STOMP, SFX_COUNT
+    SFX_SKITCH_GRAB, SFX_SKITCH_RELEASE, SFX_STOMP, SFX_TAGGED, SFX_PASSED, SFX_FINISH, SFX_COUNT
 };
 static std::vector<short> gPcm[SFX_COUNT];
 static std::thread gSynthThread;
@@ -405,7 +405,22 @@ static void synthWave(int idx, float dur, float (*gen)(float t, float& state, ui
 }
 
 // Pure C++ PCM synthesis (safe to run on a worker thread with no Raylib/OpenAL calls).
+static float tagNote(float t, float hz) {
+    if (t < 0) return 0;
+    float phase = TAU_F * hz * t;
+    return (.55f * sinf(phase) + .13f * sinf(2 * phase)) * std::min(1.f, t * 140) * expf(-t * 14);
+}
+
 static void synthAllWaves() {
+    synthWave(SFX_TAGGED, .52f, [](float t, float&, uint32_t&) {
+        return tagNote(t, 440) + tagNote(t - .11f, 220);
+    });
+    synthWave(SFX_PASSED, .52f, [](float t, float&, uint32_t&) {
+        return tagNote(t, 587) + tagNote(t - .095f, 880);
+    });
+    synthWave(SFX_FINISH, .85f, [](float t, float&, uint32_t&) {
+        return tagNote(t, 392) + tagNote(t - .13f, 494) + tagNote(t - .26f, 587) + tagNote(t - .39f, 784);
+    });
     synthWave(SFX_POP, 0.18f, [](float t, float& st, uint32_t& s) {
         st += (rnd(s) - st) * 0.5f;
         return (st * 0.8f * expf(-t * 60) + sinf(2 * PI * 140 * t) * expf(-t * 30) * 0.9f);
@@ -520,7 +535,7 @@ void Sfx::finishInit() {
     ok = IsAudioDeviceReady();
     if (ok) {
         Sound* dst[SFX_COUNT] = {&pop, &land, &clack, &bail, &splash, &honk, &token, &gull, &flutter, &bell, &coo,
-                                 &skitchGrab, &skitchRelease, &stomp};
+                                 &skitchGrab, &skitchRelease, &stomp, &tagged, &passed, &finish};
         for (int i = 0; i < SFX_COUNT; i++) *dst[i] = uploadPcm(gPcm[i]);
         gLoop.reset();
         SetAudioStreamBufferSizeDefault(2048);
@@ -589,7 +604,7 @@ void Sfx::shutdown() {
     UnloadAudioStream(loop);
     gLoop.reset();
     for (Sound* s : {&pop, &land, &bail, &splash, &honk, &token, &clack, &gull, &flutter, &bell, &coo,
-                     &skitchGrab, &skitchRelease, &stomp}) UnloadSound(*s);
+                     &skitchGrab, &skitchRelease, &stomp, &tagged, &passed, &finish}) UnloadSound(*s);
     CloseAudioDevice();
     ok = false;
 }

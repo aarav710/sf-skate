@@ -186,8 +186,12 @@ struct App {
 
     int preset = 0, pickIdx = 0, tokensGot = 0, menloStation = 0;
     Sky sky = PRESETS[0];
+    // The shader calibrates full-strength marine banks at 20x daytime haze.
+    // Stop partway through that blend so the hills and sunset stay visible.
+    static constexpr float dayHaze = 0.00011f;
+    static constexpr float fogPreset = 0.00095f;
     bool skySnap = true, heavyFog = false;
-    float fogDen = 0.00011f, titleT = 0, airT = 0;
+    float fogDen = dayHaze, titleT = 0, airT = 0;
     float marine = 0, immersion = 0;
     bool showHelp = true, showMap = false, title = true, paused = false, picker = true;
     CaltrainRide ride{};
@@ -282,7 +286,7 @@ struct App {
         if (getenv("SFSKATE_RAIN")) WX.raining = true, WX.rain = WX.wet = 1;
         if (getenv("SFSKATE_NIGHT")) preset = 2;
         if (getenv("SFSKATE_TOD")) preset = atoi(getenv("SFSKATE_TOD")) % 3;
-        if (getenv("SFSKATE_FOG")) heavyFog = true, fogDen = 0.0022f;
+        if (getenv("SFSKATE_FOG")) heavyFog = true, fogDen = fogPreset;
         if (getenv("SFSKATE_NOHELP")) showHelp = false;
         rlDisableBackfaceCulling();
 
@@ -755,7 +759,7 @@ struct App {
 
             bool focused = at.enabled() || IsWindowFocused();
             bool wantFreeze = !at.enabled() && !firstFrame && (paused || showMap || (picker && !title) || !focused);
-            float fogTarget = heavyFog ? 0.0022f : (preset == 2 ? 0.00009f : 0.00011f);
+            float fogTarget = heavyFog ? fogPreset : (preset == 2 ? 0.00009f : dayHaze);
             bool transitioning = fabsf(sky.night - PRESETS[preset].night) > 0.002f ||
                                  Vector3Distance(sky.sunDir, PRESETS[preset].sunDir) > 0.002f ||
                                  fabsf(fogDen - fogTarget) > 1e-5f ||
@@ -841,7 +845,7 @@ struct App {
                 }
             }
             fogDen = lerpf(fogDen, fogTarget, 1.f - expf(-dt * 1.5f));
-            marine = clampf((fogDen - .00011f) / (.0022f - .00011f), 0.f, 1.f);
+            marine = clampf((fogDen - dayHaze) / (20.f * dayHaze - dayHaze), 0.f, 1.f);
             // In daylight the cloud deck scatters nearly white light. Keep
             // some of the sunset colour without turning the whole bay orange.
             float dusk = smooth01(0.f, .35f, sky.night);

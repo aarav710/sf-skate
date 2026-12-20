@@ -5,6 +5,7 @@
 struct Sfx {
     bool ok = false;
     Sound pop{}, land{}, bail{}, splash{}, honk{}, token{}, clack{}, gull{}, flutter{}, bell{}, coo{};
+    Sound tagged{}, passed{}, finish{};
     Sound skitchGrab{}, skitchRelease{}, stomp{};
     AudioStream loop{};
     void init();

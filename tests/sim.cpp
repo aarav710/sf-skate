@@ -668,13 +668,17 @@ void testCore() {
     }
 }
 
-int main() {
+void testTag();
+
+int main(int argc, char** argv) {
     SetTraceLogLevel(LOG_WARNING);
     W.keepFoliageMesh = true;   // leaves meshed in place too, to check the sources against
     W.freezeEarly = true;       // the cells the game bakes during generation: any later write to one stops the run
     W.generate(progress);
+    if (argc == 2 && std::string(argv[1]) == "--tag") { testTag(); return fails ? 1 : 0; }
 
     testCore();
+    testTag();
     testWorld();
     testCity();
     testTraffic();

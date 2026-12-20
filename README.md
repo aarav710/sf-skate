@@ -32,6 +32,22 @@ On macOS, `make test-shaders` compiles and links all 13 OpenGL programs without 
 
 ## Controls
 
+### Street Tag
+
+Choose a landmark for Free Skate, or start a five-minute round from the title or **Tab** menu. Press **Q** for the Financial District or **Z** for The Mission. During Free Skate, **Q** also starts a Financial District round.
+
+One of ten skaters starts as IT. Get within 1.8 m of another skater to pass IT and gain four seconds of protection. The CPU who is IT considers distance, approach speed, obstacles and recent chases. Other CPUs cruise, flee nearby threats or escape after tagging someone.
+
+The white arrow on the minimap is you. The red ring marks IT, gold dots show other skaters and blue dots show protected riders. A red direction indicator warns you when IT is nearby and off screen. A falling tone means you’ve been tagged. A rising tone confirms you passed IT. After a transfer there’s a 0.45-second delay before another tag can count.
+
+Starting positions shuffle each round. Stay inside the 215 m radius. Anyone outside for three seconds returns to the starting intersection. **P** pauses. **Q** exits to Free Skate. Teleporting or boarding a vehicle also ends the round.
+
+Least time as IT wins. Tied skaters share a place. The results show time and successful tags for each skater. Press **Enter** to replay, **Tab** to choose a zone or **Q** to free skate.
+
+Run `make build/sim && ./build/sim --tag` for the focused checks, including ten five-minute CPU rounds across both districts. To capture the start, a tag and the results screen, run `SFSKATE_AUTOTEST=1 SFSKATE_FIXED_STEP=1 SFSKATE_TAG=0 ./sfskate` (use `1` for The Mission). This short rendering test forces a contact and ends the round early.
+
+### Skating and world controls
+
 | Key | Action |
 |---|---|
 | W / ↑ | push |

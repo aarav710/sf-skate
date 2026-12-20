@@ -5,6 +5,7 @@
 #include "traffic.h"
 
 struct World;
+struct TagMode;
 struct Player;
 struct JetSkis;
 struct Seaplanes;
@@ -38,9 +39,11 @@ struct HudParams {
     bool paused = false;
     bool running = false;
     bool cap60 = true;
+    const TagMode* tag = nullptr;
 };
 
 struct PickerAction {
+    int tagZone = -1;
     bool confirmed = false;
     bool closed = false;
 };
@@ -61,7 +64,7 @@ struct Hud {
 
 private:
     const MapView& curMap() const { return maps[activeMap < 0 ? 0 : activeMap]; }
-    void drawMinimap(int x, int y, int size, const World& w, const Player& p, const Traffic& t) const;
+    void drawMinimap(int x, int y, int size, const World& w, const Player& p, const Traffic& t, const TagMode* tag) const;
     void drawBigMap(int sw, int sh, const World& w, const Player& p) const;
     void drawPicker(int sw, int sh, const HudParams& hp) const;
     void drawControlsHelp(int sw, int sh, const HudParams& hp) const;

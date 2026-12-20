@@ -467,8 +467,15 @@ void emitLombardLampsAndSigns(World& w) {
         for (int si = 0; si < 2; si++) addVintageLamp(px, zc + (si == 0 ? -1.f : 1.f) * (curbEdge + 0.34f), 0.88f, 1.85f, false);
     }
 
+    // Packed vertices round to a 1/128 m grid. Keep successive colours at
+    // least one full step apart so the border, face and symbols never coincide.
+    constexpr float layer = 1.f / 128.f;
+    constexpr float plate = 5 * layer, rim = 2 * layer, fill = 3 * layer;
+    constexpr float symbol = plate + fill + layer;
+    // Lettering is unquantized. Allow half a step for the face rounding out.
+    constexpr float lettering = symbol + 0.5f * layer;
     auto addSignText = [&](float sx, float yMid, float sz, float faceDir, float maxW, float charH, Color c, const char* txt) {
-        emitHorizontalSign(w, {sx + faceDir * 0.072f, yMid, sz}, {0.f, 0.f, faceDir < 0.f ? 1.f : -1.f}, maxW, charH, c, txt, SIGN_SANS);
+        emitHorizontalSign(w, {sx + faceDir * lettering, yMid, sz}, {0.f, 0.f, faceDir < 0.f ? 1.f : -1.f}, maxW, charH, c, txt, SIGN_SANS);
     };
     auto addSignPost = [&](float sx, float sz, float postH) {
         float sy = w.terrain(sx, sz);
@@ -477,11 +484,11 @@ void emitLombardLampsAndSigns(World& w) {
         return sy;
     };
     auto signPlate = [&](float sx, float sy, float sz, float faceDir, float wZ, float hY, Color bg, Color border) {
-        float px = sx + faceDir * 0.048f;
+        float px = sx + faceDir * plate;
         MeshBuilder& m = w.mb(sx, sz);
-        m.box({px - 0.016f, sy - hY * 0.5f, sz - wZ * 0.5f}, {px + 0.016f, sy + hY * 0.5f, sz + wZ * 0.5f}, border, border, 0.95f);
-        m.box({px - 0.020f, sy - hY * 0.5f + 0.03f, sz - wZ * 0.5f + 0.03f},
-              {px + 0.020f, sy + hY * 0.5f - 0.03f, sz + wZ * 0.5f - 0.03f}, bg, bg, 1.f);
+        m.box({px - rim, sy - hY * 0.5f, sz - wZ * 0.5f}, {px + rim, sy + hY * 0.5f, sz + wZ * 0.5f}, border, border, 0.95f);
+        m.box({px - fill, sy - hY * 0.5f + 0.03f, sz - wZ * 0.5f + 0.03f},
+              {px + fill, sy + hY * 0.5f - 0.03f, sz + wZ * 0.5f - 0.03f}, bg, bg, 1.f);
     };
     const Color signBlack = col(24, 26, 30), signWhite = col(242, 242, 236), signYellow = col(244, 194, 34);
     const Color signGreen = col(24, 114, 68), signRed = col(196, 32, 36), signSteel = col(146, 150, 154, M_METAL);
@@ -492,7 +499,7 @@ void emitLombardLampsAndSigns(World& w) {
         addSignText(sx, sy + 3.04f, sz, -1.f, 0.78f, 0.145f, signWhite, "ONE WAY");
         MeshBuilder& m = w.mb(sx, sz);
         signed char was = m.smooth; m.smooth = SMOOTH_FLAT;
-        float ax = sx - 0.071f, ay = sy + 3.24f;
+        float ax = sx - symbol, ay = sy + 3.24f;
         m.quad({ax, ay - 0.055f, sz - 0.022f}, {ax, ay - 0.055f, sz + 0.022f},
                {ax, ay + 0.055f, sz + 0.022f}, {ax, ay + 0.055f, sz - 0.022f}, signWhite);
         m.tri({ax, ay + 0.045f, sz - 0.068f}, {ax, ay + 0.045f, sz + 0.068f}, {ax, ay + 0.145f, sz}, signWhite);
@@ -506,19 +513,19 @@ void emitLombardLampsAndSigns(World& w) {
         float sx = x0 - 0.12f, sz = zc - 3.45f, sy = addSignPost(sx, sz, 3.45f);
         signPlate(sx, sy + 3.22f, sz, -1.f, 1.18f, 0.28f, signGreen, signWhite);
         addSignText(sx, sy + 3.22f, sz, -1.f, 1.02f, 0.14f, signWhite, "LOMBARD ST");
-        float dy = sy + 2.52f, dR = 0.42f, dx = sx - 0.048f;
+        float dy = sy + 2.52f, dR = 0.42f, dx = sx - plate;
         MeshBuilder& m = w.mb(sx, sz);
         signed char was = m.smooth; m.smooth = SMOOTH_FLAT;
         auto diamond = [&](float xFace, float rad, Color c) {
             m.quad({xFace, dy - rad, sz}, {xFace, dy, sz + rad}, {xFace, dy + rad, sz}, {xFace, dy, sz - rad}, c);
         };
-        diamond(dx - 0.014f, dR, signBlack);
-        diamond(dx + 0.014f, dR, signSteel);
-        diamond(dx - 0.020f, dR - 0.032f, signYellow);
+        diamond(dx - rim, dR, signBlack);
+        diamond(dx + rim, dR, signSteel);
+        diamond(dx - fill, dR - 0.032f, signYellow);
         const Vector2 sqPts[5] = {{0.f, -0.22f}, {-0.10f, -0.09f}, {0.10f, 0.04f}, {-0.08f, 0.16f}, {0.f, 0.24f}};
         for (int k = 0; k < 4; k++)
-            m.beam({dx - 0.026f, dy + sqPts[k].y, sz + sqPts[k].x},
-                   {dx - 0.026f, dy + sqPts[k + 1].y, sz + sqPts[k + 1].x}, 0.016f, 0.042f, signBlack);
+            m.beam({sx - symbol, dy + sqPts[k].y, sz + sqPts[k].x},
+                   {sx - symbol, dy + sqPts[k + 1].y, sz + sqPts[k + 1].x}, 0.016f, 0.042f, signBlack);
         m.smooth = was;
         signPlate(sx, sy + 1.84f, sz, -1.f, 0.64f, 0.34f, signYellow, signBlack);
         addSignText(sx, sy + 1.84f, sz, -1.f, 0.50f, 0.15f, signBlack, "5 MPH");
@@ -528,19 +535,19 @@ void emitLombardLampsAndSigns(World& w) {
         float syN = addSignPost(sx, szN, 3.35f);
         signPlate(sx, syN + 3.12f, szN, +1.f, 1.18f, 0.28f, signGreen, signWhite);
         addSignText(sx, syN + 3.12f, szN, +1.f, 1.02f, 0.14f, signWhite, "LOMBARD ST");
-        float dey = syN + 2.45f, dex = sx + 0.048f;
+        float dey = syN + 2.45f, dex = sx + symbol;
         signPlate(sx, dey, szN, +1.f, 0.66f, 0.66f, signWhite, signBlack);
         MeshBuilder& m = w.mb(sx, szN);
         signed char was = m.smooth; m.smooth = SMOOTH_FLAT;
         constexpr int DSEG = 14;
         for (int k = 0; k < DSEG; k++) {
             float a0 = TAU_F * k / DSEG, a1 = TAU_F * (k + 1) / DSEG;
-            m.tri({dex + 0.023f, dey, szN},
-                  {dex + 0.023f, dey + sinf(a0) * 0.27f, szN + cosf(a0) * 0.27f},
-                  {dex + 0.023f, dey + sinf(a1) * 0.27f, szN + cosf(a1) * 0.27f}, signRed);
+            m.tri({dex, dey, szN},
+                  {dex, dey + sinf(a0) * 0.27f, szN + cosf(a0) * 0.27f},
+                  {dex, dey + sinf(a1) * 0.27f, szN + cosf(a1) * 0.27f}, signRed);
         }
-        m.quad({dex + 0.027f, dey - 0.055f, szN - 0.21f}, {dex + 0.027f, dey - 0.055f, szN + 0.21f},
-               {dex + 0.027f, dey + 0.055f, szN + 0.21f}, {dex + 0.027f, dey + 0.055f, szN - 0.21f}, signWhite);
+        m.quad({dex + layer, dey - 0.055f, szN - 0.21f}, {dex + layer, dey - 0.055f, szN + 0.21f},
+               {dex + layer, dey + 0.055f, szN + 0.21f}, {dex + layer, dey + 0.055f, szN - 0.21f}, signWhite);
         m.smooth = was;
         float syS = addSignPost(sx, szS, 3.05f);
         signPlate(sx, syS + 2.66f, szS, +1.f, 0.90f, 0.56f, signRed, signWhite);

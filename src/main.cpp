@@ -624,8 +624,8 @@ struct App {
                 T.drawTrains(W, cam.position);
                 GO.draw(W, cam.position);
                 if (k == 0) {
-                    if (!ride.on && !JS.riding && !SP.riding) P.draw(W);
-                    tag.draw(W);
+                    if (!ride.on && !JS.riding && !SP.riding) P.draw(W, {40, 110, 190, 255}, false);
+                    tag.draw(W, c, camFwd, true, R.half[0] + 6.f);
                     JS.draw(now, cam.position);
                 }
                 inst::flush(R.depth);
@@ -671,7 +671,7 @@ struct App {
         drawMovers(cam, camFwd, now, true);
         if (!title && !ride.on && !JS.riding && !SP.riding) P.draw(W);
         JS.draw(now, cam.position);
-        tag.draw(W);
+        tag.draw(W, cam.position, camFwd, false, 270.f);
         for (const auto& t : W.tokens) {
             if (t.got || Vector3Distance(t.pos, cam.position) > 260) continue;
             rlPushMatrix();

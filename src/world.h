@@ -313,6 +313,7 @@ struct World {
     void updateRegions(Vector3 camPos, bool forceLoad = false);
     // Upload minimap texture directly from an mmap-backed BigVec<Color> (avoids 9.14 MB Malloc Large retention)
     Texture2D loadMapTexture(bool peninsula);
+    void buildMapPixels565(bool peninsula, BigVec<uint16_t>& out, int& outW, int& outH);
     // Release generation-only CPU caches (doorWays) and compact spatial/heightfield tables
     void finalizeCollision();
     void compactHeightfields();
@@ -354,6 +355,8 @@ struct World {
     // lipAtFrom: measure each surface's step at `from` (a rolling board, as for ground's lipAt)
     bool collideSwept(Vector3 from, Vector3& p, float r, float feetY, float height, Vector2* nrm, float* size = nullptr,
                       float stepUp = STEP_UP, bool lipAtFrom = false) const;
+    // fast 2D DDA line-of-sight / circle-swept blocking test over pgrid (exact boolean equivalent to collideSwept)
+    bool rayBlocked2D(Vector3 from, Vector3 to, float r, float feetY, float height, float stepUp = STEP_UP) const;
     bool solidAt(Vector3 p, bool bigProps = false, bool piers = false) const;   // buildings/decks (+ big prop boxes: the camera; + piers: boats)
     float ceiling(float x, float z, float feetY) const;        // lowest underside above the feet (1e9 if open sky)
     int houseAt(float x, float z, float y) const;              // index into houses if inside one, else -1

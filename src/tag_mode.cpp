@@ -7,8 +7,7 @@ constexpr Color shirts[] = {ORANGE, LIME, PURPLE, GOLD, MAROON, PINK, SKYBLUE, D
 Vector2 flat(Vector3 p) { return {p.x, p.z}; }
 
 bool blocked(const World& w, Vector3 from, Vector3 to) {
-    Vector2 normal;
-    return w.collideSwept(from, to, .28f, from.y + .45f, 1.f, &normal);
+    return w.rayBlocked2D(from, to, .28f, from.y + .45f, 1.f);
 }
 
 // Use the same eligibility rules for pursuit and contact. Break equal-distance
@@ -222,7 +221,7 @@ void TagMode::update(float dt, World& w, Player& human, float wet, Traffic* traf
     for (int i = 1; i < count; ++i) inputs[i] = drive(bots[i - 1], i, dt, w, human);
     for (int i = autoPilot ? 0 : 1; i < count; ++i) {
         Player& p = rider(i, human);
-        p.update(dt, inputs[i], w, wet);
+        p.update(dt, inputs[i], w, wet, i == 0);
         if (traffic) traffic->interact(p);
     }
     if (traffic) traffic->evCrash = crash;
@@ -231,7 +230,20 @@ void TagMode::update(float dt, World& w, Player& human, float wet, Traffic* traf
 
 void TagMode::draw(const World& w) const {
     if (!active()) return;
-    for (int i = 1; i < count; ++i) bots[i - 1].rider.draw(w, shirts[i - 1]);
+    for (int i = 1; i < count; ++i) bots[i - 1].rider.draw(w, shirts[i - 1], true);
+}
+
+void TagMode::draw(const World& w, Vector3 refPos, Vector3 camFwd, bool shadow, float maxDist) const {
+    if (!active()) return;
+    float maxD2 = maxDist * maxDist;
+    for (int i = 1; i < count; ++i) {
+        const Player& r = bots[i - 1].rider;
+        Vector3 d = Vector3Subtract(r.pos, refPos);
+        float d2 = d.x * d.x + d.z * d.z;
+        if (d2 > maxD2) continue;
+        if (!shadow && Vector3DotProduct(d, camFwd) < -3.f) continue;
+        r.draw(w, shirts[i - 1], !shadow && d2 < 38.f * 38.f);
+    }
 }
 
 void TagMode::drawStatus(Camera3D cam, int width, int height, const Player& human) const {

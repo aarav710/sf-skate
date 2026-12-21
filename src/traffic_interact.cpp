@@ -17,11 +17,22 @@ static VehicleTop roofBefore(const Car& c) { return roofAt(c.type, c.lastPos, c.
 
 void Traffic::publishRoofs(World& w, Vector3 at) const {
     w.vehicleTops.clear();
-    for (const Car& c : cars) {
-        if (!c.placed) continue;
+    auto visitCar = [&](const Car& c) {
+        if (!c.placed) return;
         const CarModel& m = carModel(c.type);
-        if (sq(c.pos.x - at.x) + sq(c.pos.z - at.z) > sq(40 + m.halfLen)) continue;   // the skater covers < 1 m a frame
+        if (sq(c.pos.x - at.x) + sq(c.pos.z - at.z) > sq(40 + m.halfLen)) return;   // the skater covers < 1 m a frame
         w.vehicleTops.push_back(roofOf(c));
+    };
+    if (carHashReady && (int)carHead.size() == CAR_HASH_SIZE && carNext.size() == cars.size()) {
+        int cx0 = (int)floorf(at.x / CAR_HASH_CELL), cz0 = (int)floorf(at.z / CAR_HASH_CELL);
+        for (int dz = -2; dz <= 2; dz++)
+            for (int dx = -2; dx <= 2; dx++) {
+                uint32_t key = trafficCellKey(cx0 + dx, cz0 + dz);
+                for (int k = carHead[carHashBucket(cx0 + dx, cz0 + dz)]; k >= 0; k = carNext[k])
+                    if (carCellKey[k] == key) visitCar(cars[k]);
+            }
+    } else {
+        for (const Car& c : cars) visitCar(c);
     }
 }
 
@@ -39,16 +50,27 @@ void Traffic::carryRider(Player& pl, float dt) {
     // skaterGround has them standing), not just the first in the list that overlaps there
     int on = -1;
     float best = -1e9f;
-    for (int k = 0; k < (int)cars.size(); k++) {
+    auto checkCar = [&](int k) {
         const Car& c = cars[k];
-        if (!c.lastPlaced) continue;
+        if (!c.lastPlaced) return;
         const CarModel& m = carModel(c.type);
         float dx = pl.pos.x - c.lastPos.x, dz = pl.pos.z - c.lastPos.z;
-        if (dx * dx + dz * dz > sq(m.halfLen + m.halfWid + 1)) continue;   // (cheap cull, before building the roof)
+        if (dx * dx + dz * dz > sq(m.halfLen + m.halfWid + 1)) return;   // (cheap cull, before building the roof)
         float h = roofBefore(c).at(pl.pos.x, pl.pos.z);
-        if (h < -1e8f || fabsf(pl.pos.y - h) >= 0.15f) continue;
+        if (h < -1e8f || fabsf(pl.pos.y - h) >= 0.15f) return;
         if (k == was) h += 1e3f;
         if (h > best) { best = h; on = k; }
+    };
+    if (carHashReady && (int)carHead.size() == CAR_HASH_SIZE && carNext.size() == cars.size()) {
+        int cx0 = (int)floorf(pl.pos.x / CAR_HASH_CELL), cz0 = (int)floorf(pl.pos.z / CAR_HASH_CELL);
+        for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++) {
+                uint32_t key = trafficCellKey(cx0 + dx, cz0 + dz);
+                for (int k = carHead[carHashBucket(cx0 + dx, cz0 + dz)]; k >= 0; k = carNext[k])
+                    if (carCellKey[k] == key) checkCar(k);
+            }
+    } else {
+        for (int k = 0; k < (int)cars.size(); k++) checkCar(k);
     }
     rideCar = on;
     if (on < 0) return;
@@ -82,24 +104,24 @@ SkitchTarget Traffic::findSkitchTarget(Vector3 pos, float yaw, int ignoreCar) co
     SkitchTarget best;
     float bestScore = 1e9f;
     float py0 = cosf(yaw), py1 = sinf(yaw);
-    for (int k = 0; k < (int)cars.size(); k++) {
-        if (k == ignoreCar) continue;
+    auto checkCar = [&](int k) {
+        if (k == ignoreCar) return;
         const Car& c = cars[k];
-        if (!c.placed || c.speed < 2.0f) continue;
+        if (!c.placed || c.speed < 2.0f) return;
         const CarModel& m = carModel(c.type);
         float dx = pos.x - c.pos.x, dz = pos.z - c.pos.z;
         float maxR = m.halfLen + 4.8f;
-        if (dx * dx + dz * dz > maxR * maxR) continue;
+        if (dx * dx + dz * dz > maxR * maxR) return;
         float cf = cosf(c.yaw), sf = sinf(c.yaw);
         float align = py0 * cf + py1 * sf;
-        if (align < 0.25f) continue;   // roughly facing the vehicle's travel direction
+        if (align < 0.25f) return;   // roughly facing the vehicle's travel direction
         float lx = dx * cf + dz * sf;
         float lz = -dx * sf + dz * cf;
         float behind = -m.halfLen - lx;   // 0 at rear bumper, positive behind it
-        if (behind < -0.5f || behind > 4.0f) continue;
-        if (fabsf(lz) > m.halfWid + 1.4f) continue;
+        if (behind < -0.5f || behind > 4.0f) return;
+        if (fabsf(lz) > m.halfWid + 1.4f) return;
         float expY = c.pos.y - sinf(c.pitch) * (m.halfLen + std::max(behind, 0.f));
-        if (fabsf(pos.y - expY) > 2.2f) continue;
+        if (fabsf(pos.y - expY) > 2.2f) return;
         float score = sq(behind - 0.9f) + sq(lz) * 1.5f;
         if (score < bestScore) {
             bestScore = score;
@@ -111,6 +133,17 @@ SkitchTarget Traffic::findSkitchTarget(Vector3 pos, float yaw, int ignoreCar) co
             best.halfWid = m.halfWid;
             best.label = vehicleLabel(c.type);
         }
+    };
+    if (carHashReady && (int)carHead.size() == CAR_HASH_SIZE && carNext.size() == cars.size()) {
+        int cx0 = (int)floorf(pos.x / CAR_HASH_CELL), cz0 = (int)floorf(pos.z / CAR_HASH_CELL);
+        for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++) {
+                uint32_t key = trafficCellKey(cx0 + dx, cz0 + dz);
+                for (int k = carHead[carHashBucket(cx0 + dx, cz0 + dz)]; k >= 0; k = carNext[k])
+                    if (carCellKey[k] == key) checkCar(k);
+            }
+    } else {
+        for (int k = 0; k < (int)cars.size(); k++) checkCar(k);
     }
     return best;
 }
@@ -192,24 +225,24 @@ void Traffic::interact(Player& pl) {
             pl.speed *= 0.5f;
         }
     }
-    for (int ci = 0; ci < (int)cars.size(); ci++) {
+    auto hitCar = [&](int ci) -> bool {
         Car& c = cars[ci];
-        if (pl.state == Player::SKITCH && ci == pl.skitch.car) continue;
+        if (pl.state == Player::SKITCH && ci == pl.skitch.car) return false;
         float dx = pl.pos.x - c.pos.x, dz = pl.pos.z - c.pos.z;
         const CarModel& m = carModel(c.type);
-        if (dx * dx + dz * dz > sq(m.halfLen + m.halfWid + 1)) continue;   // the whole body, corners too (an LRV is 22 m long)
+        if (dx * dx + dz * dz > sq(m.halfLen + m.halfWid + 1)) return false;   // the whole body, corners too (an LRV is 22 m long)
         float f0 = cosf(c.yaw), f1 = sinf(c.yaw);
         float lx = dx * f0 + dz * f1, lz = -dx * f1 + dz * f0;
         float px = m.halfLen + 0.35f - fabsf(lx), pz = m.halfWid + 0.35f - fabsf(lz);
-        if (px <= 0 || pz <= 0) continue;
+        if (px <= 0 || pz <= 0) return false;
         if (pl.skitch.graceT > 0.f && ci == pl.skitch.lastCar) {
             pl.skitch.graceT = std::max(pl.skitch.graceT, 0.15f);   // keep grace alive until clear of the released vehicle
-            continue;
+            return false;
         }
         // on (or over) the roof: riding on top, not into the side. The roof is ground for the skater (see
         // World::skaterGround), so a drop onto it lands there rather than sinking into the body
         VehicleTop roof = roofOf(c);
-        if (pl.pos.y > roof.y + clampf(lx, -roof.halfLen, roof.halfLen) * roof.slope - 0.2f || pl.pos.y < c.pos.y - 1.5f) continue;
+        if (pl.pos.y > roof.y + clampf(lx, -roof.halfLen, roof.halfLen) * roof.slope - 0.2f || pl.pos.y < c.pos.y - 1.5f) return false;
         Vector2 pv = pl.state == Player::AIR ? Vector2{pl.vel.x, pl.vel.z} : Vector2{cosf(pl.yaw) * pl.speed, sinf(pl.yaw) * pl.speed};
         Vector2 cv = {f0 * c.speed, f1 * c.speed};
         float rel = Vector2Length(Vector2Subtract(pv, cv));
@@ -219,22 +252,48 @@ void Traffic::interact(Player& pl) {
             c.speed = 0;
             evHonk = true;
             evCrash = true;
-            return;
+            return true;
         }
         // slow bump: push out
         if (px < pz) { float s = lx > 0 ? 1.f : -1.f; pl.pos.x += f0 * px * s; pl.pos.z += f1 * px * s; }
         else { float s = lz > 0 ? 1.f : -1.f; pl.pos.x += -f1 * pz * s; pl.pos.z += f0 * pz * s; }
         pl.speed *= 0.5f;
+        return false;
+    };
+    if (carHashReady && (int)carHead.size() == CAR_HASH_SIZE && carNext.size() == cars.size()) {
+        int cx0 = (int)floorf(pl.pos.x / CAR_HASH_CELL), cz0 = (int)floorf(pl.pos.z / CAR_HASH_CELL);
+        for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++) {
+                uint32_t key = trafficCellKey(cx0 + dx, cz0 + dz);
+                for (int ci = carHead[carHashBucket(cx0 + dx, cz0 + dz)]; ci >= 0; ci = carNext[ci])
+                    if (carCellKey[ci] == key && hitCar(ci)) return;
+            }
+    } else {
+        for (int ci = 0; ci < (int)cars.size(); ci++)
+            if (hitCar(ci)) return;
     }
-    for (auto& p : peds) {
-        if (p.knock > 0 || p.evade == EV_DIVE || p.evY > 0.25f) continue;   // mid-leap or sprawled: already out of the way
+    if (pl.hspeed() < 2.0f) return;
+    auto hitPed = [&](Ped& p) -> bool {
+        if (p.knock > 0 || p.evade == EV_DIVE || p.evY > 0.25f) return false;   // mid-leap or sprawled: already out of the way
         float dx = pl.pos.x - p.pos.x, dz = pl.pos.z - p.pos.z;
-        if (dx * dx + dz * dz > 0.55f * 0.55f || fabsf(pl.pos.y - p.pos.y) > 1.4f) continue;
-        if (pl.hspeed() < 2.0f) continue;
+        if (dx * dx + dz * dz > 0.55f * 0.55f || fabsf(pl.pos.y - p.pos.y) > 1.4f) return false;
         p.knock = 4.0f;
         if (pl.hspeed() > 7.5f) pl.bail("Ran into a pedestrian");
         else { pl.speed *= 0.4f; pl.vel = Vector3Scale(pl.vel, 0.4f); pl.say("Sorry!", {255, 160, 120, 255}, "Watch where you're rolling"); }
-        return;
+        return true;
+    };
+    if (pedHashReady && (int)pedHead.size() == PED_HASH_SIZE && pedNext.size() == peds.size() &&
+        sq(pl.pos.x - pedHashCenter.x) + sq(pl.pos.z - pedHashCenter.z) < 440.f * 440.f) {
+        int cx0 = (int)floorf(pl.pos.x / PED_HASH_CELL), cz0 = (int)floorf(pl.pos.z / PED_HASH_CELL);
+        for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++) {
+                uint32_t key = trafficCellKey(cx0 + dx, cz0 + dz);
+                for (int pi = pedHead[pedHashBucket(cx0 + dx, cz0 + dz)]; pi >= 0; pi = pedNext[pi])
+                    if (pedCellKey[pi] == key && hitPed(peds[pi])) return;
+            }
+    } else {
+        for (auto& p : peds)
+            if (hitPed(p)) return;
     }
 }
 

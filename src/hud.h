@@ -48,13 +48,18 @@ struct PickerAction {
     bool closed = false;
 };
 
+#include <memory>
+
 struct Hud {
     struct MapView { Texture2D tex{}; float x0 = 0, z0 = 0, res = 4; };
+    struct MapAsync;
+    struct MapAsyncDeleter { void operator()(MapAsync*) const; };
     MapView maps[2]{};
     int activeMap = -1;
     Vector3 mapFocus{};
     const char* lastDistrict = "";
     float districtT = 0;
+    std::unique_ptr<MapAsync, MapAsyncDeleter> mapAsync;
 
     static void drawLoading(const char* msg, float frac);
     PickerAction updatePicker(int sw, int sh, int spotCount, bool title, int& pickIdx, int& preset) const;

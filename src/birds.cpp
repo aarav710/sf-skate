@@ -52,7 +52,7 @@ static void clearGulls(std::vector<Bird>& birds, const World& w) {
 
 // Can a pigeon fly from a to b and wheel round b (it loops about 8 m out) without going through a wall?
 static bool clearFlight(const World& w, Vector3 a, Vector3 b) {
-    int n = (int)(Vector3Distance(a, b) / 2.f) + 1;
+    int n = (int)(Vector3Distance(a, b) / 4.f) + 1;
     for (int s = 1; s <= n; s++)
         if (w.solidAt(Vector3Lerp(a, b, (float)s / n))) return false;
     for (int s = 0; s < 8; s++) {
@@ -61,6 +61,22 @@ static bool clearFlight(const World& w, Vector3 a, Vector3 b) {
             if (w.solidAt({b.x + cosf(t) * r, b.y, b.z + sinf(t) * r})) return false;
     }
     return true;
+}
+
+static void pickPigeonTarget(const World& w, Bird& o) {
+    float a0 = o.scatterA0;
+    float far0 = 35 + 20 * fabsf(sinf(o.phase * 3)), up = 10 + 4 * sinf(o.phase);
+    Vector3 from = Vector3Add(o.home, {0, 1.5f, 0});
+    float a = a0;
+    o.target = Vector3Add(o.home, {0, up, 0});
+    for (int tr = 0; tr < 27; tr++) {
+        float aa = a0 + ((tr % 9 + 1) / 2) * (tr % 2 ? 0.7f : -0.7f), far = far0 * (1 - 0.3f * (tr / 9));
+        Vector3 t = {o.home.x + cosf(aa) * far, o.home.y + up, o.home.z + sinf(aa) * far};
+        if (clearFlight(w, from, t)) { a = aa; o.target = t; break; }
+    }
+    o.vel.x = cosf(a) * 6.f;
+    o.vel.z = sinf(a) * 6.f;
+    o.pendingTarget = false;
 }
 
 void Birds::init(const World& w) {
@@ -116,6 +132,7 @@ void Birds::init(const World& w) {
 
 void Birds::update(float dt, const World& w, Vector3 sk, float skSpeed) {
     evScatter = false;
+    int targetBudget = 4;
     for (auto& b : birds) {
         b.t += dt;
         if (b.gull) {   // wheel round in a lazy circle that wanders, rising and dipping on the breeze
@@ -152,23 +169,18 @@ void Birds::update(float dt, const World& w, Vector3 sk, float skSpeed) {
                             o.t = 0;
                             Vector3 away = Vector3Normalize({o.pos.x - sk.x + 0.01f, 0, o.pos.z - sk.z});
                             float a0 = atan2f(away.z, away.x) + sinf(o.phase * 13) * 0.7f;
-                            float far0 = 35 + 20 * fabsf(sinf(o.phase * 3)), up = 10 + 4 * sinf(o.phase);
-                            // away from the skater if the way is open, else the nearest heading (then a shorter hop)
-                            // that clears the buildings round the plaza; failing all that, straight up over home
-                            Vector3 from = Vector3Add(o.home, {0, 1.5f, 0});
-                            float a = a0;
+                            float up = 10 + 4 * sinf(o.phase);
+                            o.scatterA0 = a0;
                             o.target = Vector3Add(o.home, {0, up, 0});
-                            for (int tr = 0; tr < 27; tr++) {
-                                float aa = a0 + ((tr % 9 + 1) / 2) * (tr % 2 ? 0.7f : -0.7f), far = far0 * (1 - 0.3f * (tr / 9));
-                                Vector3 t = {o.home.x + cosf(aa) * far, o.home.y + up, o.home.z + sinf(aa) * far};
-                                if (clearFlight(w, from, t)) { a = aa; o.target = t; break; }
-                            }
-                            o.vel = {cosf(a) * 6.f, 5.5f + 1.5f * sinf(o.phase * 5), sinf(a) * 6.f};
+                            o.vel = {cosf(a0) * 6.f, 5.5f + 1.5f * sinf(o.phase * 5), sinf(a0) * 6.f};
+                            o.pendingTarget = true;
+                            if (targetBudget > 0) { pickPigeonTarget(w, o); targetBudget--; }
                         }
                     evScatter = true;
                 }
             }
         } else if (b.state == 1) {
+            if (b.pendingTarget && targetBudget > 0) { pickPigeonTarget(w, b); targetBudget--; }
             // climb away, swing round in a loop over the plaza, then head back
             float back = b.t > 9.f + 3.f * fabsf(sinf(b.phase)) ? 1.f : 0.f;
             Vector3 goal = back > 0 ? Vector3Add(b.home, {0, 2.5f, 0}) : b.target;

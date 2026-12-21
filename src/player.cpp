@@ -309,7 +309,7 @@ void Player::updateTelemetry(const World& w) {
     }
 }
 
-void Player::update(float dt, const Input& in, World& w, float wetness) {
+void Player::update(float dt, const Input& in, World& w, float wetness, bool trackSafe) {
     float braking = state == RIDE && in.brake ? clampf(speed * 0.25f, -1.f, 1.f) : 0.f;
     brakePose = lerpf(brakePose, braking, 1.f - expf(-dt * 9.f));
     popupT -= dt;
@@ -340,6 +340,7 @@ void Player::update(float dt, const Input& in, World& w, float wetness) {
         respawnSafe(w);   // already outside (dropped off out there somehow): back to the last safe spot
         return;
     }
+    if (!trackSafe) return;
     // remember the last safe spot for respawns after a splash
     safeT += dt;
     float restYaw;

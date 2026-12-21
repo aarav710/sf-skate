@@ -390,25 +390,35 @@ static void fillRect(Color* px, int W, int H, int x0, int y0, int x1, int y1, Co
 
 constexpr float MAP_X0 = -1700, MAP_Z0 = -3300, MAP_RES = 4.f;
 
-Texture2D World::loadMapTexture(bool peninsula) {
+void World::buildMapPixels565(bool peninsula, BigVec<uint16_t>& px565, int& outW, int& outH) {
     float X0 = peninsula ? 1000.f : MAP_X0, Z0 = peninsula ? 8500.f : MAP_Z0;
     float X1 = peninsula ? 3900.f : 4800.f, Z1 = peninsula ? 11000.f : 2600.f;
     float RES = peninsula ? 4.f : MAP_RES;
     int W = (int)((X1 - X0) / RES), H = (int)((Z1 - Z0) / RES);
+    outW = W; outH = H;
     size_t nPx = (size_t)W * H;
-    BigVec<uint16_t> px565(nPx);
+    px565.resize(nPx);
     const char* name = peninsula ? "peninsula565.bin" : "city565.bin";
     auto blocks = {worldCache::Block{px565.data(), px565.size() * sizeof(uint16_t)}};
-    // The raw heightfield can differ outside the visible ground mesh.
-    if (!hfCompacted || !worldCache::read(name, blocks)) {
-        BigVec<Color> px(nPx);
-        renderMapPixels(px.data(), W, H, X0, Z0, RES);
-        for (size_t i = 0; i < nPx; i++) {
-            const Color& c = px[i];
-            px565[i] = (uint16_t)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
-        }
-        if (hfCompacted) worldCache::write(name, blocks);
-    } else TraceLog(LOG_INFO, "SFSKATE: map cache hit %s", name);
+    // Cached maps are keyed by SKATE_WORLD_KEY and written only after hfCompacted, so reading a cache hit is always exact.
+    if (worldCache::read(name, blocks)) {
+        TraceLog(LOG_INFO, "SFSKATE: map cache hit %s", name);
+        return;
+    }
+    std::lock_guard<std::mutex> lk(genLocks->hfM);
+    BigVec<Color> px(nPx);
+    renderMapPixels(px.data(), W, H, X0, Z0, RES);
+    for (size_t i = 0; i < nPx; i++) {
+        const Color& c = px[i];
+        px565[i] = (uint16_t)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+    }
+    if (hfCompacted) worldCache::write(name, blocks);
+}
+
+Texture2D World::loadMapTexture(bool peninsula) {
+    BigVec<uint16_t> px565;
+    int W = 0, H = 0;
+    buildMapPixels565(peninsula, px565, W, H);
     Image img{};
     img.data = px565.data();
     img.width = W;

@@ -13,7 +13,7 @@ static float pavementLift(const World& w, Vector3 p) {
     return clampf(w.terrain(p.x, p.z) + .08f - p.y, 0.f, .08f);
 }
 
-void Player::draw(const World& w, Color shirt) const {
+void Player::draw(const World& w, Color shirt, bool detail) const {
     Color skin = {214, 170, 134, 255}, pants = {50, 52, 60, 255};
     Color shoe = {235, 235, 235, 255}, cap = {200, 40, 40, 255};
     Color deck = {30, 30, 32, 255}, deckBottom = {210, 120, 40, M_WOOD}, wheel = {240, 238, 225, 255}, truck = {150, 150, 155, M_METAL};
@@ -31,18 +31,30 @@ void Player::draw(const World& w, Color shirt) const {
         inst::translate(center.x, center.y, center.z);
         Color hair = {52, 35, 28, 255};
         oval({0, 0, 0}, .109f, .137f, .10f, skin);
-        oval({-.057f, .018f, 0}, .068f, .112f, .101f, hair);
-        for (int side : {-1, 1}) {
-            oval({-.012f, -.008f, side * .097f}, .019f, .030f, .013f, skin);
-            inst::cube({.101f, .009f, side * .036f}, .011f, .012f, .017f, hair);
-        }
-        oval({.106f, -.016f, 0}, .018f, .022f, .015f, scaleC(skin, .94f));
         oval({-.012f, .083f, 0}, .13f, .09f, .117f, cap);
         oval({.115f, .063f, 0}, .11f, .012f, .103f, scaleC(cap, .82f));
-        oval({-.012f, .172f, 0}, .014f, .008f, .014f, cap);
+        if (detail) {
+            oval({-.057f, .018f, 0}, .068f, .112f, .101f, hair);
+            for (int side : {-1, 1}) {
+                oval({-.012f, -.008f, side * .097f}, .019f, .030f, .013f, skin);
+                inst::cube({.101f, .009f, side * .036f}, .011f, .012f, .017f, hair);
+            }
+            oval({.106f, -.016f, 0}, .018f, .022f, .015f, scaleC(skin, .94f));
+            oval({-.012f, .172f, 0}, .014f, .008f, .014f, cap);
+        }
         inst::pop();
     };
     auto drawBoard = [&]() {
+        if (!detail) {
+            inst::cube({0, .114f, 0}, .80f, .022f, .21f, deck);
+            for (int i : {-1, 1}) {
+                float x = i * .26f;
+                inst::cube({x, .055f, 0}, .065f, .06f, .18f, truck);
+                for (int side : {-1, 1})
+                    inst::cylinder({x, .034f, side * .066f}, {x, .034f, side * .101f}, .034f, .034f, 8, wheel);
+            }
+            return;
+        }
         inst::cube({0, .111f, 0}, .61f, .018f, .21f, deckBottom);
         inst::cube({0, .122f, 0}, .61f, .006f, .21f, deck);
         for (int i : {-1, 1}) {
@@ -161,19 +173,23 @@ void Player::draw(const World& w, Color shirt) const {
     Vector3 kneeB = legIK(hipB, footB, -1.f);
     auto drawLeg = [&](Vector3 h, Vector3 knee, Vector3 f, float toeAngle) {
         limb(h, knee, .093f, pants);
-        inst::sphere(knee, .084f, 5, 8, pants);
+        if (detail) inst::sphere(knee, .084f, 5, 8, pants);
         Vector3 ankle = Vector3Lerp(f, knee, .15f);
         limb(knee, ankle, .078f, pants);
-        limb(Vector3Lerp(f, knee, .22f), ankle, .074f, scaleC(pants, 1.22f));
+        if (detail) limb(Vector3Lerp(f, knee, .22f), ankle, .074f, scaleC(pants, 1.22f));
         inst::push();
         inst::translate(f.x, f.y, f.z);
         inst::rotate(pitch * RAD2DEG, 0, 0, 1);
         inst::rotate(-boardSlide * RAD2DEG + toeAngle, 0, 1, 0);
         inst::cube({0, .009f, .029f}, .114f, .025f, .257f, shoe);
-        oval({0, .038f, .029f}, .064f, .037f, .139f, deck);
-        oval({0, .058f, -.025f}, .064f, .046f, .078f, deck);
-        for (int lace = 0; lace < 3; ++lace)
-            inst::cube({0, .075f - .003f * lace, .025f + .021f * lace}, .076f, .007f, .008f, shoe);
+        if (detail) {
+            oval({0, .038f, .029f}, .064f, .037f, .139f, deck);
+            oval({0, .058f, -.025f}, .064f, .046f, .078f, deck);
+            for (int lace = 0; lace < 3; ++lace)
+                inst::cube({0, .075f - .003f * lace, .025f + .021f * lace}, .076f, .007f, .008f, shoe);
+        } else {
+            inst::cube({0, .040f, .020f}, .110f, .048f, .235f, deck);
+        }
         inst::pop();
     };
     drawLeg(hipF, kneeF, footF, 22.f);
@@ -185,12 +201,14 @@ void Player::draw(const World& w, Color shirt) const {
     // Fold at the waist to bring the shoulder within reach of the deck or bumper.
     if (grab) chest = {-.06f, hipY + .14f, .405f};
     if (state == SKITCH) chest = {.37f, hipY + .26f, .02f};
-    oval(hip, .188f, .108f, .139f, pants);
+    if (detail) oval(hip, .188f, .108f, .139f, pants);
     limb(chest, hip, .161f, shirt);
     Color trim = scaleC(shirt, .63f);
-    limb(Vector3Lerp(hip, chest, .085f), hip, .16f, trim);
-    oval(Vector3Lerp(hip, chest, .82f), .206f, .165f, .166f, shirt);
-    oval({chest.x, chest.y + .013f, chest.z - .089f}, .168f, .085f, .124f, trim);
+    if (detail) {
+        limb(Vector3Lerp(hip, chest, .085f), hip, .16f, trim);
+        oval(Vector3Lerp(hip, chest, .82f), .206f, .165f, .166f, shirt);
+        oval({chest.x, chest.y + .013f, chest.z - .089f}, .168f, .085f, .124f, trim);
+    }
     Vector3 head = {chest.x + .04f, chest.y + .20f, chest.z + .02f};
     limb(chest, head, .065f, skin);
     drawHead(head);
@@ -233,13 +251,13 @@ void Player::draw(const World& w, Color shirt) const {
         float depth = sqrtf(std::max(0.f, segment * segment - .25f * Vector3LengthSqr(reach)));
         Vector3 elbow = Vector3Add(Vector3Lerp(shoulder, hand, .5f), Vector3Scale(bend, depth));
         Vector3 wrist = Vector3Lerp(elbow, hand, .88f);
-        inst::sphere(shoulder, .078f, 5, 8, shirt);
+        if (detail) inst::sphere(shoulder, .078f, 5, 8, shirt);
         limb(shoulder, elbow, .073f, shirt);
-        inst::sphere(elbow, .066f, 5, 8, shirt);
+        if (detail) inst::sphere(elbow, .066f, 5, 8, shirt);
         limb(elbow, wrist, .06f, shirt);
-        limb(Vector3Lerp(elbow, hand, .77f), wrist, .058f, trim);
+        if (detail) limb(Vector3Lerp(elbow, hand, .77f), wrist, .058f, trim);
         limb(wrist, hand, .038f, skin);
-        inst::sphere(hand, .053f, 5, 8, skin);
+        if (detail) inst::sphere(hand, .053f, 5, 8, skin);
     };
     drawArm(shF, handF, 1.f);
     drawArm(shB, handB, -1.f);

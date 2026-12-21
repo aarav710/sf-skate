@@ -123,6 +123,10 @@ struct World::RegionSpill {
         size_t packedIdxBytes = 0;
         int records = 0;
         bool loaded = false;
+        bool loading = false;
+        int loadRec = 0;
+        int sealedArena = 0;
+        Baked scratch;
         std::vector<std::unique_ptr<StaticArena>> arenas;
         std::vector<Chunk> chunks;
     };
@@ -174,50 +178,72 @@ struct World::RegionSpill {
         }
     }
 
-    void loadBand(World& w, int b) {
+    void stepLoadBand(World& w, int b, double budgetSec, bool force) {
         Band& bd = bands[b];
         if (bd.loaded) return;
-        bd.loaded = true;
-        if (!bd.fp || bd.records == 0) return;
-        fseek(bd.fp, 0, SEEK_SET);
-        bd.chunks.reserve(bd.records);
-        Baked tmp;
-        for (int r = 0; r < bd.records; r++) {
+        if (!bd.fp || bd.records == 0) { bd.loaded = true; bd.loading = false; return; }
+        double t0 = GetTime();
+        if (!bd.loading) {
+            fseek(bd.fp, 0, SEEK_SET);
+            bd.chunks.clear();
+            bd.chunks.reserve(bd.records);
+            bd.loading = true;
+            bd.loadRec = 0;
+            bd.sealedArena = 0;
+        }
+        Baked& tmp = bd.scratch;
+        while (bd.loadRec < bd.records) {
             RecHdr h{};
-            if (fread(&h, sizeof h, 1, bd.fp) != 1) break;
+            if (fread(&h, sizeof h, 1, bd.fp) != 1) { bd.loadRec = bd.records; break; }
             tmp.ch = h.ch;
             tmp.verts = h.verts;
             tmp.a.resize(h.aBytes);
             tmp.b.resize(h.bBytes);
             tmp.h.resize(h.hBytes);
             tmp.idx.resize(h.idxBytes);
-            if (h.aBytes && fread(tmp.a.data(), 1, h.aBytes, bd.fp) != h.aBytes) break;
-            if (h.bBytes && fread(tmp.b.data(), 1, h.bBytes, bd.fp) != h.bBytes) break;
-            if (h.hBytes && fread(tmp.h.data(), 1, h.hBytes, bd.fp) != h.hBytes) break;
-            if (h.idxBytes && fread(tmp.idx.data(), 1, h.idxBytes, bd.fp) != h.idxBytes) break;
+            if ((h.aBytes && fread(tmp.a.data(), 1, h.aBytes, bd.fp) != h.aBytes) ||
+                (h.bBytes && fread(tmp.b.data(), 1, h.bBytes, bd.fp) != h.bBytes) ||
+                (h.hBytes && fread(tmp.h.data(), 1, h.hBytes, bd.fp) != h.hBytes) ||
+                (h.idxBytes && fread(tmp.idx.data(), 1, h.idxBytes, bd.fp) != h.idxBytes)) {
+                bd.loadRec = bd.records;
+                break;
+            }
             Chunk ch = tmp.ch.packed ? StaticArena::stageTo(tmp, bd.arenas) : uploadStandalone(tmp);
             initChunkMeta(w, ch, h.key);
             bd.chunks.push_back(ch);
+            bd.loadRec++;
+            if (!force && GetTime() - t0 >= budgetSec) return;
         }
-        for (auto& a : bd.arenas) a->seal();
+        while (bd.sealedArena < (int)bd.arenas.size()) {
+            bd.arenas[bd.sealedArena]->seal();
+            bd.sealedArena++;
+            if (!force) return; // seal at most 1 StaticArena per frame
+        }
         for (Chunk& ch : bd.chunks) {
             if (ch.arena >= 0 && ch.arena < (int)bd.arenas.size())
                 bd.arenas[ch.arena]->stampChunk(ch);
         }
+        bd.scratch = Baked{};
+        bd.loading = false;
+        bd.loaded = true;
         TraceLog(LOG_INFO, "SFSKATE: loaded region %s (%d chunks, %zu packed verts, %zu arenas)",
                  bandName(b), bd.records, bd.packedVerts, bd.arenas.size());
     }
 
     void unloadBand(World&, int b) {
         Band& bd = bands[b];
-        if (!bd.loaded) return;
+        if (!bd.loaded && !bd.loading) return;
         for (Chunk& ch : bd.chunks) {
             if (ch.arena < 0) freeStandaloneChunk(ch);
         }
         bd.chunks.clear();
         for (auto& a : bd.arenas) a->releaseGL();
         bd.arenas.clear();
+        bd.scratch = Baked{};
         bd.loaded = false;
+        bd.loading = false;
+        bd.loadRec = 0;
+        bd.sealedArena = 0;
         // The large staging buffers are mmap-backed and GL storage was
         // released above. Avoid scanning every malloc zone mid-frame.
         TraceLog(LOG_INFO, "SFSKATE: unloaded region %s", bandName(b));
@@ -566,7 +592,6 @@ void World::finishBakeAndCompact(const char* label) {
     bake.reset();
     std::unordered_map<int, MeshBuilder>().swap(builders);
     compactHeightfields();
-    releaseMallocPages();
     TraceLog(LOG_INFO, "SFSKATE: %s (%zu chunks)", label, nBg);
 }
 
@@ -600,12 +625,12 @@ void World::finishBackgroundUpload() {
 
 void World::updateRegions(Vector3 camPos, bool forceLoad) {
     bool wantLoad[REGION_BANDS] = {
-        camPos.z > 1500.f || forceLoad,  // BAND_SOUTH_MID (Peninsula / San Mateo Bridge)
-        camPos.z > 3200.f || forceLoad,  // BAND_SOUTH_MENLO (Menlo Park / Stanford)
+        camPos.z > 1250.f || forceLoad,  // BAND_SOUTH_MID (Peninsula / San Mateo Bridge)
+        camPos.z > 2800.f || forceLoad,  // BAND_SOUTH_MENLO (Menlo Park / Stanford)
     };
     bool wantUnload[REGION_BANDS] = {
-        camPos.z < 1100.f && !forceLoad,
-        camPos.z < 2400.f && !forceLoad,
+        camPos.z < 950.f && !forceLoad,
+        camPos.z < 2200.f && !forceLoad,
     };
     bool needDrain = false;
     for (int b = 0; b < REGION_BANDS; b++) {
@@ -613,12 +638,17 @@ void World::updateRegions(Vector3 camPos, bool forceLoad) {
         if (wantLoad[b] && !isLoaded) needDrain = true;
     }
     if (needDrain && bake) {
-        bake->spillAllBg(*this);
-        finishBakeAndCompact("background region spill complete");
+        if (forceLoad) {
+            bake->spillAllBg(*this);
+            finishBakeAndCompact("background region spill complete");
+        } else {
+            pumpBackgroundUpload(1.5e-3);
+            if (bake) return; // finish spilling across frames before loading band
+        }
     }
     if (!regionSpill) return;
     for (int b = 0; b < REGION_BANDS; b++) {
-        if (wantLoad[b]) regionSpill->loadBand(*this, b);
+        if (wantLoad[b]) regionSpill->stepLoadBand(*this, b, 1.5e-3, forceLoad);
         else if (wantUnload[b]) regionSpill->unloadBand(*this, b);
     }
 }

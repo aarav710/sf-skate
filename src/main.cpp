@@ -579,15 +579,19 @@ struct App {
         BeginShaderMode(nearPass ? R.city : R.cityFar);
         T.draw(cam.position, camFwd, nearPass);
         if (nearPass) T.drawSignals(W, cam.position);
-        BI.draw(cam.position, camFwd);
-        GO.draw(W, cam.position);
-        SP.draw(now, cam.position);
-        T.drawTrains(W, cam.position);
-        if (ride.on) Traffic::drawTrain(W, ride.s, ride.dir, cam.position);
+        BI.draw(cam.position, camFwd, nearPass);
+        GO.draw(W, cam.position, nearPass ? 0.f : 240.f, nearPass ? 285.f : 2600.f);
+        SP.draw(now, cam.position, nearPass);
+        T.drawTrains(W, cam.position, nearPass ? 0.f : 235.f, nearPass ? 295.f : 3000.f);
+        if (ride.on) Traffic::drawTrain(W, ride.s, ride.dir, cam.position, nearPass ? 0.f : 235.f, nearPass ? 295.f : 3000.f);
         Jet jets[2];
         airTraffic(airT, jets);
-        for (const auto& j : jets)
-            if (j.visible) drawCarModel(CT_PLANE, j.livery, j.pos, j.yaw, j.pitch, false);
+        for (const auto& j : jets) {
+            if (!j.visible) continue;
+            float d2 = Vector3DistanceSqr(j.pos, cam.position);
+            if (nearPass ? d2 > 310.f * 310.f : d2 < 230.f * 230.f) continue;
+            drawCarModel(CT_PLANE, j.livery, j.pos, j.yaw, j.pitch, false);
+        }
         for (int k = 0; k < 2; k++) {
             float ph = fmodf(airT + k * 38.f, 76.f);
             const float stops[4] = {1460, 1640, 2000, 2165};
@@ -596,7 +600,10 @@ struct App {
             u = u * u * (3 - 2 * u);
             const int order[4][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}};
             float x = lerpf(stops[order[leg][0]], stops[order[leg][1]], u);
-            drawCarModel(CT_AIRTRAIN, WHITE, {x, AIRPORT_Y + 10, 1785}, 0, 0, false);
+            Vector3 ap = {x, AIRPORT_Y + 10, 1785};
+            float d2 = Vector3DistanceSqr(ap, cam.position);
+            if (nearPass ? d2 > 295.f * 295.f : d2 < 230.f * 230.f) continue;
+            drawCarModel(CT_AIRTRAIN, WHITE, ap, 0, 0, false);
         }
     }
 
@@ -621,12 +628,12 @@ struct App {
                 float ahead = k == 0 ? (nc == 1 ? 70.f : 38.f) : 150.f;
                 Vector3 c = Vector3Add(cam.position, Vector3Scale(Vector3Normalize({camFwd.x, 0, camFwd.z}), ahead));
                 T.drawCasters(c, k == 0 ? (nc == 1 ? 115.f : 75.f) : 230.f, k == 0 ? 60.f : 0.f);
-                T.drawTrains(W, cam.position);
-                GO.draw(W, cam.position);
+                T.drawTrains(W, c, 0.f, R.half[k] + 50.f);
+                GO.draw(W, c, 0.f, R.half[k] + 40.f);
                 if (k == 0) {
                     if (!ride.on && !JS.riding && !SP.riding) P.draw(W, {40, 110, 190, 255}, false);
                     tag.draw(W, c, camFwd, true, R.half[0] + 6.f);
-                    JS.draw(now, cam.position);
+                    JS.draw(now, c, R.half[0] + 15.f);
                 }
                 inst::flush(R.depth);
                 EndShaderMode();
@@ -641,7 +648,6 @@ struct App {
                 R.farDirty = false;
             }
         }
-        R.beginScene(toColor(fogC));
         SkyLook sl;
         {
             sl.fwd = camFwd;
@@ -655,6 +661,9 @@ struct App {
             sl.fogK = immersion;
             sl.marine = marine;
         }
+        // Half-res cloud prepass into bloomA + aoA before beginScene so msFbo stays 1 unbroken render pass (0 B extra VRAM).
+        R.prepareClouds(sl);
+        R.beginScene(toColor(fogC));
         // Single unbroken msFbo render pass using split depth ranges:
         // Near opaque writes [0.0, 0.85], Far opaque writes [0.85, 1.0], Sky draws at 1.0.
         // Hardware early-Z rejects 100% of far geometry & sky behind near geometry with zero
@@ -670,18 +679,18 @@ struct App {
         R.staticNormals(false);
         drawMovers(cam, camFwd, now, true);
         if (!title && !ride.on && !JS.riding && !SP.riding) P.draw(W);
-        JS.draw(now, cam.position);
+        JS.draw(now, cam.position, 285.f);
         tag.draw(W, cam.position, camFwd, false, 270.f);
         for (const auto& t : W.tokens) {
-            if (t.got || Vector3Distance(t.pos, cam.position) > 260) continue;
-            rlPushMatrix();
-            rlTranslatef(t.pos.x, t.pos.y + sinf(now * 2) * 0.25f, t.pos.z);
-            rlRotatef(now * 120, 0, 1, 0);
-            rlRotatef(90, 1, 0, 0);
-            DrawCylinder({0, -0.12f, 0}, 0.8f, 0.8f, 0.24f, 16, {255, 200, 40, M_EMISSIVE});
-            DrawCylinder({0, -0.14f, 0}, 0.55f, 0.55f, 0.28f, 16, {230, 150, 20, M_EMISSIVE});
-            rlPopMatrix();
-            DrawCube({t.pos.x, t.pos.y - 1.5f + 30, t.pos.z}, 0.15f, 60, 0.15f, {255, 220, 80, M_EMISSIVE});
+            if (t.got || Vector3DistanceSqr(t.pos, cam.position) > 260.f * 260.f) continue;
+            inst::push();
+            inst::translate(t.pos.x, t.pos.y + sinf(now * 2) * 0.25f, t.pos.z);
+            inst::rotate(now * 120, 0, 1, 0);
+            inst::rotate(90, 1, 0, 0);
+            inst::cylinder({0, -0.12f, 0}, {0, 0.12f, 0}, 0.8f, 0.8f, 16, {255, 200, 40, M_EMISSIVE});
+            inst::cylinder({0, -0.14f, 0}, {0, 0.14f, 0}, 0.55f, 0.55f, 16, {230, 150, 20, M_EMISSIVE});
+            inst::pop();
+            inst::cube({t.pos.x, t.pos.y - 1.5f + 30, t.pos.z}, 0.15f, 60, 0.15f, {255, 220, 80, M_EMISSIVE});
         }
         inst::flush(R.city);
         EndShaderMode();
@@ -709,7 +718,7 @@ struct App {
         glDepthRange(0.85, 1.0);
         BeginMode3D(cam);
         R.staticNormals(true);
-        R.opaque(false); W.drawWater(R.seaFar, true);
+        R.opaque(false); W.drawWater(cam, 250.f, 40000.f, R.seaFar, true);
         R.drawSigns(cam, 250.f, 480.f, true);
         EndMode3D();
 
@@ -719,7 +728,7 @@ struct App {
         BeginMode3D(cam);
         if (W.hasNearWater(cam.position, 270.f)) {
             R.staticNormals(true);
-            R.opaque(false); W.drawWater(R.sea, false);
+            R.opaque(false); W.drawWater(cam, 0.3f, 270.f, R.sea, false);
         }
         R.drawSigns(cam, 0.f, 270.f, false);
         R.opaque(false);
@@ -735,11 +744,12 @@ struct App {
         SP.drawFx();
         FX.draw(cam, sky.night, WX.puffTex(), R);
         WX.drawSteam(cam, W, now, sky.night);
-        WX.drawRain(cam, W, now, sky.night, R.quality);
         R.setFxMode(FxMode::Decal);
         if (!title && !ride.on && !JS.riding && !SP.riding) P.drawContactShadow(W, softShadowTex, R.nCasc > 0);
         T.drawShadows(cam.position, softShadowTex, R.nCasc > 0);
         R.endFx();
+        if (WX.rain >= 0.02f && W.ceiling(cam.position.x, cam.position.z, cam.position.y - 1.7f) >= 1e8f)
+            R.drawRainGpu(cam, now, WX.rain);
         rlDrawRenderBatchActive();
         rlEnableDepthMask();
         EndMode3D();

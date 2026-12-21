@@ -181,6 +181,7 @@ uniform vec4 carTailPos[MAXCARLIGHTS]; // xyz = rear taillight center, w = brake
 uniform int carLightN;
 uniform vec3 carLightMin;
 uniform vec3 carLightMax;
+uniform uvec2 carBins[16];             // 16 X-bins (.x) and 16 Z-bins (.y) across [carLightMin, carLightMax]
 #endif
 out vec4 finalColor;
 vec3 wPos;   // world position (camPos + vRel), set first thing in main
@@ -198,8 +199,11 @@ float lightsOn() { return smoothstep(0.4, 0.9, night); }
 float vnoise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    float a = h21(i), b = h21(i + vec2(1.0, 0.0)), c = h21(i + vec2(0.0, 1.0)), d = h21(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    vec4 c = fract(vec4(i, i + 1.0) * vec4(123.34, 456.21, 123.34, 456.21));
+    vec4 q = c * (c + 45.32);
+    vec4 h = q.xzxz + q.yyww;
+    vec4 v = fract((c.xzxz + h) * (c.yyww + h));
+    return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y);
 }
 // How far up or down the beach the water's edge has run, as a height: -0.32 (drawn back) to +0.08.
 float washLevel(vec2 p) { return -0.12 + 0.2 * sin(time * 0.8 + vnoise(p * 0.04) * 9.0); }
@@ -209,11 +213,13 @@ float washLevel(vec2 p) { return -0.12 + 0.2 * sin(time * 0.8 + vnoise(p * 0.04)
 vec2 rainRingLayer(vec2 p, float t, float scale, vec2 seedOff) {
     vec2 q = p * scale + seedOff;
     vec2 cell = floor(q), f = fract(q);
-    float h = h21(cell + seedOff);
-    float lt = fract(t * (0.72 + 0.45 * h) + h * 9.17);
     vec2 center = vec2(0.32, 0.32) + vec2(h21(cell + vec2(13.7, 5.1)), h21(cell + vec2(37.3, 19.9))) * 0.36;
     vec2 d = f - center;
-    float r = length(d);
+    float r2 = dot(d, d);
+    if (r2 >= 0.1024) return vec2(0.0);
+    float h = h21(cell + seedOff);
+    float lt = fract(t * (0.72 + 0.45 * h) + h * 9.17);
+    float r = sqrt(r2);
     float ringR = lt * 0.29;
     float env = exp(-abs(r - ringR) * 28.0) * (1.0 - smoothstep(0.22, 0.32, r)) * (1.0 - lt) * smoothstep(0.0, 0.08, lt);
     float wave = sin((r - ringR) * 58.0) * env;
@@ -316,8 +322,8 @@ float sunShadow(vec3 p, vec3 Ng, float dist) {
         vec4 l0 = lightVP0 * vec4(p + shadowOffset(Ng, k, shadowInfo.y), 1.0);
         float e0 = max(abs(l0.x), abs(l0.y));
         bool pickC1 = false;
-        if (e0 > 0.85 && shadowInfo.x > 1.5) {
-            pickC1 = (e0 >= 0.97) || (ign(gl_FragCoord.xy + vec2(17.0, 31.0)) < smoothstep(0.85, 0.97, e0));
+        if (e0 > 0.92 && shadowInfo.x > 1.5) {
+            pickC1 = (e0 >= 0.97) || (ign(gl_FragCoord.xy + vec2(17.0, 31.0)) < smoothstep(0.92, 0.97, e0));
         }
         if (pickC1) {
             vec4 l1 = lightVP1 * vec4(p + shadowOffset(Ng, k, shadowInfo.z), 1.0);
@@ -389,12 +395,14 @@ vec3 evalEnv(vec3 R, vec3 V, float rough) {
     vec3 sky = mix(hor, skyT, pow(clamp(up / (0.55 + 0.25 * r), 0.0, 1.0), mix(0.72, 1.0, r)));
     vec3 haze = fogCol * mix(vec3(1.0), vec3(0.76, 0.84, 1.18), away);
     sky = mix(sky, haze, exp(-up * mix(14.0, 4.5, r)) * 0.42);
-    float mieBroadExp = mix(12.0, 2.5, r);
-    float mieTightExp = mix(96.0, 6.0, r);
-    float tightK = (1.0 - r) * (1.0 - r);
-    float mie = (pow(max(sd, 0.0), mieBroadExp) * (0.14 + 0.28 * golden) +
-                 pow(max(sd, 0.0), mieTightExp) * 0.42 * tightK) * clearK * (1.0 - night * 0.82);
-    sky += sunL * mie;
+    if (clearK > 0.001 && sd > 0.0) {
+        float mieBroadExp = mix(12.0, 2.5, r);
+        float mieTightExp = mix(96.0, 6.0, r);
+        float tightK = (1.0 - r) * (1.0 - r);
+        float mie = (pow(sd, mieBroadExp) * (0.14 + 0.28 * golden) +
+                     pow(sd, mieTightExp) * 0.42 * tightK) * clearK * (1.0 - night * 0.82);
+        sky += sunL * mie;
+    }
     if (up > 0.025 && r < 0.72) {
         vec2 cuv = R.xz / (up + 0.28) * 1.45 + time * vec2(0.005, 0.002);
         float cMask = smoothstep(0.48 - 0.14 * wet, 0.76 - 0.08 * wet, vnoise(cuv)) * smoothstep(0.025, 0.18, up);
@@ -466,6 +474,7 @@ void evalLamps(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, float p
         // GLSL 330 lacks findLSB. The isolated bit is an exact power of two.
         int i = word * 32 + int(log2(float(bits & (0u - bits))) + .5);
         vec3 L = lamps[i].xyz - p;
+        if (L.y < -7.5 || L.y > LAMP_REACH) continue;
         float d2 = dot(L, L);
         if (d2 >= maxR2) continue;
         vec3 Ldir = L * inversesqrt(d2 + 1e-4);
@@ -490,6 +499,10 @@ void evalLamps(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, float p
 void evalCarLights(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, float puddle, vec3 Nw, out vec3 diffOut, out vec3 specOut) {
     diffOut = vec3(0.0);
     specOut = vec3(0.0);
+    vec2 span = max(carLightMax.xz - carLightMin.xz, vec2(1e-3));
+    ivec2 cbin = clamp(ivec2((p.xz - carLightMin.xz) / span * 16.0), ivec2(0), ivec2(15));
+    uint cmask = carBins[cbin.x].x & carBins[cbin.y].y;
+    if (cmask == 0u) return;
     const vec3 headTint = vec3(1.0, 0.92, 0.76);
     const vec3 tailTint = vec3(1.0, 0.065, 0.035);
     const float headR2 = 26.0 * 26.0;
@@ -502,7 +515,10 @@ void evalCarLights(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, flo
         rx = mix(0.09, 0.038, puddle);
         ry = mix(0.34, 0.16, puddle);
     }
-    for (int i = 0; i < carLightN; i++) {
+    while (cmask != 0u) {
+        uint bit = cmask & (0u - cmask);
+        cmask ^= bit;
+        int i = int(log2(float(bit)) + 0.5);
         vec3 fwd = carHeadDir[i].xyz;
         vec3 Lh = carHeadPos[i].xyz - p;
         float d2h = dot(Lh, Lh);

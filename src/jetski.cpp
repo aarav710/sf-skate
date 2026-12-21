@@ -175,9 +175,10 @@ static void drawSki(const Vector3& pos, float yaw, float lean, float pitch, floa
     rlPopMatrix();
 }
 
-void JetSkis::draw(float now, const Vector3& cam) const {
+void JetSkis::draw(float now, const Vector3& cam, float maxDist) const {
+    float max2 = maxDist * maxDist;
     for (size_t i = 0; i < skis.size(); i++) {
-        if (Vector3Distance(skis[i].pos, cam) > 450) continue;
+        if (Vector3DistanceSqr(skis[i].pos, cam) > max2) continue;
         bool me = riding && (int)i == cur;
         drawSki(skis[i].pos, skis[i].yaw, me ? lean : 0, me ? pitch : 0, now, skis[i].color, me, me ? lean * 2.5f : 0);
     }

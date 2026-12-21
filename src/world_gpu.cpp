@@ -453,7 +453,8 @@ struct World::BakeJobs {
 void World::startEarlyBakeStage(int stage) {
     std::vector<std::pair<MeshBuilder*, int>> list, bgList;
     if (stage == 0) {
-        if (!waterB.frozen && waterB.count() >= 3) list.push_back({&waterB, -1});
+        for (int wi = 0; wi < WATER_PARTS; wi++)
+            if (!waterB[wi].frozen && waterB[wi].count() >= 3) list.push_back({&waterB[wi], -1});
         for (auto& kv : builders) {
             if (kv.second.frozen || kv.second.count() < 3) continue;
             int base = kv.first % LAYER_STRIDE;
@@ -474,7 +475,8 @@ void World::startEarlyBakeStage(int stage) {
                 bgList.push_back({&kv.second, kv.first});
         }
     } else if (stage == 3) {
-        if (!waterB.frozen && waterB.count() >= 3) list.push_back({&waterB, -1});
+        for (int wi = 0; wi < WATER_PARTS; wi++)
+            if (!waterB[wi].frozen && waterB[wi].count() >= 3) list.push_back({&waterB[wi], -1});
         for (auto& kv : builders) {
             if (kv.second.frozen || kv.second.count() < 3) continue;
             if (regionBandForKey(kv.first) >= 0) bgList.push_back({&kv.second, kv.first});
@@ -515,8 +517,8 @@ void World::upload(const std::function<void()>& meanwhile, bool asyncFarSouth) {
     std::vector<std::pair<MeshBuilder*, int>> fgRest, bgRest;
     for (auto& kv : builders)
         if (kv.second.frozen || kv.second.count() >= 3) { list.push_back(&kv.second); keys.push_back(kv.first); }
-    list.push_back(&waterB);
-    keys.push_back(-1);
+    for (int wi = 0; wi < WATER_PARTS; wi++)
+        if (waterB[wi].frozen || waterB[wi].count() >= 3) { list.push_back(&waterB[wi]); keys.push_back(-1); }
     if (!bake) bake = std::make_unique<BakeJobs>();
     for (size_t k = 0; k < list.size(); k++) {
         if (bake->of.count(list[k])) continue;
@@ -537,10 +539,10 @@ void World::upload(const std::function<void()>& meanwhile, bool asyncFarSouth) {
     double upT0 = GetTime();
     if (bake->fgUploaded < bake->fgTotal || (!asyncFarSouth && bake->bgUploaded < bake->bgTotal))
         bake->setWorkers(*this, nt);
-    auto emitChunks = [&](const std::vector<Chunk>& chs, int key, const MeshBuilder* mb) {
+    auto emitChunks = [&](const std::vector<Chunk>& chs, int key, const MeshBuilder*) {
         for (Chunk ch : chs) {
             if (ch.arena >= 0 && ch.arena < (int)arenas.size()) arenas[ch.arena]->stampChunk(ch);
-            if (mb == &waterB) { water = ch; continue; }
+            if (key == -1) { waterChunks.push_back(ch); continue; }
             initChunkMeta(*this, ch, key);
             chunks.push_back(ch);
         }
@@ -671,8 +673,9 @@ void World::shutdown() {
     for (auto& a : arenas)
         if (a) a->releaseGL();
     arenas.clear();
-    if (water.arena < 0) freeStandaloneChunk(water);
-    water = {};
+    for (Chunk& ch : waterChunks)
+        if (ch.arena < 0) freeStandaloneChunk(ch);
+    waterChunks.clear();
 }
 
 World::~World() {
@@ -864,10 +867,25 @@ bool World::hasNearWater(Vector3 cam, float rad) const {
     return false;
 }
 
-void World::drawWater(const Shader& sh, bool slim) {
+void World::drawWater(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim) {
+    if (waterChunks.empty()) return;
     Matrix mvp{};
     DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, true);
-    drawChunk(st, water, slim);
+    ViewFrustum fr = ViewFrustum::fromMVP(cam, mvp);
+    for (const Chunk& ch : waterChunks) {
+        Vector3 mn = {ch.mn.x, ch.mn.y - 0.5f, ch.mn.z};
+        Vector3 mx = {ch.mx.x, ch.mx.y + 0.5f, ch.mx.z};
+        if (fr.testBox(mn, mx, nearD, farD) < 0.f) continue;
+        drawChunk(st, ch, slim);
+    }
+    endStatic(st);
+}
+
+void World::drawWater(const Shader& sh, bool slim) {
+    if (waterChunks.empty()) return;
+    Matrix mvp{};
+    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, true);
+    for (const Chunk& ch : waterChunks) drawChunk(st, ch, slim);
     endStatic(st);
 }
 

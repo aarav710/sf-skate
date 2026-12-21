@@ -46,7 +46,7 @@ enum class FxMode : int {
 
 struct Renderer {
     Shader sea{}, seaFar{};
-    Shader city{}, cityFar{}, citySign{}, citySignFar{}, depth{}, fx{}, post{}, upscale{}, extract{}, bloomDown{}, bloomUp{}, sky{}, ssao{}, aoBlur{};
+    Shader city{}, cityFar{}, citySign{}, citySignFar{}, depth{}, fx{}, rainSh{}, post{}, upscale{}, extract{}, bloomDown{}, bloomUp{}, sky{}, cloud{}, depthLin{}, ssao{}, aoBlur{};
     // 2 high (two shadow cascades + a wide far one, ambient occlusion, HDR), 1 medium (one cascade + the far one), 0 low
     // (no shadows or bloom). 4x MSAA and bloom on all but low.
     int quality = 2;
@@ -79,15 +79,16 @@ struct Renderer {
     // off-screen scene: multisampled color + depth, resolved into `scene`. R11F_G11F_B10F on High
     // (HDR: lights and the sun don't clip, EXTRACT_FS uses a soft luminance knee, post pass tone maps).
     // 4-level bloom pyramid: A (w/2), B (w/4), D (w/8), E (w/16) in R11G11B10F.
-    unsigned msFbo = 0, msColor = 0, msDepthTex = 0, msDepthRbo = 0;
+    unsigned msFbo = 0, msColor = 0, msDepthTex = 0, msDepthRbo = 0, cloudFbo = 0, depthLinFbo = 0;
     int msSamples = 0;
     bool hdr = false;
+    bool cloudsPrecomputed = false;
     int allocQuality = -1;
     RenderTexture2D scene{}, postOut{}, bloomA{}, bloomB{}, bloomD{}, bloomE{};
     bool postOutValid = false;
     int w = 0, h = 0;
-    // ambient occlusion + short-range contact shadows (High): reads msDepthTex directly (sampler2DMS),
-    // half size RGBA8 aoA/aoB (.r = AO, .g = contact shadow, .a = shaft mask/255) + R16F aoDepth (view depth).
+    // ambient occlusion + short-range contact shadows (High): linearizes msDepthTex into L2-resident R16F aoDepth,
+    // half size RGBA8 aoA/aoB (.r = AO, .g = contact shadow, .a = shaft mask/255).
     RenderTexture2D aoA{}, aoB{}, aoDepth{};
     float viewFovy = 60, viewNear = 0.3f, viewFar = 270;
     Vector3 viewSunDir{0, 1, 0}; // sun direction in camera view space (for SSCS)
@@ -106,8 +107,10 @@ struct Renderer {
     void beginCascade(int k);
     void endCascade();
 
+    void prepareClouds(const SkyLook& s); // half-res cloud prepass into bloomA+aoA before beginScene (0 B extra VRAM)
     void beginScene(Color clear);   // binds the off-screen target (call inside BeginDrawing)
     void drawSky(const SkyLook& s); // drawn after far pass at NDC z = 1.0 (early-Z rejects far geometry)
+    void drawRainGpu(const Camera3D& cam, float now, float rain); // 0-VBO gl_VertexID rain streaks
     // street lamps in view: xyz and strength (0 = off); applied by the near pass
     void setLamps(const Vector4* l, int n);
     // night vehicle headlights & brake lights (up to MAXCARLIGHTS nearest moving vehicles)
@@ -141,20 +144,26 @@ private:
         int useVN = -1, qual = -1, shadowInfo = -1, farInfo = -1, lamps = -1, lampN = -1;
         int lampBMin = -1, lampBMax = -1;
         int lampBins = -1;
-        int carHeadPos = -1, carHeadDir = -1, carTailPos = -1, carLightN = -1, carLightMin = -1, carLightMax = -1;
+        int carHeadPos = -1, carHeadDir = -1, carTailPos = -1, carLightN = -1, carLightMin = -1, carLightMax = -1, carBins = -1;
         int shadowMap[MAXC]{-1, -1, -1}, lightVP[MAXC]{-1, -1, -1};
     };
     struct SkyLocs {
         int res = -1, camF = -1, camR = -1, camU = -1, lens = -1;
         int sunDir = -1, sunCol = -1, top = -1, horizon = -1, fogCol = -1;
         int misc = -1, cloudK = -1, outScale = -1, qual = -1, skyK = -1;
+        int useCloudTex = -1, cloudRgbTex = -1, cloudAlphaTex = -1;
     };
     struct FxLocs {
         int camPos = -1, sunDir = -1, sunCol = -1, ambCol = -1, fogCol = -1;
         int fogDen = -1, night = -1, time = -1, wet = -1, clearK = -1, outScale = -1, shadowMisc = -1, fxMode = -1;
     };
+    struct RainLocs {
+        int mvp = -1, camPos = -1, camFwd = -1, rainParams = -1;
+        int sunDir = -1, sunCol = -1, ambCol = -1, fogCol = -1;
+        int fogDen = -1, night = -1, time = -1, wet = -1, clearK = -1, outScale = -1, shadowMisc = -1;
+    };
     struct PostLocs {
-        int gain = -1, lift = -1, params = -1, blur = -1, sharpness = -1, bloomTex = -1, bloomTex2 = -1;
+        int gain = -1, lift = -1, params = -1, blur = -1, sharpness = -1, bloomTex = -1;
         int aoInfo = -1, aoTexel = -1, hdrOn = -1, roll = -1, inScale = -1, aoTex = -1, aoDepthTex = -1, depthTex = -1;
         int sceneTexel = -1, sunScreen = -1, shaftCol = -1;
     };
@@ -162,19 +171,21 @@ private:
     Matrix savedP{}, savedMV{};
     CityLocs locCity{}, locFar{}, locSign{}, locSignFar{};
     CityLocs locSea{}, locSeaFar{};
-    SkyLocs locSky{};
+    SkyLocs locSky{}, locCloud{};
     FxLocs locFx{};
+    RainLocs locRain{};
     PostLocs locPost{};
     unsigned skyVao = 0;
     unsigned skyLattice = 0;
+    int locDepthLinDepth = -1, locDepthLinProj = -1, locDepthLinMask = -1;
     int locSsaoProj = -1, locSsaoTexel = -1, locSsaoDepth = -1, locSsaoSun = -1, locAoBlurDir = -1, locAoBlurDepth = -1;
-    int locShaftMask = -1;
     int locSignChars = -1, locSignCharsFar = -1;
     int locSignAtlas = -1, locSignAtlasFar = -1;
     std::vector<SignCell> signCells;
     unsigned signVao = 0, signQuadVbo = 0, signInstVbo = 0, signCharBuf = 0, signCharTex = 0, signAtlasTex = 0;
     float lastNight = 0.f;
     float lastSunPeak = 1.f;
+    int lastLampN = -1, lastCarLightN = -1;
     int locExtTexel = -1, locExtHdr = -1, locExtScale = -1;
     int locDownTexel = -1, locDownFirst = -1;
     int locUpTexel = -1, locUpGain = -1;
@@ -186,6 +197,11 @@ private:
     Vector3 casc1At{1e9f, 0, 0}, casc1Fwd{0, 0, 1}, casc1Sun{};
     int casc1Wait = 0;
     std::vector<std::pair<float, int>> nightLightScratch;
+    // Static 160 m CSR spatial grid over World::lamps for O(1) night lamp lookup
+    float lampGridX0 = 0.f, lampGridZ0 = 0.f;
+    int lampGridW = 0, lampGridH = 0;
+    std::vector<int> lampGridOff, lampGridIdx;
+    void buildLampGrid(const World& world);
     void ambientOcclusion(bool sunShafts);
     void ensureShadows();
     void freeShadows();

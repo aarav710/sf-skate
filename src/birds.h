@@ -20,5 +20,5 @@ struct Birds {
     bool evScatter = false;  // a flock just took off (for the flutter sound)
     void init(const World& w);
     void update(float dt, const World& w, Vector3 skater, float skaterSpeed);
-    void draw(Vector3 cam, Vector3 camFwd) const;
+    void draw(Vector3 cam, Vector3 camFwd, bool nearPass = true) const;
 };

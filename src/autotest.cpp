@@ -71,8 +71,8 @@ void writeBakeHash(const World& w, const char* path) {
     };
     FILE* f = fopen(path, "w");
     if (!f) return;
-    for (size_t k = 0; k <= w.chunks.size(); k++) {
-        const Chunk& ch = k < w.chunks.size() ? w.chunks[k] : w.water;
+    for (size_t k = 0; k < w.chunks.size() + w.waterChunks.size(); k++) {
+        const Chunk& ch = k < w.chunks.size() ? w.chunks[k] : w.waterChunks[k - w.chunks.size()];
         h = 1469598103934665603ull;
         put(&ch.count, sizeof(int)); put(&ch.vertCount, sizeof(int)); put(&ch.packed, 1); put(&ch.idx32, 1); put(&ch.org, sizeof(Vector4));
         put(&ch.mn, sizeof(Vector3)); put(&ch.mx, sizeof(Vector3)); put(&ch.layer, sizeof(int));

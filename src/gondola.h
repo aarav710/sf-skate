@@ -12,5 +12,5 @@ struct Gondolas {
 
     void init(const World& w);
     void update(float dt, const World& w);
-    void draw(const World& w, const Vector3& cam) const;
+    void draw(const World& w, const Vector3& cam, float minDist = 0.f, float maxDist = 2600.f) const;
 };

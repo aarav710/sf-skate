@@ -353,27 +353,44 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
         if (bar) key.assign(l, bar - l);
         return bar ? bar + 1 : nullptr;
     };
-    auto keyCol = [&](int fs) {
-        int w = 0; std::string k;
-        for (int i = 1; i < n; i++) if (split(lines[i], k)) w = std::max(w, MeasureText(k.c_str(), fs) + 14);
-        return w;
+    int mode = hp.tag ? 3 : hp.js.riding ? 1 : hp.sp.riding ? 2 : 0;
+    struct HelpLayoutCache {
+        int sw = -1, sh = -1, mode = -1, quality = -1, scale = -1, sharpen = -1;
+        bool blur = false, cap60 = false;
+        int fs = 18, hw = 0, hh = 0, kc = 0;
     };
-    auto panelW = [&](int fs) {
-        int w = 0, kc = keyCol(fs); std::string k;
-        for (int i = 0; i < n; i++) {
-            const char* act = i ? split(lines[i], k) : nullptr;
-            w = std::max(w, act ? kc + MeasureText(act, fs) : MeasureText(lines[i], i == 0 ? fs + 4 : fs));
+    static HelpLayoutCache cache;
+    if (cache.sw != sw || cache.sh != sh || cache.mode != mode || cache.quality != hp.r.quality ||
+        cache.scale != hp.r.scalePercent || cache.blur != hp.r.motionBlur ||
+        cache.sharpen != hp.r.sharpen || cache.cap60 != hp.cap60) {
+        auto keyCol = [&](int fs) {
+            int w = 0; std::string k;
+            for (int i = 1; i < n; i++) if (split(lines[i], k)) w = std::max(w, MeasureText(k.c_str(), fs) + 14);
+            return w;
+        };
+        auto panelW = [&](int fs, int kc) {
+            int w = 0; std::string k;
+            for (int i = 0; i < n; i++) {
+                const char* act = i ? split(lines[i], k) : nullptr;
+                w = std::max(w, act ? kc + MeasureText(act, fs) : MeasureText(lines[i], i == 0 ? fs + 4 : fs));
+            }
+            return w + 28;
+        };
+        auto panelH = [&](int fs) { return 10 + n * (fs + 4) + 8; };
+        int fs = 18, kc = keyCol(fs), hw = panelW(fs, kc);
+        while (fs > 10 && (panelH(fs) > sh - 40 - 270 || hw > sw - 32)) {
+            fs--; kc = keyCol(fs); hw = panelW(fs, kc);
         }
-        return w + 28;
-    };
-    auto panelH = [&](int fs) { return 10 + n * (fs + 4) + 8; };
-    int fs = 18;
-    while (fs > 10 && (panelH(fs) > sh - 40 - 270 || panelW(fs) > sw - 32)) fs--;
-    while (fs > 10 && panelH(fs) > sh - 32) fs--;
-    int hw = panelW(fs), hh = panelH(fs);
+        while (fs > 10 && panelH(fs) > sh - 32) {
+            fs--; kc = keyCol(fs); hw = panelW(fs, kc);
+        }
+        cache = {sw, sh, mode, hp.r.quality, hp.r.scalePercent, hp.r.sharpen, hp.r.motionBlur, hp.cap60,
+                 fs, hw, panelH(fs), kc};
+    }
+    int fs = cache.fs, hw = cache.hw, hh = cache.hh, kc = cache.kc;
     int hx = std::max(16, sw - hw - 16), hy = std::max(16, std::min(270, sh - 40 - hh));
     DrawRectangle(hx, hy, hw, hh, {0, 0, 0, 140});
-    int kc = keyCol(fs); std::string k;
+    std::string k;
     for (int i = 0; i < n; i++) {
         int y = hy + 10 + i * (fs + 4);
         const char* act = i ? split(lines[i], k) : nullptr;

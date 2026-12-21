@@ -824,13 +824,15 @@ void Traffic::drawCasters(Vector3 c, float rCars, float rPeds) const {
     }
 }
 
-void Traffic::drawTrain(const World& w, float s, int dir, Vector3 cam) {
+void Traffic::drawTrain(const World& w, float s, int dir, Vector3 cam, float minDist, float maxDist) {
+    float min2 = minDist * minDist, max2 = maxDist * maxDist;
     for (int k = 0; k < 5; k++) {
         float sc = s - dir * (k * 25.8f + 12.9f);
         if (sc < 0 || sc > w.railLen()) continue;
         Vector2 d;
         Vector3 c = w.trackPoint(sc, 2.4f * dir, &d);
-        if (sq(c.x - cam.x) + sq(c.z - cam.z) > 3000.f * 3000.f) continue;
+        float d2 = sq(c.x - cam.x) + sq(c.z - cam.z);
+        if (d2 > max2 || (minDist > 0.f && d2 < min2)) continue;
         float yaw = atan2f(d.y * dir, d.x * dir);
         float pitch = atan2f((w.railGrade(sc + 10 * dir) - w.railGrade(sc - 10 * dir)), 20);
         bool cab = k == 0 || k == 4;
@@ -845,15 +847,16 @@ void Traffic::drawSignals(const World& w, Vector3 cam) const {
     for (auto& h : w.signalHeads) {
         if (sq(h.pos.x - cam.x) + sq(h.pos.z - cam.z) > 240.f * 240.f) continue;
         int st = signalState(h.node, h.axis, clock);
+        bool x = fabsf(h.face.x) > 0.5f;
+        float sx = x ? 0.04f : 0.22f, sz = x ? 0.22f : 0.04f;
         for (int k = 0; k < 3; k++) {   // red on top, then yellow, green at the bottom
             int lamp = 2 - k;
             Vector3 p = {h.pos.x, h.pos.y + 0.36f - k * 0.36f, h.pos.z};
-            bool x = fabsf(h.face.x) > 0.5f;
-            DrawCube(p, x ? 0.04f : 0.22f, 0.22f, x ? 0.22f : 0.04f, st == lamp ? ON[lamp] : OFF[lamp]);
+            inst::cube(p, sx, 0.22f, sz, st == lamp ? ON[lamp] : OFF[lamp]);
         }
     }
 }
 
-void Traffic::drawTrains(const World& w, Vector3 cam) const {
-    for (auto& t : trains) drawTrain(w, t.s, t.dir, cam);
+void Traffic::drawTrains(const World& w, Vector3 cam, float minDist, float maxDist) const {
+    for (auto& t : trains) drawTrain(w, t.s, t.dir, cam, minDist, maxDist);
 }

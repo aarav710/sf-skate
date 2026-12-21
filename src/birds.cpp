@@ -1,4 +1,5 @@
 #include "birds.h"
+#include "instance.h"
 
 // How far a gull's circle can reach from its home: the center wanders up to 25 m each way and the radius swells by a
 // quarter (see update).
@@ -220,57 +221,62 @@ void Birds::update(float dt, const World& w, Vector3 sk, float skSpeed) {
     }
 }
 
-void Birds::draw(Vector3 cam, Vector3 camFwd) const {
+void Birds::draw(Vector3 cam, Vector3 camFwd, bool nearPass) const {
     float now = (float)GetTime();
     for (auto& b : birds) {
+        if (!nearPass && !b.gull) continue;   // pigeons max out at 150 m (near pass only)
         Vector3 d = Vector3Subtract(b.pos, cam);
         float d2 = Vector3LengthSqr(d);
-        if (d2 > (b.gull ? 420.f * 420.f : 150.f * 150.f)) continue;
+        if (b.gull) {
+            if (nearPass ? d2 > 280.f * 280.f : (d2 < 240.f * 240.f || d2 > 420.f * 420.f)) continue;
+        } else {
+            if (d2 > 150.f * 150.f) continue;
+        }
         if (Vector3DotProduct(d, camFwd) < -2) continue;
-        rlPushMatrix();
-        rlTranslatef(b.pos.x, b.pos.y, b.pos.z);
-        rlRotatef(-b.yaw * RAD2DEG, 0, 1, 0);
+        inst::push();
+        inst::translate(b.pos.x, b.pos.y, b.pos.z);
+        inst::rotate(-b.yaw * RAD2DEG, 0, 1, 0);
         if (b.gull) {
             // mostly gliding on stiff wings with a slow flap now and then, banking into the turn
             float flap = fmodf(b.t + b.phase, 7.f) < 1.6f ? sinf(b.t * 9.f) * 0.55f : 0.08f * sinf(b.t * 1.3f);
-            rlRotatef(-b.speed * 70.f, 1, 0, 0);
+            inst::rotate(-b.speed * 70.f, 1, 0, 0);
             Color white = {238, 238, 236, 255}, grey = {150, 156, 165, 255}, tip = {30, 30, 32, 255};
-            DrawCube({0, 0, 0}, 0.55f, 0.13f, 0.14f, white);
-            DrawCube({0.31f, 0.03f, 0}, 0.11f, 0.1f, 0.1f, white);                       // head
-            DrawCube({0.4f, 0.02f, 0}, 0.08f, 0.025f, 0.03f, {240, 190, 40, 255});        // beak
-            DrawCube({-0.32f, 0.01f, 0}, 0.14f, 0.03f, 0.13f, grey);                     // tail
+            inst::cube({0, 0, 0}, 0.55f, 0.13f, 0.14f, white);
+            inst::cube({0.31f, 0.03f, 0}, 0.11f, 0.1f, 0.1f, white);                       // head
+            inst::cube({0.4f, 0.02f, 0}, 0.08f, 0.025f, 0.03f, {240, 190, 40, 255});        // beak
+            inst::cube({-0.32f, 0.01f, 0}, 0.14f, 0.03f, 0.13f, grey);                     // tail
             for (int s = -1; s <= 1; s += 2) {
-                rlPushMatrix();
-                rlTranslatef(0.03f, 0.04f, s * 0.07f);
-                rlRotatef(s * flap * RAD2DEG, 1, 0, 0);
-                DrawCube({0, 0, s * 0.33f}, 0.24f, 0.02f, 0.62f, grey);
-                DrawCube({-0.03f, 0, s * 0.68f}, 0.16f, 0.018f, 0.12f, tip);
-                rlPopMatrix();
+                inst::push();
+                inst::translate(0.03f, 0.04f, s * 0.07f);
+                inst::rotate(s * flap * RAD2DEG, 1, 0, 0);
+                inst::cube({0, 0, s * 0.33f}, 0.24f, 0.02f, 0.62f, grey);
+                inst::cube({-0.03f, 0, s * 0.68f}, 0.16f, 0.018f, 0.12f, tip);
+                inst::pop();
             }
         } else {
             Color body = {120, 122, 134, 255}, neck = {88, 104, 110, 255}, wing = {150, 152, 162, 255};
             if (b.state == 0) {
                 float peck = fmodf(b.t * 1.3f + b.phase, 2.f) < 0.5f ? -0.07f : 0.f;   // head down to the ground
                 float bob = sinf(b.t * 8.f + b.phase) * 0.01f;
-                DrawCube({0, 0.12f, 0}, 0.26f, 0.13f, 0.13f, body);
-                DrawCube({-0.15f, 0.12f, 0}, 0.1f, 0.03f, 0.1f, {80, 82, 92, 255});
-                DrawCube({0.12f + bob, 0.21f + peck, 0}, 0.08f, 0.09f, 0.08f, neck);
-                DrawCube({0.17f + bob, 0.21f + peck, 0}, 0.03f, 0.02f, 0.02f, {60, 50, 50, 255});
-                for (int s = -1; s <= 1; s += 2) DrawCube({0.02f, 0.03f, s * 0.035f}, 0.02f, 0.07f, 0.02f, {200, 100, 100, 255});
+                inst::cube({0, 0.12f, 0}, 0.26f, 0.13f, 0.13f, body);
+                inst::cube({-0.15f, 0.12f, 0}, 0.1f, 0.03f, 0.1f, {80, 82, 92, 255});
+                inst::cube({0.12f + bob, 0.21f + peck, 0}, 0.08f, 0.09f, 0.08f, neck);
+                inst::cube({0.17f + bob, 0.21f + peck, 0}, 0.03f, 0.02f, 0.02f, {60, 50, 50, 255});
+                for (int s = -1; s <= 1; s += 2) inst::cube({0.02f, 0.03f, s * 0.035f}, 0.02f, 0.07f, 0.02f, {200, 100, 100, 255});
             } else {
                 float flap = sinf(now * 22.f + b.phase) * 0.9f;
-                DrawCube({0, 0, 0}, 0.28f, 0.12f, 0.12f, body);
-                DrawCube({0.17f, 0.03f, 0}, 0.08f, 0.08f, 0.08f, neck);
-                DrawCube({-0.18f, 0, 0}, 0.12f, 0.02f, 0.12f, {80, 82, 92, 255});
+                inst::cube({0, 0, 0}, 0.28f, 0.12f, 0.12f, body);
+                inst::cube({0.17f, 0.03f, 0}, 0.08f, 0.08f, 0.08f, neck);
+                inst::cube({-0.18f, 0, 0}, 0.12f, 0.02f, 0.12f, {80, 82, 92, 255});
                 for (int s = -1; s <= 1; s += 2) {
-                    rlPushMatrix();
-                    rlTranslatef(0, 0.03f, s * 0.05f);
-                    rlRotatef(s * flap * RAD2DEG, 1, 0, 0);
-                    DrawCube({0, 0, s * 0.17f}, 0.17f, 0.015f, 0.32f, wing);
-                    rlPopMatrix();
+                    inst::push();
+                    inst::translate(0, 0.03f, s * 0.05f);
+                    inst::rotate(s * flap * RAD2DEG, 1, 0, 0);
+                    inst::cube({0, 0, s * 0.17f}, 0.17f, 0.015f, 0.32f, wing);
+                    inst::pop();
                 }
             }
         }
-        rlPopMatrix();
+        inst::pop();
     }
 }

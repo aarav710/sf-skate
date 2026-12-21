@@ -158,9 +158,9 @@ struct Traffic {
     // sun shadow casters: cars within rCars of c, people (and their dogs) within rPeds
     void drawCasters(Vector3 c, float rCars, float rPeds) const;
     void drawShadows(Vector3 cam, Texture2D soft, bool cascades) const;
-    void drawTrains(const World& w, Vector3 cam) const;
+    void drawTrains(const World& w, Vector3 cam, float minDist = 0.f, float maxDist = 3000.f) const;
     void drawSignals(const World& w, Vector3 cam) const;   // the lamps of the traffic lights, cycling
-    static void drawTrain(const World& w, float s, int dir, Vector3 cam);
+    static void drawTrain(const World& w, float s, int dir, Vector3 cam, float minDist = 0.f, float maxDist = 3000.f);
     static void startEvade(Ped& p, int kind, Vector2 dir, float dist);   // set a person off on a dodge: dir unit, dist metres
 
 private:

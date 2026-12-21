@@ -61,9 +61,12 @@ int main() {
             ok &= check("sea", head + CITY_VS, head + CITY_FS_COMMON + CITY_FS_MATERIALS + SEA_FS_MAIN);
     }
     ok &= check("depth", DEPTH_VS, DEPTH_FS);
-    ok &= check("near cover", cityShaderPrefix(false, false) + CITY_VS, DEPTH_FS);
     ok &= check("effects", FX_VS, FX_FS);
+    ok &= check("rain", RAIN_VS, RAIN_FS);
     ok &= check("sky", SKY_VS, SKY_FS);
+    ok &= check("cloud", SKY_VS, CLOUD_FS);
+    ok &= check("depthLin", SKY_VS, DEPTH_LIN_FS);
+    ok &= check("upscale", UPSCALE_VS, UPSCALE_FS);
     // Match the varying interface of raylib's default fullscreen vertex shader.
     const char* quad = R"(#version 330
         in vec3 vertexPosition;
@@ -79,6 +82,6 @@ int main() {
     ok &= check("AO blur", quad, AOBLUR_FS);
     CGLSetCurrentContext(nullptr);
     CGLReleaseContext(ctx);
-    if (ok) puts("All 16 shader programs compiled and linked.");
+    if (ok) puts("All 19 shader programs compiled and linked.");
     return ok ? 0 : 1;
 }

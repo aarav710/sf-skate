@@ -320,6 +320,7 @@ struct World {
     bool hasPendingBake() const;
     // slim: position and color only (the far pass)
     void drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly = false);
+    void drawWater(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim);
     void drawWater(const Shader& sh, bool slim);
     bool hasNearWater(Vector3 cam, float rad) const;
     // shadow maps: draw every chunk inside the light's box (lightView space: |x|,|y| < half, -zFar < z < 0).
@@ -573,7 +574,9 @@ struct World {
     bool lombardCollide(Vector3& p, float r, float feetY, float height, Vector2* nrm, float* size, float stepUp, const Vector2* lipAt) const;
     bool lombardSolidAt(Vector3 p) const;
     BigVec<Chunk> chunks;
-    Chunk water{};
+    static constexpr int WATER_GRID = 4;
+    static constexpr int WATER_PARTS = WATER_GRID * WATER_GRID + 4;
+    std::vector<Chunk> waterChunks;
     float waterX0 = 0, waterZ0 = 0, waterBlk = 160.f;
     int waterBx = 0, waterBz = 0;
     std::vector<uint8_t> waterHas;   // 1 if the 160 m block contains bay/ocean water (for near-pass inland culling)
@@ -589,7 +592,7 @@ struct World {
 
     // generation scratch
     std::unordered_map<int, MeshBuilder> builders;
-    MeshBuilder waterB;
+    MeshBuilder waterB[WATER_PARTS];
     std::unordered_map<int, BigVec<LeafSrc>> leafScratch;   // per cell key, as generated
     bool keepFoliageMesh = false;    // also mesh the leaves into the detail layer while generating (headless checks)
     // bake finished regions on worker threads as soon as generation is done with them, and hand them to the GPU

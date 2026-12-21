@@ -58,14 +58,17 @@ inline float boxDist2D(Vector2 c0, Vector2 c1, float x, float z) {
 
 // Tests whether an AABB overlaps a directional shadow cascade box in lightView space.
 inline bool inLightBox(Matrix lightView, float half, float zFar, const Vector3& mn, const Vector3& mx) {
-    Vector3 lo = {1e9f, 1e9f, 1e9f}, hi = {-1e9f, -1e9f, -1e9f};
-    for (int k = 0; k < 8; k++) {
-        Vector3 p = {(k & 1) ? mx.x : mn.x, (k & 2) ? mx.y : mn.y, (k & 4) ? mx.z : mn.z};
-        p = Vector3Transform(p, lightView);
-        lo = Vector3Min(lo, p);
-        hi = Vector3Max(hi, p);
-    }
-    return !(hi.x < -half || lo.x > half || hi.y < -half || lo.y > half || hi.z < -zFar || lo.z > 0);
+    float cx = (mn.x + mx.x) * 0.5f, cy = (mn.y + mx.y) * 0.5f, cz = (mn.z + mx.z) * 0.5f;
+    float ex = (mx.x - mn.x) * 0.5f, ey = (mx.y - mn.y) * 0.5f, ez = (mx.z - mn.z) * 0.5f;
+    float px = lightView.m0 * cx + lightView.m4 * cy + lightView.m8 * cz + lightView.m12;
+    float rx = fabsf(lightView.m0) * ex + fabsf(lightView.m4) * ey + fabsf(lightView.m8) * ez;
+    if (px + rx < -half || px - rx > half) return false;
+    float py = lightView.m1 * cx + lightView.m5 * cy + lightView.m9 * cz + lightView.m13;
+    float ry = fabsf(lightView.m1) * ex + fabsf(lightView.m5) * ey + fabsf(lightView.m9) * ez;
+    if (py + ry < -half || py - ry > half) return false;
+    float pz = lightView.m2 * cx + lightView.m6 * cy + lightView.m10 * cz + lightView.m14;
+    float rz = fabsf(lightView.m2) * ex + fabsf(lightView.m6) * ey + fabsf(lightView.m10) * ez;
+    return !(pz + rz < -zFar || pz - rz > 0.f);
 }
 
 // Tiny fixed-size ring cache for per-shader uniform locations (avoids per-draw glGetUniformLocation).

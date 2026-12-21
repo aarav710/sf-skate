@@ -40,19 +40,19 @@ struct FramePacer {
     double period = 1 / 60.0;
     double next = 0.0;
     double wakeMargin = .00018;
-    int frames = 0;
 
     void updatePeriod() {
         hz = GetMonitorRefreshRate(GetCurrentMonitor());
         if (hz <= 0) hz = 60;
         period = std::max(1L, lround(hz / 60.0)) / (double)hz;
     }
+    bool nativeVSync() const { return !cap60 || (hz <= 65 && IsWindowState(FLAG_VSYNC_HINT)); }
     void waitSlot() {
-        if (++frames % 120 == 0) updatePeriod();
+        if (IsWindowResized()) updatePeriod();
         double now = GetTime();
         // On a 60 Hz display with VSync enabled, swap presentation already paces natively
         // at 60 fps without burning a CPU core in a software spin loop.
-        if (!cap60 || (hz <= 65 && IsWindowState(FLAG_VSYNC_HINT))) { next = now; return; }
+        if (nativeVSync()) { next = now; return; }
         next += period;
         // Keep the display cadence through small overruns. Reset after a
         // stall so the next frame never has to catch up a whole refresh.
@@ -73,6 +73,14 @@ struct FramePacer {
             std::this_thread::yield();
 #endif
         }
+    }
+    void afterSwap() {
+        if (nativeVSync()) return;
+        // Gently phase-lock next to post-swap vblank so 120 Hz ProMotion VSync never beats into 25 ms stutters.
+        double post = GetTime();
+        double drift = post - next;
+        if (fabs(drift) > period * 0.45) next = post;
+        else next += drift * 0.25;
     }
 };
 
@@ -594,7 +602,7 @@ struct App {
 
     void renderFrame(float dt, float now, int sw, int sh, bool running, const Input& in,
                      const VehiclePrompts& vp, const SkitchTarget& skitchHint,
-                     const Sky& lit, Vector3 fogC, Vector3 horizonC, float rainK) {
+                     const Sky& lit, Vector3 fogC, Vector3 horizonC, float rainK, bool captureCache = false) {
         const Camera3D& cam = CAM.cam;
         Vector3 camFwd = CAM.fwd();
         BeginDrawing();
@@ -647,46 +655,18 @@ struct App {
             sl.fogK = immersion;
             sl.marine = marine;
         }
-        // far pass + early-Z sky
+        // Single unbroken msFbo render pass using split depth ranges:
+        // Near opaque writes [0.0, 0.85], Far opaque writes [0.85, 1.0], Sky draws at 1.0.
+        // Hardware early-Z rejects 100% of far geometry & sky behind near geometry with zero
+        // cover prepass and zero mid-pass glClear(GL_DEPTH_BUFFER_BIT) MSAA color store+load.
         R.opaque(true);
-        // Mask pixels that the near opaque city will overwrite. The normal
-        // depth clear between passes discards this mask before near shading.
-        if (!title && !SP.riding && !JS.riding) {
-            rlSetClipPlanes(0.3, 270.0);
-            BeginMode3D(cam);
-            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-            glDepthRange(0.0, 0.0);
-            W.drawPass(cam, 0, 270, R.cover, true, true);
-            glDepthRange(0.0, 1.0);
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            EndMode3D();
-        }
-        rlSetClipPlanes(250.0, 40000.0);
-        BeginMode3D(cam);
-        R.staticNormals(true);
-        W.drawPass(cam, 250, 40000, R.cityFar, true);
-        inst::drawStaticPass(W, cam, 250, 40000, R.cityFar);
-        R.drawSigns(cam, 250.f, 480.f, true);
-        R.opaque(false); W.drawWater(R.seaFar, true); R.opaque(true);
-        R.staticNormals(false);
-        drawMovers(cam, camFwd, now, false);
-        inst::flush(R.cityFar);
-        EndShaderMode();
-        EndMode3D();
-        R.drawSky(sl);
-        R.opaque(true);
-        rlDrawRenderBatchActive();
-        glClear(GL_DEPTH_BUFFER_BIT);
-        // near pass
+        // 1. Near opaque pass [0.0, 0.85]
         rlSetClipPlanes(0.3, 270.0);
+        glDepthRange(0.0, 0.85);
         BeginMode3D(cam);
         R.staticNormals(true);
         W.drawPass(cam, 0, 270, R.city, false);
         inst::drawStaticPass(W, cam, 0, 270, R.city);
-        R.drawSigns(cam, 0.f, 270.f, false);
-        if (W.hasNearWater(cam.position, 270.f)) {
-            R.opaque(false); W.drawWater(R.sea, false); R.opaque(true);
-        }
         R.staticNormals(false);
         drawMovers(cam, camFwd, now, true);
         if (!title && !ride.on && !JS.riding && !SP.riding) P.draw(W);
@@ -705,7 +685,43 @@ struct App {
         }
         inst::flush(R.city);
         EndShaderMode();
-        // translucent FX & contact shadows
+        EndMode3D();
+
+        // 2. Far opaque pass [0.85, 1.0] (hardware early-Z rejected behind near opaque)
+        rlSetClipPlanes(250.0, 40000.0);
+        glDepthRange(0.85, 1.0);
+        BeginMode3D(cam);
+        R.staticNormals(true);
+        W.drawPass(cam, 250, 40000, R.cityFar, true);
+        inst::drawStaticPass(W, cam, 250, 40000, R.cityFar);
+        R.staticNormals(false);
+        drawMovers(cam, camFwd, now, false);
+        inst::flush(R.cityFar);
+        EndShaderMode();
+        EndMode3D();
+
+        // 3. Sky at depth 1.0 (hardware early-Z rejected behind both near and far opaque)
+        glDepthRange(0.0, 1.0);
+        R.drawSky(sl);
+
+        // 4. Far translucent water & signs [0.85, 1.0]
+        rlSetClipPlanes(250.0, 40000.0);
+        glDepthRange(0.85, 1.0);
+        BeginMode3D(cam);
+        R.staticNormals(true);
+        R.opaque(false); W.drawWater(R.seaFar, true);
+        R.drawSigns(cam, 250.f, 480.f, true);
+        EndMode3D();
+
+        // 5. Near translucent water, signs, FX & contact shadows [0.0, 0.85]
+        rlSetClipPlanes(0.3, 270.0);
+        glDepthRange(0.0, 0.85);
+        BeginMode3D(cam);
+        if (W.hasNearWater(cam.position, 270.f)) {
+            R.staticNormals(true);
+            R.opaque(false); W.drawWater(R.sea, false);
+        }
+        R.drawSigns(cam, 0.f, 270.f, false);
         R.opaque(false);
         rlDisableDepthMask();
         R.beginFx(FxMode::Lit);
@@ -727,6 +743,7 @@ struct App {
         rlDrawRenderBatchActive();
         rlEnableDepthMask();
         EndMode3D();
+        glDepthRange(0.0, 1.0);
         {
             Vector3 sunDirV = {Vector3DotProduct(sky.sunDir, sl.right),
                                Vector3DotProduct(sky.sunDir, sl.up),
@@ -755,19 +772,20 @@ struct App {
         }
         g.blur = CAM.updateSpeedBlur(dt, title, paused, running, at.enabled(), P, in);
         R.endScene(g.sunScreen.z > .005f);
-        R.present(g);
+        R.present(g, captureCache);
         HUD.draw(dt, sw, sh, {W, P, T, JS, SP, WX, R, ride, cam.target, skitchHint, tokensGot, preset, pickIdx,
                               vp.nearStation, vp.nearSki, vp.nearPlane, menloStation, title, picker, showHelp,
                               showMap, paused, running, pacer.cap60, tag.active() ? &tag : nullptr});
         if (running || (tag.finished() && !picker)) tag.drawStatus(cam, sw, sh, P);
         // Submit the frame before waiting, then pace presentation itself.
         // EndDrawing samples the clock and polls input after the swap.
-        if (pacer.cap60) {
+        if (!pacer.nativeVSync()) {
             rlDrawRenderBatchActive();
             glFlush();
         }
         pacer.waitSlot();
         EndDrawing();
+        pacer.afterSwap();
     }
 
     void run() {
@@ -949,15 +967,15 @@ struct App {
             look.skyTop = lit.top;
             R.setLook(look);
             R.uploadNightLights(CAM.cam, camFwd, sky.night, title, W, T);
-            bool wasCompacted = W.hfCompacted;
-            W.pumpBackgroundUpload(title ? 0.02 : 0.004);
-            if (!wasCompacted && W.hfCompacted) releaseMallocPages();
+            W.pumpBackgroundUpload(title ? 0.02 : 0.002);
             W.updateRegions(CAM.cam.position, ride.on);
-            auto rooms = W.updateInteriors(CAM.cam.position, 1.5e-3);
-            double leafBudget = std::clamp(.003 - rooms.ms * .001, .0005, .0015);
+            // Skip streaming uploads on Cascade 2 refresh frames to prevent stacked hitches.
+            double roomBudget = R.farDirty ? 0.0 : 1.0e-3;
+            auto rooms = W.updateInteriors(CAM.cam.position, roomBudget);
+            double leafBudget = R.farDirty ? 0.0 : std::clamp(.002 - rooms.ms * .001, .0005, .0015);
             at.onStreamStats(rooms, W.updateFoliage(CAM.cam.position, P.pos, leafBudget));
 
-            renderFrame(dt, now, sw, sh, running, in, vp, skitchHint, lit, fogC, horizonC, rainK);
+            renderFrame(dt, now, sw, sh, running, in, vp, skitchHint, lit, fogC, horizonC, rainK, wantFreeze);
             cSw = sw; cSh = sh; cRw = rw; cRh = rh;
             cPreset = preset; cFog = heavyFog; cRaining = WX.raining;
             cQual = R.quality; cScale = R.scalePercent; cBlur = R.motionBlur; cSharp = R.sharpen;

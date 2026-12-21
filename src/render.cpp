@@ -69,15 +69,13 @@ void Renderer::init(const World& world) {
     citySign = cityShader(false, true);
     citySignFar = cityShader(true, true);
     depth = LoadShaderFromMemory(DEPTH_VS, DEPTH_FS);
-    // Reuse the actual near vertex shader, including wind displacement.
-    cover = LoadShaderFromMemory((cityShaderPrefix(false, false) + CITY_VS).c_str(), DEPTH_FS);
-    coverCamera = GetShaderLocation(cover, "camPos");
-    coverTime = GetShaderLocation(cover, "time");
     fx = LoadShaderFromMemory(FX_VS, FX_FS);
     extract = LoadShaderFromMemory(nullptr, EXTRACT_FS);
     bloomDown = LoadShaderFromMemory(nullptr, BLOOM_DOWN_FS);
     bloomUp = LoadShaderFromMemory(nullptr, BLOOM_UP_FS);
     post = LoadShaderFromMemory(nullptr, POST_FS);
+    upscale = LoadShaderFromMemory(UPSCALE_VS, UPSCALE_FS);
+    locUpscaleTex = GetShaderLocation(upscale, "tex");
     sky = LoadShaderFromMemory(SKY_VS, SKY_FS);
     ssao = LoadShaderFromMemory(nullptr, SSAO_FS);
     aoBlur = LoadShaderFromMemory(nullptr, AOBLUR_FS);
@@ -85,6 +83,8 @@ void Renderer::init(const World& world) {
     skyLattice = buildSkyLattice();
     int skyUnit = 7;
     SetShaderValue(sky, GetShaderLocation(sky, "skyLattice"), &skyUnit, SHADER_UNIFORM_INT);
+    int zeroTex = 0;
+    SetShaderValue(upscale, locUpscaleTex, &zeroTex, SHADER_UNIFORM_INT);
 
     // Cache ALL shader uniform locations once at startup (zero per-frame GetShaderLocation calls)
     auto cacheCity = [](const Shader& s, CityLocs& L) {
@@ -201,8 +201,12 @@ void Renderer::init(const World& world) {
     locPost.aoDepthTex = GetShaderLocation(post, "aoDepthTex");
     locPost.depthTex = GetShaderLocation(post, "depthTex");
 
-    // half-res R16F AO linear depth on unit 6; sign SDF atlas on unit 7; multisampled near-pass depth on unit 8; facade sign char TBO on unit 9
-    int uAoDepth = 6, uAtlas = 7, uDepth = 8, uSign = 9, zero = 0;
+    // 1 B packed height TBO on unit 5; half-res R16F AO linear depth on unit 6; sign SDF atlas on unit 7; multisampled near-pass depth on unit 8; facade sign char TBO on unit 9
+    int uHBuf = 5, uAoDepth = 6, uAtlas = 7, uDepth = 8, uSign = 9, zero = 0;
+    for (const Shader* s : {&city, &cityFar, &sea, &seaFar}) {
+        int loc = GetShaderLocation(*s, "hBuf");
+        if (loc >= 0) SetShaderValue(*s, loc, &uHBuf, SHADER_UNIFORM_INT);
+    }
     SetShaderValue(aoBlur, locAoBlurDepth, &uAoDepth, SHADER_UNIFORM_INT);
     SetShaderValue(post, locPost.aoDepthTex, &uAoDepth, SHADER_UNIFORM_INT);
     SetShaderValue(ssao, locSsaoDepth, &uDepth, SHADER_UNIFORM_INT);
@@ -232,7 +236,6 @@ void Renderer::shutdown() {
     freeTargets();
     freeShadows();
     if (skyVao) { glDeleteVertexArrays(1, &skyVao); skyVao = 0; }
-    UnloadShader(cover);
     if (skyLattice) { glDeleteTextures(1, &skyLattice); skyLattice = 0; }
     if (signVao) { glDeleteVertexArrays(1, &signVao); signVao = 0; }
     if (signQuadVbo) { glDeleteBuffers(1, &signQuadVbo); signQuadVbo = 0; }
@@ -241,7 +244,7 @@ void Renderer::shutdown() {
     if (signCharBuf) { glDeleteBuffers(1, &signCharBuf); signCharBuf = 0; }
     if (signAtlasTex) { glDeleteTextures(1, &signAtlasTex); signAtlasTex = 0; }
     signCells.clear();
-    for (Shader* s : {&city, &cityFar, &sea, &seaFar, &citySign, &citySignFar, &depth, &fx, &extract, &bloomDown, &bloomUp, &post, &sky, &ssao, &aoBlur}) {
+    for (Shader* s : {&city, &cityFar, &sea, &seaFar, &citySign, &citySignFar, &depth, &fx, &extract, &bloomDown, &bloomUp, &post, &upscale, &sky, &ssao, &aoBlur}) {
         if (s->id) UnloadShader(*s);
         *s = {};
     }
@@ -437,8 +440,6 @@ static float goldenCpu(float sunY, float nightK) {
 }
 
 void Renderer::setLook(const Look& L) {
-    SetShaderValue(cover, coverCamera, &L.camPos, SHADER_UNIFORM_VEC3);
-    SetShaderValue(cover, coverTime, &L.time, SHADER_UNIFORM_FLOAT);
     lastNight = L.night;
     float golden = goldenCpu(L.sunDir.y, L.night);
     float misc[4] = {1.f / shSize, L.fogH, golden, L.marine};
@@ -446,6 +447,7 @@ void Renderer::setLook(const Look& L) {
     // into RGBA8 so darks keep smooth precision and highlights keep 2.0-2.6x HDR headroom before tone mapping.
     outScale = hdr ? 1.f : (L.roll > 0.f ? 0.38f : 0.50f);
     Vector3 sunL = sunLin3(L.sunCol);
+    lastSunPeak = std::max({sunL.x, sunL.y, sunL.z});
     Vector3 ambL = ambLin3(L.amb);
     Vector3 fogL = toLin3(L.fog);
     Vector3 skyL = toLin3(L.sky);
@@ -576,7 +578,8 @@ void Renderer::staticNormals(bool on) {
 int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float strength) {
     nCasc = quality == 2 ? 2 : (quality == 1 ? 1 : 0);
     shStrength = strength;
-    if (strength <= 0.01f || sunDir.y < 0.03f) nCasc = 0;
+    // Skip all shadow cascades & PCF when direct light * shadow strength is sub-LSB (e.g. Night Rain).
+    if (strength <= 0.01f || sunDir.y < 0.03f || lastSunPeak * strength < 0.015f) nCasc = 0;
     if (nCasc > 0 && !shadowsActive) {
         shadowsActive = true;
         ensureShadows();
@@ -585,14 +588,42 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
     // light basis (matches MatrixLookAt)
     Vector3 zA = Vector3Normalize(sunDir), xA = Vector3Normalize(Vector3CrossProduct(up, zA)), yA = Vector3CrossProduct(zA, xA);
     Vector3 flat = Vector3Normalize({camFwd.x, 0.f, camFwd.z});
+    // Plan far cascade first so Cascade 1 and Cascade 2 never stack on the same frame.
+    farCasc = nCasc > 0;
+    bool farRefreshed = false;
+    if (farCasc) {
+        const float FH = 1450.f, FD = 2200.f;
+        float tex = 2 * FH / shSize;
+        bool moved = sq(camPos.x - farAt.x) + sq(camPos.z - farAt.z) > 550.f * 550.f;
+        bool turned = Vector3DotProduct(farSun, sunDir) < 0.999999f;
+        farWait++;
+        if (moved || (turned && farWait >= 15) || farAt.x > 1e8f) {
+            farDirty = true;
+            farRefreshed = true;
+            farWait = 0;
+            farAt = {camPos.x + flat.x * 250.f, 0.f, camPos.z + flat.z * 250.f};
+            farSun = sunDir;
+            Vector3 c = farAt;
+            float a = Vector3DotProduct(c, xA), b = Vector3DotProduct(c, yA);
+            c = Vector3Add(c, Vector3Add(Vector3Scale(xA, floorf(a / tex) * tex - a), Vector3Scale(yA, floorf(b / tex) * tex - b)));
+            half[2] = FH;
+            lightView[2] = MatrixLookAt(Vector3Add(c, Vector3Scale(zA, FD)), c, up);
+            shProj[2] = MatrixOrtho(-FH, FH, -FH, FH, 1.0, 2 * FD);
+            lightVP[2] = MatrixMultiply(lightView[2], shProj[2]);
+        }
+    }
     for (int k = 0; k < nCasc; k++) {
         float hf = k == 0 ? (nCasc == 1 ? 90.f : 50.f) : 185.f;
         float ahead = k == 0 ? (nCasc == 1 ? 70.f : 38.f) : 150.f;
         int sz = (k == 1) ? (shSize / 2) : shSize;
         half[k] = hf;
         if (k == 1) {
-            bool jump = sq(camPos.x - casc1At.x) + sq(camPos.z - casc1At.z) > 6.f * 6.f;
-            bool turned = Vector3DotProduct(flat, casc1Fwd) < 0.98f;
+            float d2 = sq(camPos.x - casc1At.x) + sq(camPos.z - casc1At.z);
+            bool bigJump = d2 > 24.f * 24.f;
+            // Defer Cascade 1 by 1 frame when Cascade 2 refreshes (unless teleported / big jump).
+            if (farRefreshed && !bigJump && casc1At.x < 1e8f) { casc1Dirty = false; continue; }
+            bool jump = d2 > 6.f * 6.f;
+            bool turned = Vector3DotProduct(flat, casc1Fwd) < 0.94f;
             bool sunMoved = Vector3DotProduct(sunDir, casc1Sun) < 0.99999f;
             casc1Wait++;
             if (!casc1Dirty && !jump && !turned && !sunMoved && casc1Wait < 2) continue;
@@ -611,30 +642,6 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
         lightView[k] = MatrixLookAt(Vector3Add(c, Vector3Scale(zA, dist)), c, up);
         shProj[k] = MatrixOrtho(-hf, hf, -hf, hf, 1.0, 2 * dist);
         lightVP[k] = MatrixMultiply(lightView[k], shProj[k]);
-    }
-    // the far cascade (Medium and High): a 2.9 km square around the camera with only the static city in it, so it is
-    // drawn again only once the camera has gone 300 m from where it was centred, or the sun has moved. Without it,
-    // whatever lies past the near cascade would turn sunlit.
-    farCasc = nCasc > 0;
-    if (farCasc) {
-        const float FH = 1450.f, FD = 2200.f;
-        float tex = 2 * FH / shSize;
-        bool moved = sq(camPos.x - farAt.x) + sq(camPos.z - farAt.z) > 300.f * 300.f;
-        bool turned = Vector3DotProduct(farSun, sunDir) < 0.999999f;
-        farWait++;
-        if (moved || (turned && farWait >= 15) || farAt.x > 1e8f) {
-            farDirty = true;
-            farWait = 0;
-            farAt = {camPos.x, 0.f, camPos.z};
-            farSun = sunDir;
-            Vector3 c = farAt;
-            float a = Vector3DotProduct(c, xA), b = Vector3DotProduct(c, yA);
-            c = Vector3Add(c, Vector3Add(Vector3Scale(xA, floorf(a / tex) * tex - a), Vector3Scale(yA, floorf(b / tex) * tex - b)));
-            half[2] = FH;
-            lightView[2] = MatrixLookAt(Vector3Add(c, Vector3Scale(zA, FD)), c, up);
-            shProj[2] = MatrixOrtho(-FH, FH, -FH, FH, 1.0, 2 * FD);
-            lightVP[2] = MatrixMultiply(lightView[2], shProj[2]);
-        }
     }
     float info[4] = {(float)nCasc, 2 * half[0] / shSize, 2 * half[1] / (shSize / 2), shStrength};
     float far[4] = {farCasc ? 1.f : 0.f, 2 * half[2] / shSize, 0, 0};
@@ -676,11 +683,6 @@ void Renderer::endCascade() {
     rlSetMatrixModelview(savedMV);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, GetRenderWidth(), GetRenderHeight());
-#ifdef __APPLE__
-    // The same context consumes each shadow map in submission order.
-    // A far refresh used to block on all three cascades in succession.
-    glFlush();
-#endif
 }
 
 // ---------------------------------------------------------------- scene and post
@@ -871,10 +873,19 @@ void Renderer::ambientOcclusion(bool sunShafts) {
     glEnable(GL_BLEND);
 }
 
-void Renderer::present(const Grade& g) {
+void Renderer::present(const Grade& g, bool captureCache) {
     rlDrawRenderBatchActive();
     glDisable(GL_BLEND);
-    BeginTextureMode(postOut);
+    int rw = GetRenderWidth(), rh = GetRenderHeight();
+    bool directFbo0 = (w == rw && h == rh && !captureCache);
+    if (directFbo0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, rw, rh);
+        rlSetMatrixProjection(savedP);
+        rlSetMatrixModelview(savedMV);
+    } else {
+        BeginTextureMode(postOut);
+    }
     BeginShaderMode(post);
     // Grade is uniform across the frame, including during weather transitions.
     auto gainChannel = [](float v) { return powf(std::max(v, .01f), 1.15f); };
@@ -917,10 +928,16 @@ void Renderer::present(const Grade& g) {
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
         glActiveTexture(GL_TEXTURE0);
     }
-    // Run POST_FS at scene resolution (w x h) into postOut, then hardware-upscale to native window.
-    DrawTexturePro(scene.texture, {0, 0, (float)w, -(float)h}, {0, 0, (float)w, (float)h}, {0, 0}, 0, WHITE);
-    EndShaderMode();
-    EndTextureMode();
+    if (directFbo0) {
+        DrawTexturePro(scene.texture, {0, 0, (float)w, -(float)h}, {0, 0, (float)GetScreenWidth(), (float)GetScreenHeight()}, {0, 0}, 0, WHITE);
+        EndShaderMode();
+        postOutValid = false;
+    } else {
+        DrawTexturePro(scene.texture, {0, 0, (float)w, -(float)h}, {0, 0, (float)w, (float)h}, {0, 0}, 0, WHITE);
+        EndShaderMode();
+        EndTextureMode();
+        postOutValid = true;
+    }
     if (quality == 2 && aoDepth.texture.id) {
         glActiveTexture(GL_TEXTURE6);
         glBindTexture(GL_TEXTURE_2D, 0);
@@ -931,15 +948,22 @@ void Renderer::present(const Grade& g) {
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
         glActiveTexture(GL_TEXTURE0);
     }
-    postOutValid = true;
-    int rw = GetRenderWidth(), rh = GetRenderHeight();
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, postOut.id);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    glBlitFramebuffer(0, 0, w, h, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, (w == rw && h == rh) ? GL_NEAREST : GL_LINEAR);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, rw, rh);
-    rlSetMatrixProjection(savedP);
-    rlSetMatrixModelview(savedMV);
+    if (!directFbo0) {
+        // Fuse linear upscale into the same FBO 0 render pass as HUD.draw (eliminates glBlitFramebuffer encoder split).
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, rw, rh);
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(upscale.id);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, postOut.texture.id);
+        glBindVertexArray(skyVao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glUseProgram(0);
+        rlSetMatrixProjection(savedP);
+        rlSetMatrixModelview(savedMV);
+    }
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 }
@@ -948,11 +972,18 @@ void Renderer::presentCached() {
     if (!hasCachedFrame()) return;
     rlDrawRenderBatchActive();
     int rw = GetRenderWidth(), rh = GetRenderHeight();
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, postOut.id);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    glBlitFramebuffer(0, 0, w, h, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, (w == rw && h == rh) ? GL_NEAREST : GL_LINEAR);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, rw, rh);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(upscale.id);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, postOut.texture.id);
+    glBindVertexArray(skyVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glUseProgram(0);
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
 }

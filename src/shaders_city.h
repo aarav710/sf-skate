@@ -49,6 +49,7 @@ layout(location = 14) in vec4 instCol;
 uniform mat4 mvp;
 uniform vec3 camPos;
 uniform float time;
+uniform samplerBuffer hBuf;
 out vec3 vRel;
 out vec4 vCol;
 in vec4 vertexNormal;
@@ -94,8 +95,9 @@ void main() {
             v.xz = (1.0 - abs(v.zx)) * s;
         }
         nrm = normalize(v);
-        isGiven = (vertexTexCoord.x > 0.998);
-        hGnd = isGiven ? 100.0 : vertexTexCoord.x * (255.0 / 40.0);
+        float hRaw = texelFetch(hBuf, gl_VertexID).r;
+        isGiven = (hRaw > 0.998);
+        hGnd = isGiven ? 100.0 : hRaw * (255.0 / 40.0);
     } else {
         vCol = vertexColor;
     }

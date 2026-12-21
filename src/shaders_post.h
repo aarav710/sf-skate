@@ -359,18 +359,21 @@ uniform vec2 texel;           // one full-size texel
 uniform vec4 sunV;            // sunDir in camera view space (xyz), SSCS strength (w: 0 at night/fog/rain)
 layout(location = 0) out vec4 outAO;
 layout(location = 1) out float outDepth;
-float linz(float d) { float z = d * 2.0 - 1.0; return 2.0 * proj.z * proj.w / (proj.w + proj.z - z * (proj.w - proj.z)); }
+const float NEAR_SPLIT = 0.85;
+float linz(float d) { float z = (d * (1.0 / NEAR_SPLIT)) * 2.0 - 1.0; return 2.0 * proj.z * proj.w / (proj.w + proj.z - z * (proj.w - proj.z)); }
 vec3 viewPos(vec2 uv) {
     ivec2 sz = textureSize(depthMS);
     ivec2 p = clamp(ivec2(floor(uv * vec2(sz))), ivec2(0), sz - 1);
     vec2 uvc = (vec2(p) + 0.5) * texel;
-    return vec3((uvc * 2.0 - 1.0) * proj.xy, -1.0) * linz(texelFetch(depthMS, p, 0).r);
+    float dd = texelFetch(depthMS, p, 0).r;
+    return vec3((uvc * 2.0 - 1.0) * proj.xy, -1.0) * (dd >= NEAR_SPLIT - 1e-5 ? 1e4 : linz(dd));
 }
 void main() {
     ivec2 sz = textureSize(depthMS);
     ivec2 p0 = clamp(ivec2(floor(fragTexCoord * vec2(sz))), ivec2(0), sz - 1);
     float d = texelFetch(depthMS, p0, 0).r;
-    // Pack four full-resolution visibility tests in the RGBA8 alpha byte (exact 0..15).
+    // Pack four full-resolution sky visibility tests in the RGBA8 alpha byte (exact 0..15).
+    // With split depth range [0,0.85] near + [0.85,1.0) far, only true open sky has d > 0.9999.
     float mask = 0.0;
     if (makeShaftMask) {
         ivec2 p = ivec2(gl_FragCoord.xy) * 2;
@@ -382,7 +385,7 @@ void main() {
             mask = dot(vec4(greaterThan(depths, vec4(.9999))), vec4(1,2,4,8)) * (1.0 / 255.0);
         }
     }
-    if (d > 0.99999) { outAO = vec4(1.0, 1.0, 1.0, mask); outDepth = 1e4; return; }
+    if (d >= NEAR_SPLIT - 1e-5) { outAO = vec4(1.0, 1.0, 1.0, mask); outDepth = 1e4; return; }
     vec2 uv = (vec2(p0) + 0.5) * texel;
     vec3 P = vec3((uv * 2.0 - 1.0) * proj.xy, -1.0) * linz(d);
     float z = -P.z;
@@ -440,7 +443,7 @@ void main() {
             if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
             ivec2 sp = clamp(ivec2(floor(suv * vec2(sz))), ivec2(0), sz - 1);
             float sd = texelFetch(depthMS, sp, 0).r;
-            if (sd < 0.99999) {
+            if (sd < NEAR_SPLIT - 1e-5) {
                 float dz = (-Q.z) - linz(sd);
                 if (dz > 0.02 && dz < 0.35) {
                     hit = max(hit, (1.0 - frac * 0.55) * smoothstep(0.02, 0.055, dz) * (1.0 - smoothstep(0.22, 0.35, dz)));
@@ -608,8 +611,9 @@ uniform float roll;           // golden hour highlight roll
 uniform float inScale;        // undoes the 8-bit scene's outScale
 out vec4 finalColor;
 
+const float NEAR_SPLIT = 0.85;
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
-float linz(float d) { float z = d * 2.0 - 1.0; return 2.0 * aoInfo.y * aoInfo.z / (aoInfo.z + aoInfo.y - z * (aoInfo.z - aoInfo.y)); }
+float linz(float d) { float z = (d * (1.0 / NEAR_SPLIT)) * 2.0 - 1.0; return 2.0 * aoInfo.y * aoInfo.z / (aoInfo.z + aoInfo.y - z * (aoInfo.z - aoInfo.y)); }
 vec3 decodeIn(vec3 c) { return hdrOn > 0.5 ? max(c, vec3(0.0)) : max(c, vec3(0.0)) * max(c, vec3(0.0)) * inScale; }
 
 // AO + SSCS up to full size: the four nearest half-size values, weighted toward those at this pixel's depth
@@ -617,7 +621,7 @@ vec2 aoAt(vec2 uv) {
     ivec2 dsz = textureSize(depthTex);
     ivec2 dp = clamp(ivec2(floor(uv * vec2(dsz))), ivec2(0), dsz - 1);
     float d = texelFetch(depthTex, dp, 0).r;
-    if (d > 0.99999) return vec2(1.0);
+    if (d >= NEAR_SPLIT - 1e-5) return vec2(1.0);
     float z = linz(d);
     if (z >= 190.0) return vec2(1.0);
     vec2 b = uv / aoTexel - 0.5, f = fract(b);
@@ -763,4 +767,21 @@ void main() {
     c += (ign(gl_FragCoord.xy) - 0.5) / 255.0;
     finalColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 })";
+
+static const char* UPSCALE_VS = R"(#version 330
+out vec2 uv;
+void main() {
+    vec2 p = vec2((gl_VertexID & 1) * 4 - 1, (gl_VertexID & 2) * 2 - 1);
+    uv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+
+static const char* UPSCALE_FS = R"(#version 330
+in vec2 uv;
+uniform sampler2D tex;
+out vec4 finalColor;
+void main() {
+    finalColor = texture(tex, uv);
+})";
+
 

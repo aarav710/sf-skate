@@ -46,9 +46,7 @@ enum class FxMode : int {
 
 struct Renderer {
     Shader sea{}, seaFar{};
-    Shader cover{};
-    int coverCamera = -1, coverTime = -1;
-    Shader city{}, cityFar{}, citySign{}, citySignFar{}, depth{}, fx{}, post{}, extract{}, bloomDown{}, bloomUp{}, sky{}, ssao{}, aoBlur{};
+    Shader city{}, cityFar{}, citySign{}, citySignFar{}, depth{}, fx{}, post{}, upscale{}, extract{}, bloomDown{}, bloomUp{}, sky{}, ssao{}, aoBlur{};
     // 2 high (two shadow cascades + a wide far one, ambient occlusion, HDR), 1 medium (one cascade + the far one), 0 low
     // (no shadows or bloom). 4x MSAA and bloom on all but low.
     int quality = 2;
@@ -131,10 +129,10 @@ struct Renderer {
     void uploadSigns(World& w);
     void drawSigns(const Camera3D& cam, float nearD, float farD, bool farPass);
     void endScene(bool sunShafts);  // resolve, AO, bloom
-    void present(const Grade& g);   // grade scene at scene res into postOut and upscale to screen
+    void present(const Grade& g, bool captureCache = false); // direct FBO 0 at 100%, fused quad upscale <100%
     bool hasCachedFrame() const { return postOutValid && postOut.id != 0; }
     void invalidateCachedFrame() { postOutValid = false; }
-    void presentCached();           // blit last tonemapped frame to screen (zero 3D/shader cost on pause/map/unfocused)
+    void presentCached();           // draw last tonemapped frame to screen (zero 3D/shader cost on pause/map/unfocused)
 
 private:
     struct CityLocs {
@@ -176,9 +174,11 @@ private:
     std::vector<SignCell> signCells;
     unsigned signVao = 0, signQuadVbo = 0, signInstVbo = 0, signCharBuf = 0, signCharTex = 0, signAtlasTex = 0;
     float lastNight = 0.f;
+    float lastSunPeak = 1.f;
     int locExtTexel = -1, locExtHdr = -1, locExtScale = -1;
     int locDownTexel = -1, locDownFirst = -1;
     int locUpTexel = -1, locUpGain = -1;
+    int locUpscaleTex = -1;
     float shStrength = 1;
     Matrix shProj[MAXC]{};
     Vector3 farAt{1e9f, 0, 0}, farSun{};   // where the far cascade was last drawn, and for which sun

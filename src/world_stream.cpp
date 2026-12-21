@@ -21,7 +21,7 @@ struct World::DynPool {
     struct Pending { int slab; uint32_t vOff, vLen, iOff, iLen; };
     struct Batch { GLsync fence; std::vector<Pending> spans; };
     struct Slab {
-        unsigned vao = 0, vboA = 0, vboB = 0, ebo = 0;
+        unsigned vao = 0, vboA = 0, vboB = 0, vboH = 0, hTex = 0, ebo = 0;
         uint32_t capV = 0, capI = 0;
         uint64_t emptySince = 0;
         std::vector<Span> freeV, freeI;
@@ -67,13 +67,15 @@ struct World::DynPool {
     }
 
     static size_t bytes(const Slab& s) {
-        return size_t(s.capV) * (sizeof(QA) + sizeof(QB)) + size_t(s.capI) * sizeof(uint16_t);
+        return size_t(s.capV) * (sizeof(QA) + sizeof(QB) + 1u) + size_t(s.capI) * sizeof(uint16_t);
     }
 
     void destroy(Slab& s) {
         if (s.vao) rlUnloadVertexArray(s.vao);
         if (s.vboA) rlUnloadVertexBuffer(s.vboA);
         if (s.vboB) rlUnloadVertexBuffer(s.vboB);
+        if (s.hTex) glDeleteTextures(1, &s.hTex);
+        if (s.vboH) rlUnloadVertexBuffer(s.vboH);
         if (s.ebo) rlUnloadVertexBuffer(s.ebo);
         reservedBytes -= bytes(s);
         s = {};
@@ -123,10 +125,14 @@ struct World::DynPool {
         glGenBuffers(1, &s.vboB);
         glBindBuffer(GL_COPY_WRITE_BUFFER, s.vboB);
         glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)((size_t)s.capV * sizeof(QB)), nullptr, GL_STATIC_DRAW);
+        glGenBuffers(1, &s.vboH);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, s.vboH);
+        glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)s.capV, nullptr, GL_STATIC_DRAW);
         glGenBuffers(1, &s.ebo);
         glBindBuffer(GL_COPY_WRITE_BUFFER, s.ebo);
         glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)((size_t)s.capI * sizeof(uint16_t)), nullptr, GL_STATIC_DRAW);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        s.hTex = createHeightTbo(s.vboH);
         setupPackedVao(s.vao, s.vboA, s.vboB, s.ebo);
         s.freeV.push_back({0, s.capV});
         s.freeI.push_back({0, s.capI});
@@ -171,6 +177,7 @@ struct World::DynPool {
         s.emptySince = 0;
         copyToBuf(s.vboA, (size_t)vOff * sizeof(QA), bk.a.data(), bk.a.size());
         copyToBuf(s.vboB, (size_t)vOff * sizeof(QB), bk.b.data(), bk.b.size());
+        copyToBuf(s.vboH, (size_t)vOff, bk.h.data(), bk.h.size());
         copyToBuf(s.ebo, (size_t)iOff * sizeof(uint16_t), bk.idx.data(), bk.idx.size());
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 
@@ -182,7 +189,7 @@ struct World::DynPool {
         Chunk ch = bk.ch;
         ch.vertCount = (int)nv;
         ch.vao = s.vao; ch.vaoFar = s.vao;
-        ch.vboA = s.vboA; ch.vboB = s.vboB; ch.ebo = s.ebo;
+        ch.vboA = s.vboA; ch.vboB = s.vboB; ch.vboH = s.vboH; ch.hTex = s.hTex; ch.ebo = s.ebo;
         ch.baseVertex = (int)vOff;
         ch.idxByteOff = (uint32_t)((size_t)iOff * sizeof(uint16_t));
         ch.arena = arenaBase + si;
@@ -583,7 +590,7 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
         double uploadLimit = dist < DETAIL_DIST ? std::max(limit, 1.5e-3) : limit;
         if (st.uploaded && GetTime() - t0 >= uploadLimit) { keep.push_back(std::move(d)); continue; }
         if (!folPool) folPool.reset(new DynPool(131072, 262144, 2000));
-        p.gpuBytes = d.bk.a.size() + d.bk.b.size() + d.bk.idx.size();
+        p.gpuBytes = d.bk.a.size() + d.bk.b.size() + d.bk.h.size() + d.bk.idx.size();
         p.ch = folPool->upload(d.bk);
         p.ch.layer = LAYER_DETAIL;
         p.ch.c0 = c.c0;

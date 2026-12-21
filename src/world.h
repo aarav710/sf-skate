@@ -179,9 +179,10 @@ constexpr float INTERIOR_LOAD = 80.f, INTERIOR_DROP = 95.f;
 // count is the index count; packed chunks store u16x3 steps of org.w (1/128 m = 7.8 mm) from org.xyz
 constexpr int PACKED_LOC = 10;
 struct Chunk {
-    static constexpr size_t PACKED_QA_BYTES = 10;
-    static constexpr size_t PACKED_QB_BYTES = 3;
-    unsigned vao = 0, vaoFar = 0, vboA = 0, vboB = 0, ebo = 0;
+    static constexpr size_t PACKED_QA_BYTES = 8;
+    static constexpr size_t PACKED_QB_BYTES = 4;
+    static constexpr size_t PACKED_H_BYTES = 1;
+    unsigned vao = 0, vaoFar = 0, vboA = 0, vboB = 0, vboH = 0, hTex = 0, ebo = 0;
     int count = 0;
     int vertCount = 0;           // number of unique vertices in this chunk's slice
     int baseVertex = 0;          // base vertex for glDrawElementsBaseVertex inside shared arena

@@ -17,8 +17,8 @@ const char* Renderer::QUALITY_NAMES[3] = {"Low", "Medium", "High"};
 #include "shaders_city.h"
 #include "shaders_post.h"
 
-static Shader cityShader(bool far, bool sign = false, const char* body = CITY_FS_MAIN, bool noShadow = false, bool dayOnly = false) {
-    const auto head = cityShaderPrefix(far, sign, body == SEA_FS_MAIN, noShadow, dayOnly);
+static Shader cityShader(bool far, bool sign = false, const char* body = CITY_FS_MAIN, bool hasNightWet = true, bool hasShadows = true) {
+    const auto head = cityShaderPrefix(far, sign, body == SEA_FS_MAIN, hasNightWet, hasShadows);
     std::string fs = head + CITY_FS_COMMON + CITY_FS_MATERIALS + body;
     return LoadShaderFromMemory((head + CITY_VS).c_str(), fs.c_str());
 }

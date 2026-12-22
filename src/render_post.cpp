@@ -189,6 +189,7 @@ void Renderer::endScene(const Grade* shaftGrade) {
             float aoOn = (quality == 2 && aoA.texture.id) ? 1.f : 0.f;
             Vector4 sunScr = {shaftGrade->sunScreen.x, shaftGrade->sunScreen.y, shaftGrade->sunScreen.z,
                               1.f / (0.52f * shaftGrade->bloom * 1.19f)};
+            BeginShaderMode(sunShaftsSh);
             SetShaderValue(sunShaftsSh, locShaft.sunScreen, &sunScr, SHADER_UNIFORM_VEC4);
             SetShaderValue(sunShaftsSh, locShaft.shaftCol, &shaftGrade->shaftCol, SHADER_UNIFORM_VEC3);
             SetShaderValue(sunShaftsSh, locShaft.hdrOn, &hdrF, SHADER_UNIFORM_FLOAT);
@@ -202,7 +203,6 @@ void Renderer::endScene(const Grade* shaftGrade) {
                 glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
                 glActiveTexture(GL_TEXTURE0);
             }
-            BeginShaderMode(sunShaftsSh);
             DrawTexturePro(scene.texture, {0, 0, (float)scene.texture.width, -(float)scene.texture.height},
                            {0, 0, (float)bloomB.texture.width, (float)bloomB.texture.height}, {0, 0}, 0, WHITE);
             EndShaderMode();

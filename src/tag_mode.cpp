@@ -233,14 +233,14 @@ void TagMode::draw(const World& w) const {
     for (int i = 1; i < count; ++i) bots[i - 1].rider.draw(w, shirts[i - 1], true);
 }
 
-void TagMode::draw(const World& w, Vector3 refPos, Vector3 camFwd, bool shadow, float maxDist) const {
+void TagMode::draw(const World& w, Vector3 refPos, Vector3 camFwd, bool shadow, float maxDist, float minDist) const {
     if (!active()) return;
-    float maxD2 = maxDist * maxDist;
+    float minD2 = minDist * minDist, maxD2 = maxDist * maxDist;
     for (int i = 1; i < count; ++i) {
         const Player& r = bots[i - 1].rider;
         Vector3 d = Vector3Subtract(r.pos, refPos);
-        float d2 = d.x * d.x + d.z * d.z;
-        if (d2 > maxD2) continue;
+        float d2 = Vector3LengthSqr(d);
+        if (d2 > maxD2 || (minDist > 0.f && d2 < minD2)) continue;
         if (!shadow && Vector3DotProduct(d, camFwd) < -3.f) continue;
         r.draw(w, shirts[i - 1], !shadow && d2 < 38.f * 38.f);
     }

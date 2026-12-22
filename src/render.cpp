@@ -619,8 +619,8 @@ void Renderer::setCarLights(const Vector4* headPos, const Vector4* headDir, cons
                 cMinX[i] = std::min(cMinX[i], p.x - rx); cMaxX[i] = std::max(cMaxX[i], p.x + rx);
                 cMinZ[i] = std::min(cMinZ[i], p.z - rx); cMaxZ[i] = std::max(cMaxZ[i], p.z + rx);
             };
-            expand(h, 8.f, 5.f);
-            expand(tip, 15.f, 7.f);
+            expand(h, 11.f, 5.f);
+            expand(tip, 21.f, 7.f);
             expand(t, 10.f, 5.f);
         }
         float invSpanX = 16.f / std::max(bMax.x - bMin.x, 1e-3f);
@@ -709,7 +709,11 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
             float d2 = sq(camPos.x - casc1At.x) + sq(camPos.z - casc1At.z);
             bool bigJump = d2 > 24.f * 24.f;
             // Defer Cascade 1 by 1 frame when Cascade 2 refreshes (unless teleported / big jump).
-            if (farRefreshed && !bigJump && casc1At.x < 1e8f) { casc1Dirty = false; continue; }
+            if (farRefreshed && !bigJump && casc1At.x < 1e8f) {
+                casc1Dirty = false;
+                casc1Wait = std::max(casc1Wait, 1);
+                continue;
+            }
             bool jump = d2 > 6.f * 6.f;
             bool turned = Vector3DotProduct(flat, casc1Fwd) < 0.94f;
             bool sunMoved = Vector3DotProduct(sunDir, casc1Sun) < 0.99999f;

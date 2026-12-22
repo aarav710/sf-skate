@@ -438,7 +438,12 @@ void World::buildMenlo() {
             m.prism({tx, ty + 2.0f, tz}, 6, 0.4f, 2.2f, 1.4f, col(72, 124, 58), col(72, 124, 58), r.f(), false);
             m.prism({tx, ty + 3.4f, tz}, 6, 2.2f, 0.3f, 1.8f, col(80, 132, 62), col(72, 124, 58), r.f(), true);
         }
-        for (float x = 3320; x < 3580; x += 10) m.box({x, y + 13, 9278}, {x + 0.2f, y + 14.2f, 9502}, col(200, 200, 200, M_METAL)); // roof railings
+        // perimeter roof railings along the edges of the [3300..3590] x [9280..9500] rooftop park
+        Color railC = col(200, 200, 200, M_METAL);
+        m.box({3300, y + 13, 9280}, {3590, y + 14.2f, 9280.25f}, railC);
+        m.box({3300, y + 13, 9499.75f}, {3590, y + 14.2f, 9500}, railC);
+        m.box({3300, y + 13, 9280}, {3300.25f, y + 14.2f, 9500}, railC);
+        m.box({3589.75f, y + 13, 9280}, {3590, y + 14.2f, 9500}, railC);
         static const Color POND[] = {col(170, 96, 84, M_WATER), col(118, 140, 96, M_WATER), col(196, 160, 120, M_WATER), col(92, 132, 150, M_WATER)};
         // each pond sits in a basin dug into the marsh (rawHeight), so the whole rectangle is below its water surface;
         // the sheet reaches over the bank, where its edge is hidden

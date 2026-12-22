@@ -37,7 +37,7 @@ struct TagMode {
     void update(float dt, World& w, Player& human, float wet, Traffic* traffic, Bot* autoPilot = nullptr);
     void resolveTags(float dt, const World& w, Player& human);
     void draw(const World& w) const;
-    void draw(const World& w, Vector3 refPos, Vector3 camFwd, bool shadow = false, float maxDist = 260.f) const;
+    void draw(const World& w, Vector3 refPos, Vector3 camFwd, bool shadow = false, float maxDist = 260.f, float minDist = 0.f) const;
     void drawStatus(Camera3D cam, int width, int height, const Player& human) const;
 
 private:

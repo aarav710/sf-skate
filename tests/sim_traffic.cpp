@@ -495,6 +495,38 @@ void testTraffic() {
         snprintf(b, sizeof b, "%d of %d vehicles pulling away lost their rider%s%s", bad, moved, det.empty() ? "" : ": ", det.c_str());
         check(bad == 0 && moved >= 6, "A moving vehicle carries a skater on its roof", b);
     }
+    {   // on a steep cross-slope, the rolled side of a roof is still a roof, not a side collision
+        Traffic T;
+        Car bus{};
+        bus.type = CT_BUS; bus.placed = true; bus.speed = 6.f;
+        bus.pos = {0.f, 10.f, 0.f}; bus.yaw = 0.f; bus.pitch = 0.f; bus.roll = 0.30f;
+        T.cars.push_back(bus);
+        const CarModel& m = carModel(CT_BUS);
+        float lz = m.halfWid * 0.8f;   // low side when roll > 0 (rSlope = -tan(roll))
+        float rSlope = -tanf(bus.roll);
+        float roofH = bus.pos.y + (m.height - 0.1f) * cosf(bus.roll) + lz * rSlope;
+        Player p;
+        p.spawn({0.f, roofH + 0.02f, lz}, 0.f);
+        p.speed = 0.f;
+        T.interact(p);
+        bool lowSideOk = p.state != Player::BAIL;
+        // Also verify Traffic::update recognizes the rider on the rolled low side as onRoof (no braking)
+        T.cars[0].maxSpeed = 6.f;
+        T.cars[0].speed = 6.f;
+        T.cars[0].stopT = 0.f;
+        T.cars[0].mode = 0;
+        T.cars[0].g = &W.sf;
+        T.cars[0].i = 1; T.cars[0].j = 1; T.cars[0].d = 0;
+        T.cars[0].nd = -1; T.cars[0].pd = -1;
+        T.cars[0].t = 0.5f;
+        T.cars[0].fwdX = 1.f; T.cars[0].fwdZ = 0.f;
+        p.pos = {1.0f, roofH + 0.02f, lz};   // ahead of center (along > 0), on rolled low side
+        float preSpd = T.cars[0].speed;
+        T.update(0.1f, W, p);
+        bool noBrakeOnRoof = T.cars[0].speed >= preSpd - 0.1f;
+        snprintf(b, sizeof b, "low-side roofH=%.2f baseY=%.2f state=%d noBrake=%d spd=%.2f", roofH, bus.pos.y + (m.height - 0.1f) * cosf(bus.roll), (int)p.state, (int)noBrakeOnRoof, T.cars[0].speed);
+        check(lowSideOk && noBrakeOnRoof, "Rolled vehicle roof low side stays rideable without braking", b);
+    }
     {   // the "SFO Airport" label covers the airport fill, and not the East Bay shore and hills beyond it
         int wrong = 0, land = 0, missed = 0, fill = 0;
         for (float x = AX0 + 10; x < WX1; x += 40)

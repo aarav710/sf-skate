@@ -394,11 +394,14 @@ void Traffic::updateCars(float dt, World& w, const Player& pl) {
         Vector2 f = {c.fwdX, c.fwdZ};
         if (c.placed && distP2 < 1600.f) {
             float rx = pp.x - c.pos.x, rz = pp.z - c.pos.z;
-            float along = rx * f.x + rz * f.y, lat = fabsf(-rx * f.y + rz * f.x);
+            float along = rx * f.x + rz * f.y, latS = -rx * f.y + rz * f.x, lat = fabsf(latS);
             const CarModel& cm = carModel(c.type);
             float look = 6 + c.speed * 0.9f + cm.halfLen;
-            bool onRoof = fabsf(along) <= cm.halfLen && lat <= cm.halfWid && pp.y > c.pos.y + cm.height - 0.6f;
-            if (along > 0 && along < look && lat < 2.3f && fabsf(pp.y - c.pos.y) < 3 && !onRoof) {
+            VehicleTop roof = roofAt(c.type, c.pos, c.yaw, c.pitch, c.roll);
+            float roofH = roof.y + clampf(along, -roof.halfLen, roof.halfLen) * roof.slope
+                                 + clampf(latS, -roof.halfWid, roof.halfWid) * roof.rSlope;
+            bool onRoof = fabsf(along) <= cm.halfLen && lat <= cm.halfWid && pp.y > roofH - 0.5f;
+            if (along > 0 && along < look && lat < 2.3f && fabsf(pp.y - c.pos.y) < std::max(3.f, cm.height) && !onRoof) {
                 target = 0;
                 if (c.honkCD <= 0 && c.speed > 3 && along < 14) { evHonk = true; c.honkCD = 4; }
             }

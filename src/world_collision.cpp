@@ -395,14 +395,15 @@ bool World::rayBlocked2D(Vector3 from, Vector3 to, float r, float feetY, float h
     int bj0 = std::max((int)floorf((minZ - PG_Z0) / PG_CELL), 0);
     int bj1 = std::min((int)floorf((maxZ - PG_Z0) / PG_CELL), pgH - 1);
     if (bi0 > bi1 || bj0 > bj1) return false;
-    // Fast path for short segments spanning <= 4 cells
-    if ((bi1 - bi0 + 1) * (bj1 - bj0 + 1) <= 4) {
+    float rCell = r / PG_CELL;
+    // Fast path for short segments spanning <= 4 cells (or radius large enough to cross multiple borders)
+    if ((bi1 - bi0 + 1) * (bj1 - bj0 + 1) <= 4 || rCell >= 0.5f) {
         for (int j = bj0; j <= bj1; j++)
             for (int i = bi0; i <= bi1; i++)
                 if (testCell(i, j)) return true;
         return false;
     }
-    // 2D Amanatides-Woo DDA along the ray (plus 1-cell border margin when within radius r of a grid line)
+    // 2D Amanatides-Woo DDA along the ray (plus 1-cell border margin when within radius r of a grid line or corner)
     float fx = (ax - PG_X0) / PG_CELL, fz = (az - PG_Z0) / PG_CELL;
     int ci = (int)floorf(fx), cj = (int)floorf(fz);
     int endI = (int)floorf((to.x - PG_X0) / PG_CELL), endJ = (int)floorf((to.z - PG_Z0) / PG_CELL);
@@ -414,14 +415,14 @@ bool World::rayBlocked2D(Vector3 from, Vector3 to, float r, float feetY, float h
     float nextZ = PG_Z0 + (cj + (stepJ > 0 ? 1 : 0)) * PG_CELL;
     float tMaxX = stepI ? (nextX - ax) / dx : 1e30f;
     float tMaxZ = stepJ ? (nextZ - az) / dz : 1e30f;
-    float rCell = r / PG_CELL;
     auto checkNearBorders = [&](int i, int j, float tx, float tz) -> bool {
         if (testCell(i, j)) return true;
         float lx = (tx - PG_X0) / PG_CELL - i, lz = (tz - PG_Z0) / PG_CELL - j;
-        if (lx < rCell && testCell(i - 1, j)) return true;
-        if (lx > 1.f - rCell && testCell(i + 1, j)) return true;
-        if (lz < rCell && testCell(i, j - 1)) return true;
-        if (lz > 1.f - rCell && testCell(i, j + 1)) return true;
+        int ox = lx < rCell ? -1 : (lx > 1.f - rCell ? 1 : 0);
+        int oz = lz < rCell ? -1 : (lz > 1.f - rCell ? 1 : 0);
+        if (ox && testCell(i + ox, j)) return true;
+        if (oz && testCell(i, j + oz)) return true;
+        if (ox && oz && testCell(i + ox, j + oz)) return true;
         return false;
     };
     if (checkNearBorders(ci, cj, ax, az)) return true;
@@ -625,8 +626,12 @@ bool World::onBridge(float x, float z) const {
 }
 
 const Pond* World::pondAt(float x, float z, float y) const {
-    for (auto& pd : ponds)
-        if (x > pd.x0 && x < pd.x1 && z > pd.z0 && z < pd.z1 && y < terrain(x, z) + 0.2f) return &pd;
+    for (auto& pd : ponds) {
+        if (x > pd.x0 && x < pd.x1 && z > pd.z0 && z < pd.z1) {
+            float surf = std::isfinite(pd.y) ? pd.y : terrain(x, z);
+            if (y < surf + 0.2f) return &pd;
+        }
+    }
     return nullptr;
 }
 

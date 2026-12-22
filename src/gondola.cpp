@@ -256,7 +256,7 @@ void Gondolas::draw(const World& w, const Vector3& cam, float minDist, float max
         bool out = c.u < g.len;
         float s = out ? c.u : 2 * g.len - c.u;
         Vector3 t, p = pathAt(g, s, &t);
-        float d2 = sq(p.x - cam.x) + sq(p.z - cam.z);
+        float d2 = Vector3DistanceSqr(p, cam);
         if (d2 > max2 || (minDist > 0.f && d2 < min2)) continue;
         // which cable: out on the right of the direction of travel, back on the other, swinging round at each end
         float lat = CABLE_GAP * (out ? 1.f : -1.f);

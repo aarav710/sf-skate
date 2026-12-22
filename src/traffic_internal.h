@@ -19,3 +19,4 @@ Vector2 cornerPos(Vector2 v, Vector2 din, Vector2 dout, float off, float u, floa
 Vector2 pathLane(const Path& P, float s, float off, Vector2* tan);
 int pickGridDir(const Grid& g, int i, int j, int d, RNG& r);
 void colorPed(Ped& p, RNG& r);
+VehicleTop roofAt(int type, Vector3 pos, float yaw, float pitch, float roll);

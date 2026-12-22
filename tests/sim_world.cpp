@@ -456,7 +456,7 @@ void testWorld() {
             // must be hidden under the bank
             float e = std::string(pd.kind) == "lagoon" ? 10.f : POND_SHEET;
             int edge = 0;
-            if (low > 0.5f)
+            if (low > 0.5f && std::string(pd.kind) != "fountain")
                 for (float s = 0; s <= 1.0001f; s += 0.01f) {
                     float xs[] = {lerpf(pd.x0 - e, pd.x1 + e, s), pd.x1 + e, lerpf(pd.x0 - e, pd.x1 + e, s), pd.x0 - e};
                     float zs[] = {pd.z0 - e, lerpf(pd.z0 - e, pd.z1 + e, s), pd.z1 + e, lerpf(pd.z0 - e, pd.z1 + e, s)};
@@ -813,5 +813,35 @@ void testWorld() {
         }
         snprintf(b, sizeof b, "Coit hill: %d of %d inside; city lamps/trees: %d of %d inside", coitBad, coit, cityBad, city);
         check(coitBad == 0 && city > 1000 && cityBad == 0, "no street furniture inside buildings", b);
+    }
+    {   // rayBlocked2D must check diagonal corner cells when a capsule passes within radius r of a grid corner
+        World tw;
+        tw.pgW = 10; tw.pgH = 10;
+        tw.pgrid.init(100);
+        float cx = World::PG_X0 + 5 * World::PG_CELL;
+        float cz = World::PG_Z0 + 5 * World::PG_CELL;
+        Platform blk{cx + 0.05f, cx + 2.0f, cz + 0.05f, cz + 2.0f, 5.f, 5.f, 0.f, 0, PK_BUILDING};
+        tw.plats.push_back(blk);
+        tw.pgrid.push(5 * tw.pgW + 5, 0);   // lives only in diagonal cell (5, 5)
+        tw.pgrid.finalize();
+        // Diagonal ray spans >4 cells through (4,5) -> (4,4) -> (5,4), never entering (5,5),
+        // yet passing within r=0.5 of (cx + 0.05, cz + 0.05) at the (4,4)/(5,5) corner.
+        Vector3 from{cx - 48.1f, 0.f, cz + 47.9f};
+        Vector3 to{cx + 47.9f, 0.f, cz - 48.1f};
+        bool hitCorner = tw.rayBlocked2D(from, to, 0.5f, 0.f, 1.7f);
+        bool missFar = tw.rayBlocked2D({from.x - 2.f, 0.f, from.z - 2.f}, {to.x - 2.f, 0.f, to.z - 2.f}, 0.5f, 0.f, 1.7f);
+        snprintf(b, sizeof b, "hitCorner=%d missFar=%d", (int)hitCorner, (int)missFar);
+        check(hitCorner && !missFar, "rayBlocked2D checks diagonal corner cells", b);
+    }
+    {   // pondAt must compare against recorded water surface y instead of the deeper dug basin bed
+        World tw;
+        float cx = 0.f, cz = 0.f;
+        float bed = tw.terrain(cx, cz);   // ~0 on empty world
+        float surf = bed + 1.5f;
+        tw.ponds.push_back({-10.f, -10.f, 10.f, 10.f, "lake", surf});
+        bool hitAtSurf = tw.pondAt(cx, cz, surf - 0.1f) != nullptr;
+        bool missAbove = tw.pondAt(cx, cz, surf + 0.5f) == nullptr;
+        snprintf(b, sizeof b, "bed=%.2f surf=%.2f hitAtSurf=%d missAbove=%d", bed, surf, (int)hitAtSurf, (int)missAbove);
+        check(hitAtSurf && missAbove, "pondAt uses recorded water surface height", b);
     }
 }

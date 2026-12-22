@@ -131,7 +131,8 @@ struct Ambience {
             if (barkOn > 0) {
                 barkOn -= dt;
                 barkPh += (barkF * (1.f + 0.06f * sinf(tf * 70.f))) * dt;
-                float saw = 2.f * (barkPh - floorf(barkPh)) - 1.f;
+                barkPh -= floorf(barkPh);
+                float saw = 2.f * barkPh - 1.f;
                 bp1 += 0.25f * (saw + w * 0.3f - bp1 - 0.6f * bp2);   // a crude resonant formant
                 bp2 += 0.25f * bp1;
                 float env = std::min(1.f, barkOn * 30.f) * std::min(1.f, (barkLen - barkOn) * 25.f);
@@ -669,8 +670,8 @@ void AmbienceDriver::update(float dt, bool title, bool onTrain, Vector3 ear, flo
     Sfx::Ambience am;
     am.traffic = clampf(traffic / 3.5f, 0, 0.8f) * muffle * quiet;
     am.waves = waterK * 0.9f * muffle * quiet;
-    am.sealions = seal * quiet;
-    am.windHigh = high * 0.8f * quiet;
+    am.sealions = seal * muffle * quiet;
+    am.windHigh = high * 0.8f * muffle * quiet;
     am.music = music * 0.8f * muffle * quiet;
     am.rain = wx.rain * (inside ? 0.4f : 0.85f) * quiet;
     am.chatter = clampf(talk / 2.5f, 0, 0.9f) * muffle * quiet;
@@ -683,7 +684,7 @@ void AmbienceDriver::update(float dt, bool title, bool onTrain, Vector3 ear, flo
         gullT = 2.5f + GetRandomValue(0, 60) / 10.f;
         for (const auto& b : bi.birds)
             if (b.gull && Vector3Distance(b.pos, ear) < 90.f) {
-                sfx.play(sfx.gull, clampf(1.1f - Vector3Distance(b.pos, ear) / 90.f, 0.15f, 0.7f) * quiet,
+                sfx.play(sfx.gull, clampf(1.1f - Vector3Distance(b.pos, ear) / 90.f, 0.15f, 0.7f) * muffle * quiet,
                          0.9f + GetRandomValue(0, 25) / 100.f);
                 break;
             }

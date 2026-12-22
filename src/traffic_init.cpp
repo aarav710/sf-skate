@@ -309,7 +309,7 @@ void Traffic::init(World& w) {
             p.pos = st.pos; p.from = {st.pos.x, st.pos.z}; p.yaw = st.yaw;
             colorPed(p, sr);
             float c = sr.f();
-            p.carry = c < 0.6f ? CARRY_LAPTOP : c < 0.85f ? CARRY_PHONE : (p.carry == CARRY_PHONE ? CARRY_NONE : p.carry);
+            p.carry = c < 0.6f ? (int)CARRY_LAPTOP : c < 0.85f ? (int)CARRY_PHONE : (p.carry == CARRY_PHONE ? (int)CARRY_NONE : p.carry);
             peds.push_back(p);
         }
     }

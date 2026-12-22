@@ -29,8 +29,9 @@ struct JetSkis {
         if (!riding) return;
         if (leaveHere && cur >= 0 && cur < (int)skis.size()) skis[cur].pos = at;
         riding = false; cur = -1; speed = 0;
+        spray.clear(); wake.samples.clear();
     }
     void update(float dt, const Input& in, bool boost, Player& p, const World& w);
-    void draw(float now, const Vector3& cam, float maxDist = 450.f) const;   // moored skis and the one being ridden, in the lit pass
+    void draw(float now, const Vector3& cam, float maxDist = 450.f, float minDist = 0.f) const;   // moored skis and the one being ridden, in the lit pass
     void drawFx(const Vector3& cam) const;            // spray and wake foam, blended
 };

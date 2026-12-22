@@ -146,7 +146,7 @@ void Hud::unload() {
 }
 
 void Hud::drawMinimap(int x, int y, int size, const World& w, const Player& p, const Traffic& t, const TagMode* tag) const {
-    float span = tag ? TagMode::radius * 2.22f : 900.f; // meters across
+    float span = tag ? TagMode::radius * 2.52f : 900.f; // meters across
     const MapView& mv = curMap();
     Vector3 c = mapFocus;
     if (tag) c = {tag->center.x, 0, tag->center.y};
@@ -195,7 +195,7 @@ void Hud::drawMinimap(int x, int y, int size, const World& w, const Player& p, c
                         p.state == Player::AIR ? atan2f(p.vel.z, p.vel.x) : p.yaw, 9, {230, 40, 40, 255});
     }
     DrawRectangleLines(x - 1, y - 1, size + 2, size + 2, {255, 255, 255, 120});
-    textShadow("N", x + size / 2 - 5, y + 4, 18, WHITE);
+    textShadow("N", x + size / 2 - MeasureText("N", 16) / 2, y + 3, 16, WHITE);
 }
 
 void Hud::drawBigMap(int sw, int sh, const World& w, const Player& p) const {
@@ -326,14 +326,15 @@ void Hud::drawPicker(int sw, int sh, const HudParams& hp) const {
 
 void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
     const char* skateLines[] = {
-        "CONTROLS", "W / Up      push", "S / Down    brake  (+ A/D powerslide)", "Ctrl / X    powerslide / speed-check",
-        "A D         steer / spin / balance", "Shift       tuck (go faster)", "Space       ollie / jump / skitch launch",
-        "J  K  L     kickflip, heelflip, shove-it", "I (hold)    grab", "E           skitch cars / train / jetski",
-        "Land on rails & ledges to grind", "Right mouse  look around", "Wheel       zoom    C  camera",
-        "Tab  landmark    Q  street tag", "M  map   1-0  teleport   T/F1-F3  time",
-        "F fog  G rain  R reset  P pause", TextFormat("V  graphics: %s   U  scale: %d%%", Renderer::QUALITY_NAMES[hp.r.quality], hp.r.scalePercent),
-        TextFormat("B  blur: %s   N  sharpen: %s", hp.r.motionBlur ? "On" : "Off", Renderer::SHARP_NAMES[hp.r.sharpen]),
-        TextFormat("Y  frame rate: %s", hp.cap60 ? "60" : "Max"), "H  hide this help"};
+        "CONTROLS", "W / Up|push", "S / Down|brake (+ A/D powerslide)", "Ctrl / X|powerslide / speed-check",
+        "A / D|steer / spin / balance", "Shift|tuck (go faster)", "Space|ollie / jump / skitch launch",
+        "J / K / L|kickflip, heelflip, shove-it", "I (hold)|grab", "E|skitch / train / jetski / plane",
+        "Land on rails & ledges to grind", "Right mouse|look around", "Wheel / C|zoom / camera",
+        "Tab / Q|landmark / street tag", "M / 1-0|map / teleport", "T / F1-F3|time of day",
+        "F / G / R / P|fog / rain / reset / pause",
+        TextFormat("V / U|graphics: %s / %d%%", Renderer::QUALITY_NAMES[hp.r.quality], hp.r.scalePercent),
+        TextFormat("B / N|blur: %s / sharp: %s", hp.r.motionBlur ? "On" : "Off", Renderer::SHARP_NAMES[hp.r.sharpen]),
+        TextFormat("Y / H|fps cap: %s / hide help", hp.cap60 ? "60" : "Max")};
     const char* skiLines[] = {"JET SKI", "W|go", "S|brake", "A D|steer", "Shift|boost", "E|hop off at the shore",
                               "Right mouse|look around", "H|hide controls"};
     const char* planeLines[] = {"SEAPLANE", "W / S|throttle (S also brakes on land)", "A D|steer or roll in flight",
@@ -353,6 +354,7 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
         if (bar) key.assign(l, bar - l);
         return bar ? bar + 1 : nullptr;
     };
+    const int headGap = 6;
     int mode = hp.tag ? 3 : hp.js.riding ? 1 : hp.sp.riding ? 2 : 0;
     struct HelpLayoutCache {
         int sw = -1, sh = -1, mode = -1, quality = -1, scale = -1, sharpen = -1;
@@ -376,7 +378,7 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
             }
             return w + 28;
         };
-        auto panelH = [&](int fs) { return 10 + n * (fs + 4) + 8; };
+        auto panelH = [&](int fs) { return 10 + n * (fs + 4) + headGap + 8; };
         int fs = 18, kc = keyCol(fs), hw = panelW(fs, kc);
         while (fs > 10 && (panelH(fs) > sh - 40 - 270 || hw > sw - 32)) {
             fs--; kc = keyCol(fs); hw = panelW(fs, kc);
@@ -392,7 +394,7 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
     DrawRectangle(hx, hy, hw, hh, {0, 0, 0, 140});
     std::string k;
     for (int i = 0; i < n; i++) {
-        int y = hy + 10 + i * (fs + 4);
+        int y = hy + 10 + i * (fs + 4) + (i > 0 ? headGap : 0);
         const char* act = i ? split(lines[i], k) : nullptr;
         if (act) {
             DrawText(k.c_str(), hx + 14, y, fs, {200, 210, 225, 255});
@@ -424,6 +426,7 @@ void Hud::drawCaltrainBanner(int sw, const HudParams& hp) const {
 void Hud::draw(float dt, int sw, int sh, const HudParams& hp) {
     if (hp.picker) { drawPicker(sw, sh, hp); return; }
     if (hp.title) return;
+    if (hp.tag && hp.tag->finished()) return;
 
     const Player& p = hp.p;
     float spd = p.hspeed();
@@ -487,8 +490,6 @@ void Hud::draw(float dt, int sw, int sh, const HudParams& hp) {
         else if (hp.js.riding || hp.sp.riding)
             textShadow("H  show controls", sw - MeasureText("H  show controls", 18) - 24, 270, 18, {220, 225, 235, 220});
     }
-    if (hp.nearSki >= 0) promptBar("Press E to ride the jet ski", sw, sh - 230, 22, {20, 110, 170, 220}, WHITE);
-    if (hp.nearPlane >= 0) promptBar("Press E to fly the seaplane", sw, sh - 230, 22, {200, 140, 30, 230}, WHITE);
     if (hp.sp.riding) {
         int bx = 16, by = sh - 200;
         DrawRectangle(bx, by, 300, 96, {0, 0, 0, 130});
@@ -503,6 +504,10 @@ void Hud::draw(float dt, int sw, int sh, const HudParams& hp) {
     if (hp.nearStation >= 0 && !hp.ride.on) {
         const char* to = hp.nearStation == hp.menloStation ? "San Francisco (4th & King)" : "Menlo Park";
         promptBar(TextFormat("Press E to ride Caltrain to %s", to), sw, sh - 230, 22, {200, 30, 40, 220}, WHITE);
+    } else if (hp.nearSki >= 0) {
+        promptBar("Press E to ride the jet ski", sw, sh - 230, 22, {20, 110, 170, 220}, WHITE);
+    } else if (hp.nearPlane >= 0) {
+        promptBar("Press E to fly the seaplane", sw, sh - 230, 22, {200, 140, 30, 230}, WHITE);
     } else if (hp.running && p.state == Player::RIDE && hp.skitchHint.valid()) {
         const char* lbl = (hp.skitchHint.label && hp.skitchHint.label[0]) ? hp.skitchHint.label : "Vehicle";
         promptBar(TextFormat("Press E to skitch %s", lbl), sw, sh - 230, 22, {215, 95, 35, 225}, WHITE);

@@ -84,8 +84,8 @@ void World::buildSkateSpots() {
         // Vaillancourt Fountain
         // a raised basin: a stone rim around the splash rectangle with the water drawn above the plaza, so the
         // visible pool is exactly where the game counts water (you splash only after clearing the rim)
-        ponds.push_back({1236, -312, 1253, -296, "fountain"});
         float fy = terrain(1244.5f, -304), wy = fy + 0.4f;
+        ponds.push_back({1236, -312, 1253, -296, "fountain", wy});
         Color rim = col(150, 146, 142);
         addLedge(1235, -313, 1254, -312, 0.7f, rim);   // north and south sides, then west and east
         addLedge(1235, -296, 1254, -295, 0.7f, rim);

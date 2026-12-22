@@ -492,11 +492,13 @@ void main() {
     float hx = float(h & 1023u) * (BOX / 1024.0);
     float hz = float((h >> 10u) & 1023u) * (BOX / 1024.0);
     float hy = float((h >> 20u) & 1023u) * (1.0 / 1024.0);
-    float x = hx + BOX * floor((camPos.x - hx) / BOX + 0.5);
-    float z = hz + BOX * floor((camPos.z - hz) / BOX + 0.5);
     float fall = mod(rainParams.x * SPEED * (0.9 + 0.2 * hy) + hy * H, H);
+    float wx = hx + wind.x * (H - fall);
+    float wz = hz + wind.z * (H - fall);
+    float x = wx + BOX * floor((camPos.x - wx) / BOX + 0.5);
+    float z = wz + BOX * floor((camPos.z - wz) / BOX + 0.5);
     float y = camPos.y + H * 0.5 - fall;
-    vec3 p = vec3(x + wind.x * (H - fall), y, z + wind.z * (H - fall));
+    vec3 p = vec3(x, y, z);
     vec3 d = p - camPos;
     float dd = dot(d, d);
     if (dot(d, camFwd) < 0.5 || dd > 484.0) {

@@ -586,4 +586,23 @@ void testVehicles() {
         snprintf(det, sizeof det, "orthonormal %d, matches cam.up within %.4f, inverted up.y %.2f", ok, worst, up.y);
         check(ok && worst < 1e-3f && inv, "sky basis follows the rolled camera up", det);
     }
+    // releasing Shift during land pushback decelerates smoothly instead of snapping negative speed straight to 0
+    {
+        Seaplanes sp;
+        Seaplanes::Moor m{};
+        m.pos = {1520.f, AIRPORT_Y, 2200.f};
+        m.yaw = 0.f; m.onLand = true;
+        sp.moored.push_back(m);
+        Player p;
+        sp.mount(0, p);
+        sp.speed = -2.5f;
+        sp.throttle = 0.f;
+        Input in{};
+        in.brake = true;
+        sp.update(0.05f, in, false, false, p, W);
+        bool smooth = sp.speed < -0.5f && sp.speed > -2.5f;
+        char det[128];
+        snprintf(det, sizeof det, "after 0.05s release speed=%.2f (from -2.50)", sp.speed);
+        check(smooth, "Seaplane pushback release decelerates smoothly", det);
+    }
 }

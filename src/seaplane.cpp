@@ -279,6 +279,10 @@ void Seaplanes::update(float dt, const Input& in, bool climb, bool dive, Player&
     if (onLand && dive && in.brake && !in.push && speed <= 0.f) {
         throttle = 0;
         speed = std::max(-3.f, speed - 4.f * dt);
+    } else if (onLand && speed < 0.f) {
+        // Decelerate smoothly out of reverse instead of snapping straight to zero.
+        float decel = thrust + (in.brake ? 9.f : 4.5f);
+        speed = std::min(0.f, speed + decel * dt);
     } else {
         float slope = grounded() ? sinf(pitch) : dir.y;
         if (onLand && (speed <= 0 || in.brake)) slope = 0;
@@ -429,7 +433,7 @@ void Seaplanes::update(float dt, const Input& in, bool climb, bool dive, Player&
         }
         else if ((hit & HIT_WATER) && !(dir.y * speed + sagY >= 0.5f && upY() > 0.5f)) {   // (climbing away from the water, just lifted off, isn't a touchdown)
             if (water && pitch > -0.3f && fabsf(roll) < 0.5f && speed < 48.f && vy > -14.f) {   // a landing: upright, level, gentle
-                onWater = true; pos.y = 0; pitch = 0; roll = 0; speed *= 0.75f; evSplash = true;
+                onWater = true; pos.y = 0; setPose(yaw, 0, 0); speed *= 0.75f; evSplash = true;
                 bankLanding();
             } else evCrash = true;     // upside down, steeply banked or diving, or a wing in the sea
         }
@@ -442,7 +446,8 @@ void Seaplanes::update(float dt, const Input& in, bool climb, bool dive, Player&
 
     if (evCrash && !grounded()) {
         // wreck: the plane is towed back to its mooring and you're back where you climbed in
-        riding = false; cur = -1;
+        riding = false; cur = -1; sagY = 0.f;
+        spray.clear(); wake.samples.clear();
         p.spawn(boardedAt, yaw);
         p.say("CRASHED!", {255, 90, 60, 255}, "The plane's been towed back to its mooring");
         return;

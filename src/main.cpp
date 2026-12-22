@@ -396,13 +396,11 @@ struct App {
                     startTag(0);
                 }
             }
-            if (IsKeyPressed(KEY_R)) {
+            if (IsKeyPressed(KEY_R) && !paused && !showMap && !ride.on) {
                 JS.forceDismount(true, P.pos);
                 SP.forceDismount();
                 P.respawnSafe(W);
-                P.fx.hitstopT = 0.f;
-                CAM.resetJuice();
-                FX.clear();
+                snapCameraAndFx(P.pos, P.yaw);
                 P.say("Reset", WHITE);
             }
         }
@@ -483,7 +481,10 @@ struct App {
                 at.applyFlyInput(W, SP, in, climb, dive);
                 SP.update(dt, in, climb, dive, P, W);
                 T.update(dt, W, P);
-                if (!SP.riding) CAM.yaw = P.yaw;
+                if (!SP.riding) {
+                    if (SP.evCrash) snapCameraAndFx(P.pos, P.yaw);
+                    else CAM.yaw = P.yaw;
+                }
             }
             if (SP.evMount && SP.onWater) S.play(S.splash, 0.4f, 1.5f);
             if (SP.evSplash) { S.play(S.splash, 1.0f, 0.8f); if (!SP.evBanked) P.say("Touchdown", {200, 235, 255, 255}); }
@@ -705,6 +706,8 @@ struct App {
         inst::drawStaticPass(W, cam, 250, 40000, R.cityFar);
         R.staticNormals(false);
         drawMovers(cam, camFwd, now, false);
+        JS.draw(now, cam.position, 450.f, 235.f);
+        tag.draw(W, cam.position, camFwd, false, 520.f, 240.f);
         inst::flush(R.cityFar);
         EndShaderMode();
         EndMode3D();
@@ -713,13 +716,13 @@ struct App {
         glDepthRange(0.0, 1.0);
         R.drawSky(sl);
 
-        // 4. Far translucent water & signs [0.85, 1.0]
-        rlSetClipPlanes(250.0, 40000.0);
+        // 4. Far translucent water & signs [0.85, 1.0] (meet near pass at 270 m so nothing alpha-blends twice)
+        rlSetClipPlanes(270.0, 40000.0);
         glDepthRange(0.85, 1.0);
         BeginMode3D(cam);
         R.staticNormals(true);
-        R.opaque(false); W.drawWater(cam, 250.f, 40000.f, R.seaFar, true);
-        R.drawSigns(cam, 250.f, 480.f, true);
+        R.opaque(false); W.drawWater(cam, 270.f, 40000.f, R.seaFar, true);
+        R.drawSigns(cam, 270.f, 480.f, true);
         EndMode3D();
 
         // 5. Near translucent water, signs, FX & contact shadows [0.0, 0.85]
@@ -857,6 +860,7 @@ struct App {
                 HUD.draw(dt, sw, sh, {W, P, T, JS, SP, WX, R, ride, CAM.cam.target, {}, tokensGot, preset, pickIdx,
                                       -1, -1, -1, menloStation, title, picker, showHelp,
                                       showMap, paused, false, pacer.cap60, tag.active() ? &tag : nullptr});
+                if (tag.finished() && !picker) tag.drawStatus(CAM.cam, sw, sh, P);
                 EndDrawing();
                 std::this_thread::sleep_for(std::chrono::milliseconds(focused ? 33 : 66));
                 pacer.next = GetTime();

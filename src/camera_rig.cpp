@@ -39,6 +39,12 @@ void CameraRig::cycleMode() {
 
 void CameraRig::snap(Vector3 p, float y) {
     yaw = y;
+    orbit = 0.f;
+    orbitPitch = 0.f;
+    orbitHold = 0.f;
+    squeezeYaw = 0.f;
+    wantSqueeze = 0.f;
+    planeCamWas = false;
     pos = {p.x - cosf(y) * 6.f, p.y + 3.f, p.z - sinf(y) * 6.f};
     lastCam = pos;
     camSpd = 0.f;

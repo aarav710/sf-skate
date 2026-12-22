@@ -6,7 +6,7 @@
 
 // The roof of a vehicle as the skater lands on it: the whole footprint, 0.1 m below the top of the model (as the
 // PK_CAR platforms of parked cars), tilted with the body as it's drawn (yaw, pitch, then roll about its center).
-static VehicleTop roofAt(int type, Vector3 pos, float yaw, float pitch, float roll) {
+VehicleTop roofAt(int type, Vector3 pos, float yaw, float pitch, float roll) {
     const CarModel& m = carModel(type);
     float cp = cosf(pitch), cr = cosf(roll);
     float rSlope = roll != 0.f ? -tanf(roll) / std::max(cp, 0.2f) : 0.f;
@@ -242,7 +242,9 @@ void Traffic::interact(Player& pl) {
         // on (or over) the roof: riding on top, not into the side. The roof is ground for the skater (see
         // World::skaterGround), so a drop onto it lands there rather than sinking into the body
         VehicleTop roof = roofOf(c);
-        if (pl.pos.y > roof.y + clampf(lx, -roof.halfLen, roof.halfLen) * roof.slope - 0.2f || pl.pos.y < c.pos.y - 1.5f) return false;
+        float roofH = roof.y + clampf(lx, -roof.halfLen, roof.halfLen) * roof.slope
+                            + clampf(lz, -roof.halfWid, roof.halfWid) * roof.rSlope;
+        if (pl.pos.y > roofH - 0.2f || pl.pos.y < c.pos.y - 1.5f) return false;
         Vector2 pv = pl.state == Player::AIR ? Vector2{pl.vel.x, pl.vel.z} : Vector2{cosf(pl.yaw) * pl.speed, sinf(pl.yaw) * pl.speed};
         Vector2 cv = {f0 * c.speed, f1 * c.speed};
         float rel = Vector2Length(Vector2Subtract(pv, cv));
@@ -506,7 +508,7 @@ static void drawPerson(const Ped& p, float dist2, float now) {
         }
     } else {
         for (int k = 0; k < 2; k++) { swing[k] = 0.04f; elbow[k] = 0.12f; }
-        int idle = p.knock > 0 ? -1 : (p.carry == CARRY_PHONE && p.idle == IDLE_WAIT ? IDLE_ARMS : p.idle);
+        int idle = p.knock > 0 ? -1 : (p.carry == CARRY_PHONE && p.idle == IDLE_WAIT ? (int)IDLE_ARMS : p.idle);
         sway = sinf(t * 0.55f) * 0.025f;
         if (idle == IDLE_WAIT) {            // looking up the street now and then, shifting weight
             headYaw = sinf(t * 0.35f) * 0.6f * smooth01(0.2f, 0.7f, fabsf(sinf(t * 0.17f)));
@@ -782,7 +784,6 @@ void Traffic::draw(Vector3 cam, Vector3 camFwd, bool nearPass) const {
         Vector3 d = Vector3Subtract(c.pos, cam);
         float dist2 = d.x * d.x + d.z * d.z;
         if (dist2 > 420 * 420) continue;
-        if (!nearPass && dist2 < 235 * 235) continue;   // wholly inside the near pass: drawn there
         float forward = Vector3DotProduct(d, camFwd);
         if (forward < -15.f || (nearPass && forward > 285.f) || (!nearPass && forward < 235.f)) continue;
         drawCarModel(c.type, c.body, c.pos, c.yaw, c.pitch, c.brakeLight, c.roll, dist2 < 90 * 90,
@@ -831,7 +832,7 @@ void Traffic::drawTrain(const World& w, float s, int dir, Vector3 cam, float min
         if (sc < 0 || sc > w.railLen()) continue;
         Vector2 d;
         Vector3 c = w.trackPoint(sc, 2.4f * dir, &d);
-        float d2 = sq(c.x - cam.x) + sq(c.z - cam.z);
+        float d2 = Vector3DistanceSqr(c, cam);
         if (d2 > max2 || (minDist > 0.f && d2 < min2)) continue;
         float yaw = atan2f(d.y * dir, d.x * dir);
         float pitch = atan2f((w.railGrade(sc + 10 * dir) - w.railGrade(sc - 10 * dir)), 20);

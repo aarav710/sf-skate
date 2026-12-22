@@ -285,21 +285,24 @@ void World::buildTerrainMesh() {
         waterHas.resize((size_t)bx * bz);
         for (size_t idx = 0; idx < kind.size(); idx++) waterHas[idx] = (kind[idx] != LAND_B) ? 1 : 0;
         auto kindAt = [&](int bi, int bj) { return bi < 0 || bj < 0 || bi >= bx || bj >= bz ? -1 : (int)kind[(size_t)bj * bx + bi]; };
-        auto cell = [&](Vector3 a, Vector3 b, Vector3 d, Vector3 c, Color ka, Color kb, Color kd, Color kc) {
-            waterB.vert(a, ka); waterB.vert(b, kb); waterB.vert(d, kd);
-            waterB.vert(a, ka); waterB.vert(d, kd); waterB.vert(c, kc);
+        auto cell = [](MeshBuilder& wb, Vector3 a, Vector3 b, Vector3 d, Vector3 c, Color ka, Color kb, Color kd, Color kc) {
+            wb.vert(a, ka); wb.vert(b, kb); wb.vert(d, kd);
+            wb.vert(a, ka); wb.vert(d, kd); wb.vert(c, kc);
         };
         for (int bj = 0; bj < bz; bj++)
             for (int bi = 0; bi < bx; bi++) {
                 int k = kind[(size_t)bj * bx + bi];
                 int i0 = bi * BL, i1 = std::min(i0 + BL, nx), j0 = bj * BL, j1 = std::min(j0 + BL, nz);
                 if (k == LAND_B) continue;
+                int gx = std::min(WATER_GRID - 1, bi * WATER_GRID / bx);
+                int gz = std::min(WATER_GRID - 1, bj * WATER_GRID / bz);
+                MeshBuilder& wb = waterB[gz * WATER_GRID + gx];
                 if (k == SHORE_B) {
                     for (int j = j0; j < j1; j++)
                         for (int i = i0; i < i1; i++) {
                             float ha = hAt(i, j), hb = hAt(i + 1, j), hc = hAt(i, j + 1), hd = hAt(i + 1, j + 1);
                             if (std::min(std::min(ha, hb), std::min(hc, hd)) > DRY) continue;
-                            cell({X(i), 0, Z(j)}, {X(i + 1), 0, Z(j)}, {X(i + 1), 0, Z(j + 1)}, {X(i), 0, Z(j + 1)},
+                            cell(wb, {X(i), 0, Z(j)}, {X(i + 1), 0, Z(j)}, {X(i + 1), 0, Z(j + 1)}, {X(i), 0, Z(j + 1)},
                                  code(-ha), code(-hb), code(-hd), code(-hc));
                         }
                     continue;
@@ -318,36 +321,40 @@ void World::buildTerrainMesh() {
                 side(i0, j1, i0, j0, bi - 1, bj);
                 Vector3 mid = {(X(i0) + X(i1)) / 2, 0, (Z(j0) + Z(j1)) / 2};
                 for (size_t r = 0; r < rim.size(); r++) {
-                    waterB.vert(mid, deepC);
-                    waterB.vert(rim[r], deepC);
-                    waterB.vert(rim[(r + 1) % rim.size()], deepC);
+                    wb.vert(mid, deepC);
+                    wb.vert(rim[r], deepC);
+                    wb.vert(rim[(r + 1) % rim.size()], deepC);
                 }
             }
         float xa = X(0), xb = X(nx), za = Z(0), zb = Z(nz), F = FAR_XZ;
+        MeshBuilder& wNorth = waterB[WATER_GRID * WATER_GRID + 0];
+        MeshBuilder& wSouth = waterB[WATER_GRID * WATER_GRID + 1];
+        MeshBuilder& wWest  = waterB[WATER_GRID * WATER_GRID + 2];
+        MeshBuilder& wEast  = waterB[WATER_GRID * WATER_GRID + 3];
         for (int bi = 0; bi < bx; bi++) {
             int k = kind[(size_t)bi], k2 = kind[(size_t)(bz - 1) * bx + bi];
             int i0 = bi * BL, i1 = std::min(i0 + BL, nx);
             for (int i = i0; i < i1; i += (k == SHORE_B ? 1 : BL))
-                cell({X(i), 0, -F}, {X(std::min(i + (k == SHORE_B ? 1 : BL), i1)), 0, -F},
+                cell(wNorth, {X(i), 0, -F}, {X(std::min(i + (k == SHORE_B ? 1 : BL), i1)), 0, -F},
                      {X(std::min(i + (k == SHORE_B ? 1 : BL), i1)), 0, za}, {X(i), 0, za}, deepC, deepC, deepC, deepC);
             for (int i = i0; i < i1; i += (k2 == SHORE_B ? 1 : BL))
-                cell({X(i), 0, zb}, {X(std::min(i + (k2 == SHORE_B ? 1 : BL), i1)), 0, zb},
+                cell(wSouth, {X(i), 0, zb}, {X(std::min(i + (k2 == SHORE_B ? 1 : BL), i1)), 0, zb},
                      {X(std::min(i + (k2 == SHORE_B ? 1 : BL), i1)), 0, F}, {X(i), 0, F}, deepC, deepC, deepC, deepC);
         }
         for (int bj = 0; bj < bz; bj++) {
             int k = kind[(size_t)bj * bx], k2 = kind[(size_t)bj * bx + bx - 1];
             int j0 = bj * BL, j1 = std::min(j0 + BL, nz);
             for (int j = j0; j < j1; j += (k == SHORE_B ? 1 : BL))
-                cell({-F, 0, Z(j)}, {xa, 0, Z(j)}, {xa, 0, Z(std::min(j + (k == SHORE_B ? 1 : BL), j1))},
+                cell(wWest, {-F, 0, Z(j)}, {xa, 0, Z(j)}, {xa, 0, Z(std::min(j + (k == SHORE_B ? 1 : BL), j1))},
                      {-F, 0, Z(std::min(j + (k == SHORE_B ? 1 : BL), j1))}, deepC, deepC, deepC, deepC);
             for (int j = j0; j < j1; j += (k2 == SHORE_B ? 1 : BL))
-                cell({xb, 0, Z(j)}, {F, 0, Z(j)}, {F, 0, Z(std::min(j + (k2 == SHORE_B ? 1 : BL), j1))},
+                cell(wEast, {xb, 0, Z(j)}, {F, 0, Z(j)}, {F, 0, Z(std::min(j + (k2 == SHORE_B ? 1 : BL), j1))},
                      {xb, 0, Z(std::min(j + (k2 == SHORE_B ? 1 : BL), j1))}, deepC, deepC, deepC, deepC);
         }
-        cell({-F, 0, -F}, {xa, 0, -F}, {xa, 0, za}, {-F, 0, za}, deepC, deepC, deepC, deepC);
-        cell({xb, 0, -F}, {F, 0, -F}, {F, 0, za}, {xb, 0, za}, deepC, deepC, deepC, deepC);
-        cell({-F, 0, zb}, {xa, 0, zb}, {xa, 0, F}, {-F, 0, F}, deepC, deepC, deepC, deepC);
-        cell({xb, 0, zb}, {F, 0, zb}, {F, 0, F}, {xb, 0, F}, deepC, deepC, deepC, deepC);
+        cell(wNorth, {-F, 0, -F}, {xa, 0, -F}, {xa, 0, za}, {-F, 0, za}, deepC, deepC, deepC, deepC);
+        cell(wNorth, {xb, 0, -F}, {F, 0, -F}, {F, 0, za}, {xb, 0, za}, deepC, deepC, deepC, deepC);
+        cell(wSouth, {-F, 0, zb}, {xa, 0, zb}, {xa, 0, F}, {-F, 0, F}, deepC, deepC, deepC, deepC);
+        cell(wSouth, {xb, 0, zb}, {F, 0, zb}, {F, 0, F}, {xb, 0, F}, deepC, deepC, deepC, deepC);
     }
 }
 
@@ -390,25 +397,35 @@ static void fillRect(Color* px, int W, int H, int x0, int y0, int x1, int y1, Co
 
 constexpr float MAP_X0 = -1700, MAP_Z0 = -3300, MAP_RES = 4.f;
 
-Texture2D World::loadMapTexture(bool peninsula) {
+void World::buildMapPixels565(bool peninsula, BigVec<uint16_t>& px565, int& outW, int& outH) {
     float X0 = peninsula ? 1000.f : MAP_X0, Z0 = peninsula ? 8500.f : MAP_Z0;
     float X1 = peninsula ? 3900.f : 4800.f, Z1 = peninsula ? 11000.f : 2600.f;
     float RES = peninsula ? 4.f : MAP_RES;
     int W = (int)((X1 - X0) / RES), H = (int)((Z1 - Z0) / RES);
+    outW = W; outH = H;
     size_t nPx = (size_t)W * H;
-    BigVec<uint16_t> px565(nPx);
+    px565.resize(nPx);
     const char* name = peninsula ? "peninsula565.bin" : "city565.bin";
     auto blocks = {worldCache::Block{px565.data(), px565.size() * sizeof(uint16_t)}};
-    // The raw heightfield can differ outside the visible ground mesh.
-    if (!hfCompacted || !worldCache::read(name, blocks)) {
-        BigVec<Color> px(nPx);
-        renderMapPixels(px.data(), W, H, X0, Z0, RES);
-        for (size_t i = 0; i < nPx; i++) {
-            const Color& c = px[i];
-            px565[i] = (uint16_t)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
-        }
-        if (hfCompacted) worldCache::write(name, blocks);
-    } else TraceLog(LOG_INFO, "SFSKATE: map cache hit %s", name);
+    // Cached maps are keyed by SKATE_WORLD_KEY and written only after hfCompacted, so reading a cache hit is always exact.
+    if (worldCache::read(name, blocks)) {
+        TraceLog(LOG_INFO, "SFSKATE: map cache hit %s", name);
+        return;
+    }
+    std::lock_guard<std::mutex> lk(genLocks->hfM);
+    BigVec<Color> px(nPx);
+    renderMapPixels(px.data(), W, H, X0, Z0, RES);
+    for (size_t i = 0; i < nPx; i++) {
+        const Color& c = px[i];
+        px565[i] = (uint16_t)(((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3));
+    }
+    if (hfCompacted) worldCache::write(name, blocks);
+}
+
+Texture2D World::loadMapTexture(bool peninsula) {
+    BigVec<uint16_t> px565;
+    int W = 0, H = 0;
+    buildMapPixels565(peninsula, px565, W, H);
     Image img{};
     img.data = px565.data();
     img.width = W;

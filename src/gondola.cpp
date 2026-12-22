@@ -1,5 +1,6 @@
 // Gondola lines: stations on summits, lattice towers, sagging cables, and cabins that slow into each station.
 #include "gondola.h"
+#include "instance.h"
 #include "world_internal.h"
 #include <algorithm>
 
@@ -245,16 +246,18 @@ static Vector3 pathAt(const GondolaLine& g, float s, Vector3* tan) {
     return Vector3Lerp(g.path[i - 1], g.path[i], t);
 }
 
-void Gondolas::draw(const World& w, const Vector3& cam) const {
+void Gondolas::draw(const World& w, const Vector3& cam, float minDist, float maxDist) const {
     static const Color TINT[4] = {{236, 236, 238, 255}, {250, 214, 80, 255}, {120, 200, 230, 255}, {240, 130, 110, 255}};
     Color glass = {150, 196, 220, 255}, dark = {44, 46, 52, 255};
     float now = (float)GetTime();
+    float min2 = minDist * minDist, max2 = maxDist * maxDist;
     for (auto& c : cabins) {
         const GondolaLine& g = w.gondolas[c.line];
         bool out = c.u < g.len;
         float s = out ? c.u : 2 * g.len - c.u;
         Vector3 t, p = pathAt(g, s, &t);
-        if (sq(p.x - cam.x) + sq(p.z - cam.z) > 2600.f * 2600.f) continue;
+        float d2 = sq(p.x - cam.x) + sq(p.z - cam.z);
+        if (d2 > max2 || (minDist > 0.f && d2 < min2)) continue;
         // which cable: out on the right of the direction of travel, back on the other, swinging round at each end
         float lat = CABLE_GAP * (out ? 1.f : -1.f);
         float toEnd = std::min(s, g.len - s);
@@ -267,17 +270,17 @@ void Gondolas::draw(const World& w, const Vector3& cam) const {
         p = Vector3Add(p, Vector3Scale(perp, side));
         float yaw = atan2f(t.z, t.x) + (out ? 0.f : PI);
         float sway = 0.04f * sinf(now * 1.3f + c.u * 0.05f);
-        rlPushMatrix();
-        rlTranslatef(p.x, p.y, p.z);
-        rlRotatef(-yaw * RAD2DEG, 0, 1, 0);
-        rlRotatef(sway * RAD2DEG, 1, 0, 0);
-        DrawCube({0, -0.15f, 0}, 0.7f, 0.3f, 0.5f, dark);                        // grip on the cable
-        DrawCube({0, -1.5f, 0}, 0.12f, 2.4f, 0.12f, dark);                       // hanger
-        DrawCube({0, -3.3f, 0}, 2.5f, 0.14f, 2.3f, {236, 238, 240, 255});       // roof
-        DrawCube({0, -4.2f, 0}, 2.3f, 1.7f, 2.1f, TINT[c.tint]);                 // body
-        DrawCube({0, -3.95f, 0}, 2.36f, 0.8f, 2.0f, glass);                      // window band
-        DrawCube({0, -4.95f, 0}, 2.2f, 0.14f, 2.0f, g.accent);                   // belt
+        inst::push();
+        inst::translate(p.x, p.y, p.z);
+        inst::rotate(-yaw * RAD2DEG, 0, 1, 0);
+        inst::rotate(sway * RAD2DEG, 1, 0, 0);
+        inst::cube({0, -0.15f, 0}, 0.7f, 0.3f, 0.5f, dark);                        // grip on the cable
+        inst::cube({0, -1.5f, 0}, 0.12f, 2.4f, 0.12f, dark);                       // hanger
+        inst::cube({0, -3.3f, 0}, 2.5f, 0.14f, 2.3f, {236, 238, 240, 255});       // roof
+        inst::cube({0, -4.2f, 0}, 2.3f, 1.7f, 2.1f, TINT[c.tint]);                 // body
+        inst::cube({0, -3.95f, 0}, 2.36f, 0.8f, 2.0f, glass);                      // window band
+        inst::cube({0, -4.95f, 0}, 2.2f, 0.14f, 2.0f, g.accent);                   // belt
         // (the body's floor, -4.2 - 0.85, is GONDOLA_CABIN_DROP below the cable)
-        rlPopMatrix();
+        inst::pop();
     }
 }

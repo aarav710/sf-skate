@@ -1,4 +1,5 @@
 #include "birds.h"
+#include "instance.h"
 
 // How far a gull's circle can reach from its home: the center wanders up to 25 m each way and the radius swells by a
 // quarter (see update).
@@ -52,7 +53,7 @@ static void clearGulls(std::vector<Bird>& birds, const World& w) {
 
 // Can a pigeon fly from a to b and wheel round b (it loops about 8 m out) without going through a wall?
 static bool clearFlight(const World& w, Vector3 a, Vector3 b) {
-    int n = (int)(Vector3Distance(a, b) / 2.f) + 1;
+    int n = (int)(Vector3Distance(a, b) / 4.f) + 1;
     for (int s = 1; s <= n; s++)
         if (w.solidAt(Vector3Lerp(a, b, (float)s / n))) return false;
     for (int s = 0; s < 8; s++) {
@@ -61,6 +62,22 @@ static bool clearFlight(const World& w, Vector3 a, Vector3 b) {
             if (w.solidAt({b.x + cosf(t) * r, b.y, b.z + sinf(t) * r})) return false;
     }
     return true;
+}
+
+static void pickPigeonTarget(const World& w, Bird& o) {
+    float a0 = o.scatterA0;
+    float far0 = 35 + 20 * fabsf(sinf(o.phase * 3)), up = 10 + 4 * sinf(o.phase);
+    Vector3 from = Vector3Add(o.home, {0, 1.5f, 0});
+    float a = a0;
+    o.target = Vector3Add(o.home, {0, up, 0});
+    for (int tr = 0; tr < 27; tr++) {
+        float aa = a0 + ((tr % 9 + 1) / 2) * (tr % 2 ? 0.7f : -0.7f), far = far0 * (1 - 0.3f * (tr / 9));
+        Vector3 t = {o.home.x + cosf(aa) * far, o.home.y + up, o.home.z + sinf(aa) * far};
+        if (clearFlight(w, from, t)) { a = aa; o.target = t; break; }
+    }
+    o.vel.x = cosf(a) * 6.f;
+    o.vel.z = sinf(a) * 6.f;
+    o.pendingTarget = false;
 }
 
 void Birds::init(const World& w) {
@@ -116,6 +133,7 @@ void Birds::init(const World& w) {
 
 void Birds::update(float dt, const World& w, Vector3 sk, float skSpeed) {
     evScatter = false;
+    int targetBudget = 4;
     for (auto& b : birds) {
         b.t += dt;
         if (b.gull) {   // wheel round in a lazy circle that wanders, rising and dipping on the breeze
@@ -152,23 +170,18 @@ void Birds::update(float dt, const World& w, Vector3 sk, float skSpeed) {
                             o.t = 0;
                             Vector3 away = Vector3Normalize({o.pos.x - sk.x + 0.01f, 0, o.pos.z - sk.z});
                             float a0 = atan2f(away.z, away.x) + sinf(o.phase * 13) * 0.7f;
-                            float far0 = 35 + 20 * fabsf(sinf(o.phase * 3)), up = 10 + 4 * sinf(o.phase);
-                            // away from the skater if the way is open, else the nearest heading (then a shorter hop)
-                            // that clears the buildings round the plaza; failing all that, straight up over home
-                            Vector3 from = Vector3Add(o.home, {0, 1.5f, 0});
-                            float a = a0;
+                            float up = 10 + 4 * sinf(o.phase);
+                            o.scatterA0 = a0;
                             o.target = Vector3Add(o.home, {0, up, 0});
-                            for (int tr = 0; tr < 27; tr++) {
-                                float aa = a0 + ((tr % 9 + 1) / 2) * (tr % 2 ? 0.7f : -0.7f), far = far0 * (1 - 0.3f * (tr / 9));
-                                Vector3 t = {o.home.x + cosf(aa) * far, o.home.y + up, o.home.z + sinf(aa) * far};
-                                if (clearFlight(w, from, t)) { a = aa; o.target = t; break; }
-                            }
-                            o.vel = {cosf(a) * 6.f, 5.5f + 1.5f * sinf(o.phase * 5), sinf(a) * 6.f};
+                            o.vel = {cosf(a0) * 6.f, 5.5f + 1.5f * sinf(o.phase * 5), sinf(a0) * 6.f};
+                            o.pendingTarget = true;
+                            if (targetBudget > 0) { pickPigeonTarget(w, o); targetBudget--; }
                         }
                     evScatter = true;
                 }
             }
         } else if (b.state == 1) {
+            if (b.pendingTarget && targetBudget > 0) { pickPigeonTarget(w, b); targetBudget--; }
             // climb away, swing round in a loop over the plaza, then head back
             float back = b.t > 9.f + 3.f * fabsf(sinf(b.phase)) ? 1.f : 0.f;
             Vector3 goal = back > 0 ? Vector3Add(b.home, {0, 2.5f, 0}) : b.target;
@@ -208,57 +221,62 @@ void Birds::update(float dt, const World& w, Vector3 sk, float skSpeed) {
     }
 }
 
-void Birds::draw(Vector3 cam, Vector3 camFwd) const {
+void Birds::draw(Vector3 cam, Vector3 camFwd, bool nearPass) const {
     float now = (float)GetTime();
     for (auto& b : birds) {
+        if (!nearPass && !b.gull) continue;   // pigeons max out at 150 m (near pass only)
         Vector3 d = Vector3Subtract(b.pos, cam);
         float d2 = Vector3LengthSqr(d);
-        if (d2 > (b.gull ? 420.f * 420.f : 150.f * 150.f)) continue;
+        if (b.gull) {
+            if (nearPass ? d2 > 280.f * 280.f : (d2 < 240.f * 240.f || d2 > 420.f * 420.f)) continue;
+        } else {
+            if (d2 > 150.f * 150.f) continue;
+        }
         if (Vector3DotProduct(d, camFwd) < -2) continue;
-        rlPushMatrix();
-        rlTranslatef(b.pos.x, b.pos.y, b.pos.z);
-        rlRotatef(-b.yaw * RAD2DEG, 0, 1, 0);
+        inst::push();
+        inst::translate(b.pos.x, b.pos.y, b.pos.z);
+        inst::rotate(-b.yaw * RAD2DEG, 0, 1, 0);
         if (b.gull) {
             // mostly gliding on stiff wings with a slow flap now and then, banking into the turn
             float flap = fmodf(b.t + b.phase, 7.f) < 1.6f ? sinf(b.t * 9.f) * 0.55f : 0.08f * sinf(b.t * 1.3f);
-            rlRotatef(-b.speed * 70.f, 1, 0, 0);
+            inst::rotate(-b.speed * 70.f, 1, 0, 0);
             Color white = {238, 238, 236, 255}, grey = {150, 156, 165, 255}, tip = {30, 30, 32, 255};
-            DrawCube({0, 0, 0}, 0.55f, 0.13f, 0.14f, white);
-            DrawCube({0.31f, 0.03f, 0}, 0.11f, 0.1f, 0.1f, white);                       // head
-            DrawCube({0.4f, 0.02f, 0}, 0.08f, 0.025f, 0.03f, {240, 190, 40, 255});        // beak
-            DrawCube({-0.32f, 0.01f, 0}, 0.14f, 0.03f, 0.13f, grey);                     // tail
+            inst::cube({0, 0, 0}, 0.55f, 0.13f, 0.14f, white);
+            inst::cube({0.31f, 0.03f, 0}, 0.11f, 0.1f, 0.1f, white);                       // head
+            inst::cube({0.4f, 0.02f, 0}, 0.08f, 0.025f, 0.03f, {240, 190, 40, 255});        // beak
+            inst::cube({-0.32f, 0.01f, 0}, 0.14f, 0.03f, 0.13f, grey);                     // tail
             for (int s = -1; s <= 1; s += 2) {
-                rlPushMatrix();
-                rlTranslatef(0.03f, 0.04f, s * 0.07f);
-                rlRotatef(s * flap * RAD2DEG, 1, 0, 0);
-                DrawCube({0, 0, s * 0.33f}, 0.24f, 0.02f, 0.62f, grey);
-                DrawCube({-0.03f, 0, s * 0.68f}, 0.16f, 0.018f, 0.12f, tip);
-                rlPopMatrix();
+                inst::push();
+                inst::translate(0.03f, 0.04f, s * 0.07f);
+                inst::rotate(s * flap * RAD2DEG, 1, 0, 0);
+                inst::cube({0, 0, s * 0.33f}, 0.24f, 0.02f, 0.62f, grey);
+                inst::cube({-0.03f, 0, s * 0.68f}, 0.16f, 0.018f, 0.12f, tip);
+                inst::pop();
             }
         } else {
             Color body = {120, 122, 134, 255}, neck = {88, 104, 110, 255}, wing = {150, 152, 162, 255};
             if (b.state == 0) {
                 float peck = fmodf(b.t * 1.3f + b.phase, 2.f) < 0.5f ? -0.07f : 0.f;   // head down to the ground
                 float bob = sinf(b.t * 8.f + b.phase) * 0.01f;
-                DrawCube({0, 0.12f, 0}, 0.26f, 0.13f, 0.13f, body);
-                DrawCube({-0.15f, 0.12f, 0}, 0.1f, 0.03f, 0.1f, {80, 82, 92, 255});
-                DrawCube({0.12f + bob, 0.21f + peck, 0}, 0.08f, 0.09f, 0.08f, neck);
-                DrawCube({0.17f + bob, 0.21f + peck, 0}, 0.03f, 0.02f, 0.02f, {60, 50, 50, 255});
-                for (int s = -1; s <= 1; s += 2) DrawCube({0.02f, 0.03f, s * 0.035f}, 0.02f, 0.07f, 0.02f, {200, 100, 100, 255});
+                inst::cube({0, 0.12f, 0}, 0.26f, 0.13f, 0.13f, body);
+                inst::cube({-0.15f, 0.12f, 0}, 0.1f, 0.03f, 0.1f, {80, 82, 92, 255});
+                inst::cube({0.12f + bob, 0.21f + peck, 0}, 0.08f, 0.09f, 0.08f, neck);
+                inst::cube({0.17f + bob, 0.21f + peck, 0}, 0.03f, 0.02f, 0.02f, {60, 50, 50, 255});
+                for (int s = -1; s <= 1; s += 2) inst::cube({0.02f, 0.03f, s * 0.035f}, 0.02f, 0.07f, 0.02f, {200, 100, 100, 255});
             } else {
                 float flap = sinf(now * 22.f + b.phase) * 0.9f;
-                DrawCube({0, 0, 0}, 0.28f, 0.12f, 0.12f, body);
-                DrawCube({0.17f, 0.03f, 0}, 0.08f, 0.08f, 0.08f, neck);
-                DrawCube({-0.18f, 0, 0}, 0.12f, 0.02f, 0.12f, {80, 82, 92, 255});
+                inst::cube({0, 0, 0}, 0.28f, 0.12f, 0.12f, body);
+                inst::cube({0.17f, 0.03f, 0}, 0.08f, 0.08f, 0.08f, neck);
+                inst::cube({-0.18f, 0, 0}, 0.12f, 0.02f, 0.12f, {80, 82, 92, 255});
                 for (int s = -1; s <= 1; s += 2) {
-                    rlPushMatrix();
-                    rlTranslatef(0, 0.03f, s * 0.05f);
-                    rlRotatef(s * flap * RAD2DEG, 1, 0, 0);
-                    DrawCube({0, 0, s * 0.17f}, 0.17f, 0.015f, 0.32f, wing);
-                    rlPopMatrix();
+                    inst::push();
+                    inst::translate(0, 0.03f, s * 0.05f);
+                    inst::rotate(s * flap * RAD2DEG, 1, 0, 0);
+                    inst::cube({0, 0, s * 0.17f}, 0.17f, 0.015f, 0.32f, wing);
+                    inst::pop();
                 }
             }
         }
-        rlPopMatrix();
+        inst::pop();
     }
 }

@@ -542,16 +542,33 @@ int drawStaticCasters(const World& w, Matrix lightView, float half, float zFar, 
         glBindBuffer(GL_ARRAY_BUFFER, gStatic.ibo);
 
         int palm0 = gStatic.tbl.kindOff[SP_PALM], palm1 = palm0 + gStatic.tbl.kindCnt[SP_PALM];
+        const bool mergePalms = coarse && gStatic.tbl.palmFarShadowPrefab >= 0;
         for (const auto& cell : gStatic.cells) {
             if (!inLightBox(lightView, half, zFar, cell.mn, cell.mx)) continue;
-            for (const auto& sp : cell.spans) {
+            const auto& spans = cell.spans;
+            for (size_t si = 0; si < spans.size(); si++) {
+                const auto& sp = spans[si];
                 const Prefab& pf = gStatic.tbl.prefabs[sp.prefab];
                 if (far ? !pf.castFar : !pf.castNear) continue;
-                const Prefab& usePf = (coarse && gStatic.tbl.palmFarShadowPrefab >= 0 && sp.prefab >= palm0 && sp.prefab < palm1)
-                                          ? gStatic.tbl.prefabs[gStatic.tbl.palmFarShadowPrefab]
-                                          : pf;
+                if (mergePalms && sp.prefab >= palm0 && sp.prefab < palm1) {
+                    int firstInst = sp.firstInst, count = sp.count;
+                    while (si + 1 < spans.size()) {
+                        const auto& nxt = spans[si + 1];
+                        if (nxt.prefab < palm0 || nxt.prefab >= palm1) break;
+                        const Prefab& npf = gStatic.tbl.prefabs[nxt.prefab];
+                        if (far ? !npf.castFar : !npf.castNear) break;
+                        if (nxt.firstInst != firstInst + count) break;
+                        count += nxt.count;
+                        si++;
+                    }
+                    const Prefab& usePf = gStatic.tbl.prefabs[gStatic.tbl.palmFarShadowPrefab];
+                    bindInstAttribsBytes((size_t)firstInst * sizeof(Inst));
+                    glDrawArraysInstanced(GL_TRIANGLES, usePf.firstVert, usePf.vertCount, count);
+                    drawn++;
+                    continue;
+                }
                 bindInstAttribsBytes((size_t)sp.firstInst * sizeof(Inst));
-                glDrawArraysInstanced(GL_TRIANGLES, usePf.firstVert, usePf.vertCount, sp.count);
+                glDrawArraysInstanced(GL_TRIANGLES, pf.firstVert, pf.vertCount, sp.count);
                 drawn++;
             }
         }

@@ -318,6 +318,125 @@ bool World::collideSwept(Vector3 from, Vector3& p, float r, float feetY, float h
     return hit;
 }
 
+bool World::rayBlocked2D(Vector3 from, Vector3 to, float r, float feetY, float height, float stepUp) const {
+    float ax = from.x, az = from.z;
+    float dx = to.x - ax, dz = to.z - az;
+    float len2 = dx * dx + dz * dz;
+    float invL2 = len2 > 1e-8f ? (1.f / len2) : 0.f;
+    float minX = std::min(ax, to.x) - r, maxX = std::max(ax, to.x) + r;
+    float minZ = std::min(az, to.z) - r, maxZ = std::max(az, to.z) + r;
+    // Fallback to swept Lombard check only if segment bbox overlaps Lombard Street
+    if (lombardReady && maxX >= LOMBARD_X0 - 1.5f && minX <= LOMBARD_X1 + 1.5f &&
+        maxZ >= LOMBARD_ZC - LOMBARD_WALL_Z - 1.5f && minZ <= LOMBARD_ZC + LOMBARD_WALL_Z + 1.5f) {
+        Vector3 tmp = to;
+        Vector2 n;
+        return collideSwept(from, tmp, r, feetY, height, &n, nullptr, stepUp, false);
+    }
+    float r2 = r * r;
+    auto segHitsPlat = [&](const Platform& pl) -> bool {
+        if (pl.base >= feetY + height || std::max(pl.h0, pl.h1) <= feetY + stepUp) return false;
+        float x0 = pl.x0 - r, x1 = pl.x1 + r, z0 = pl.z0 - r, z1 = pl.z1 + r;
+        float tmin = 0.f, tmax = 1.f;
+        if (fabsf(dx) < 1e-8f) { if (ax < x0 || ax > x1) return false; }
+        else {
+            float inv = 1.f / dx;
+            float t0 = (x0 - ax) * inv, t1 = (x1 - ax) * inv;
+            if (t0 > t1) std::swap(t0, t1);
+            tmin = std::max(tmin, t0); tmax = std::min(tmax, t1);
+            if (tmin > tmax) return false;
+        }
+        if (fabsf(dz) < 1e-8f) { if (az < z0 || az > z1) return false; }
+        else {
+            float inv = 1.f / dz;
+            float t0 = (z0 - az) * inv, t1 = (z1 - az) * inv;
+            if (t0 > t1) std::swap(t0, t1);
+            tmin = std::max(tmin, t0); tmax = std::min(tmax, t1);
+            if (tmin > tmax) return false;
+        }
+        auto checkT = [&](float t) -> bool {
+            float px = ax + dx * t, pz = az + dz * t;
+            float cx = clampf(px, pl.x0, pl.x1), cz = clampf(pz, pl.z0, pl.z1);
+            float ex = px - cx, ez = pz - cz;
+            if (ex * ex + ez * ez >= r2) return false;
+            return pl.top(cx, cz) > feetY + stepUp;
+        };
+        if (checkT(tmin) || checkT(tmax) || checkT(0.5f * (tmin + tmax))) return true;
+        if (invL2 > 0.f) {
+            const float xs[2] = {pl.x0, pl.x1}, zs[2] = {pl.z0, pl.z1};
+            for (int xi = 0; xi < 2; xi++)
+                for (int zi = 0; zi < 2; zi++) {
+                    float tc = clampf(((xs[xi] - ax) * dx + (zs[zi] - az) * dz) * invL2, tmin, tmax);
+                    float px = ax + dx * tc, pz = az + dz * tc;
+                    if (sq(px - xs[xi]) + sq(pz - zs[zi]) < r2 && pl.top(xs[xi], zs[zi]) > feetY + stepUp)
+                        return true;
+                }
+        }
+        return false;
+    };
+    auto testCell = [&](int ci, int cj) -> bool {
+        if (ci < 0 || cj < 0 || ci >= pgW || cj >= pgH) return false;
+        size_t cell = (size_t)cj * pgW + ci;
+        if (!pgrid.empty()) {
+            for (int idx : pgrid[cell])
+                if (segHitsPlat(plats[idx])) return true;
+        }
+        if (!houseGrid.empty()) {
+            for (int hi : houseGrid[cell]) {
+                const House& hs = houses[hi];
+                if (maxX < hs.x0 || minX > hs.x1 || maxZ < hs.z0 || minZ > hs.z1) continue;
+                for (const Platform& pl : getHouseInteriorPlats(hi))
+                    if (segHitsPlat(pl)) return true;
+            }
+        }
+        return false;
+    };
+    int bi0 = std::max((int)floorf((minX - PG_X0) / PG_CELL), 0);
+    int bi1 = std::min((int)floorf((maxX - PG_X0) / PG_CELL), pgW - 1);
+    int bj0 = std::max((int)floorf((minZ - PG_Z0) / PG_CELL), 0);
+    int bj1 = std::min((int)floorf((maxZ - PG_Z0) / PG_CELL), pgH - 1);
+    if (bi0 > bi1 || bj0 > bj1) return false;
+    // Fast path for short segments spanning <= 4 cells
+    if ((bi1 - bi0 + 1) * (bj1 - bj0 + 1) <= 4) {
+        for (int j = bj0; j <= bj1; j++)
+            for (int i = bi0; i <= bi1; i++)
+                if (testCell(i, j)) return true;
+        return false;
+    }
+    // 2D Amanatides-Woo DDA along the ray (plus 1-cell border margin when within radius r of a grid line)
+    float fx = (ax - PG_X0) / PG_CELL, fz = (az - PG_Z0) / PG_CELL;
+    int ci = (int)floorf(fx), cj = (int)floorf(fz);
+    int endI = (int)floorf((to.x - PG_X0) / PG_CELL), endJ = (int)floorf((to.z - PG_Z0) / PG_CELL);
+    int stepI = dx > 0.f ? 1 : (dx < 0.f ? -1 : 0);
+    int stepJ = dz > 0.f ? 1 : (dz < 0.f ? -1 : 0);
+    float tDeltaX = stepI ? fabsf(PG_CELL / dx) : 1e30f;
+    float tDeltaZ = stepJ ? fabsf(PG_CELL / dz) : 1e30f;
+    float nextX = PG_X0 + (ci + (stepI > 0 ? 1 : 0)) * PG_CELL;
+    float nextZ = PG_Z0 + (cj + (stepJ > 0 ? 1 : 0)) * PG_CELL;
+    float tMaxX = stepI ? (nextX - ax) / dx : 1e30f;
+    float tMaxZ = stepJ ? (nextZ - az) / dz : 1e30f;
+    float rCell = r / PG_CELL;
+    auto checkNearBorders = [&](int i, int j, float tx, float tz) -> bool {
+        if (testCell(i, j)) return true;
+        float lx = (tx - PG_X0) / PG_CELL - i, lz = (tz - PG_Z0) / PG_CELL - j;
+        if (lx < rCell && testCell(i - 1, j)) return true;
+        if (lx > 1.f - rCell && testCell(i + 1, j)) return true;
+        if (lz < rCell && testCell(i, j - 1)) return true;
+        if (lz > 1.f - rCell && testCell(i, j + 1)) return true;
+        return false;
+    };
+    if (checkNearBorders(ci, cj, ax, az)) return true;
+    int maxSteps = (bi1 - bi0) + (bj1 - bj0) + 4;
+    for (int s = 0; s < maxSteps && (ci != endI || cj != endJ); s++) {
+        float tHit;
+        if (tMaxX < tMaxZ) { tHit = tMaxX; tMaxX += tDeltaX; ci += stepI; }
+        else { tHit = tMaxZ; tMaxZ += tDeltaZ; cj += stepJ; }
+        if (tHit > 1.0001f) break;
+        float tc = clampf(tHit, 0.f, 1.f);
+        if (checkNearBorders(ci, cj, ax + dx * tc, az + dz * tc)) return true;
+    }
+    return checkNearBorders(endI, endJ, to.x, to.z);
+}
+
 static int aerialKey(int i, int j) { return (i + 4096) * 8192 + (j + 4096); }
 static constexpr float AERIAL_CELL = 48.f;
 

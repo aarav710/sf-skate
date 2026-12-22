@@ -129,6 +129,121 @@ float cloudShape(vec2 uv, int octs) {
 float ignS(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 )"
 
+static const char* CLOUD_FS = "#version 330\n" SKY_NOISE GOLDEN_FN R"(
+uniform vec2 res;
+uniform vec3 camF, camR, camU;
+uniform vec2 lens;         // tan(fovy / 2) * aspect, tan(fovy / 2)
+uniform vec3 sunDir, sunCol, top, horizon, fogCol;
+uniform vec4 misc;         // night, time, rain, fog
+uniform vec3 cloudK;       // coverage threshold, opacity, drift time
+uniform vec3 skyK;         // golden, clearSky, marine layer
+uniform int qual;
+layout(location = 0) out vec3 outCloudRGB;
+layout(location = 1) out vec4 outCloudAlpha;
+
+const float PI_S = 3.14159265;
+
+float hgPhase(float cosT, float g) {
+    float g2 = g * g;
+    float d = max(1.0 + g2 - 2.0 * g * cosT, 1e-4);
+    return (1.0 - g2) / (4.0 * PI_S * d * sqrt(d));
+}
+
+void main() {
+    vec2 ndc = gl_FragCoord.xy / res * 2.0 - 1.0;
+    vec3 dir = normalize(camF + camR * ndc.x * lens.x + camU * ndc.y * lens.y);
+    float e = dir.y;
+    if (e <= 0.018 || cloudK.y <= 0.0) {
+        outCloudRGB = vec3(0.0);
+        outCloudAlpha = vec4(0.0, 1.0, 0.0, 1.0);
+        return;
+    }
+    float night = misc.x, rain = misc.z, fogK = misc.w;
+    float golden = skyK.x, clearSky = skyK.y;
+    float sd = dot(dir, sunDir);
+    float sdp = max(sd, 0.0);
+    float away = golden * (1.0 - smoothstep(-0.3, 0.8, sd)) * clearSky;
+    float sunAmt = pow(sdp, 6.0);
+    vec3 haze = fogCol * mix(vec3(1.0), vec3(0.76, 0.84, 1.18), away);
+    haze = mix(haze, sunCol * 0.72, sunAmt * (0.22 + 0.36 * golden) * (1.0 - night * 0.85) * clearSky);
+    haze += vec3(0.014, 0.007, 0.0025) * night;
+
+    float cirMask = 0.0;
+    vec3 cirCol = vec3(0.0);
+    if (qual >= 1 && rain < 0.7 && fogK < 0.7) {
+        vec2 cuv = dir.xz / (e + 0.38) * 1.45 + cloudK.z * vec2(0.0025, 0.0012);
+        float warpC = vnoise2(cuv * 1.8 + vec2(7.0, 23.0));
+        float cir = vnoise2(cuv * vec2(3.6, 1.3) + vec2(warpC * 1.8, -warpC * 0.9));
+        cirMask = smoothstep(0.62, 0.88, cir) * smoothstep(0.05, 0.26, e) * (1.0 - rain) * (1.0 - fogK) * 0.26;
+        cirCol = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 0.72, 0.48), golden);
+        cirCol = mix(cirCol, vec3(0.06, 0.08, 0.14), smoothstep(0.5, 0.9, night));
+    }
+
+    const float RE = 6371.0;
+    float t0 = sqrt(RE * RE * e * e + 2.0 * RE * 1.8 + 3.24) - RE * e;
+    float t1 = min(sqrt(RE * RE * e * e + 2.0 * RE * 2.65 + 7.0225) - RE * e, t0 + 1.65);
+    int steps = qual >= 2 ? 4 : (qual == 1 ? 3 : 2);
+    int octs = qual >= 2 ? 3 : 2;
+    vec2 drift = cloudK.z * vec2(0.0055, 0.0022);
+    float thr = cloudK.x;
+    float soft = 0.10 + 0.085 * rain;
+    vec2 sunStepUV = sunDir.xz / max(sunDir.y, 0.22) * 0.09;
+    float sunLen = length(sunStepUV);
+    if (sunLen > 0.24) sunStepUV *= (0.24 / sunLen);
+
+    float phaseFwd = hgPhase(sd, 0.78) * 1.55 + hgPhase(sd, 0.35) * 0.35;
+    float phaseBack = hgPhase(sd, -0.25) * 0.42;
+    float phase = mix(phaseBack, phaseFwd, 0.75);
+
+    vec3 litC = mix(vec3(0.98, 1.00, 1.04), vec3(1.22, 0.66, 0.34), golden);
+    vec3 shadowC = mix(vec3(0.24, 0.32, 0.48), vec3(0.16, 0.12, 0.26), golden);
+    vec3 rainGrey = mix(horizon, top, 0.35) * vec3(0.88, 0.92, 0.98);
+    float nightMix = smoothstep(0.5, 0.9, night);
+    float horFade = smoothstep(0.018, 0.11, e);
+
+    vec3 accum = vec3(0.0);
+    float trans = 1.0;
+    for (int i = 0; i < 4; i++) {
+        if (i >= steps || trans < 0.02) break;
+        float hFrac = (float(i) + 0.5) / float(steps);
+        float t = mix(t0, t1, hFrac);
+        vec2 uv = (dir.xz * t) * 0.23 + drift * (1.0 + 0.10 * hFrac);
+        float hProf = smoothstep(0.0, 0.22, hFrac) * (1.0 - smoothstep(0.42, 1.0, hFrac));
+        float baseN = cloudShape(uv, octs);
+        float wCell = worley2(uv * 2.2 + vec2(hFrac * 0.25, -hFrac * 0.18));
+        float billow = baseN - (wCell - 0.35) * (0.14 + 0.10 * hFrac) * (1.0 - 0.55 * rain);
+        float d = clamp(((billow - (thr - 0.06)) / soft) * (0.65 + 0.55 * hProf), 0.0, 1.5) * horFade;
+        if (d > 0.004) {
+            vec2 sUV = uv + sunStepUV * (0.65 + 0.55 * (1.0 - hFrac));
+            float sN = cloudShape(sUV, 2) - (worley2(sUV * 2.2) - 0.35) * 0.12 * (1.0 - 0.55 * rain);
+            float sD = clamp((sN - (thr - 0.06)) / soft, 0.0, 1.5);
+            float tau = sD * (0.95 + 0.75 * (1.0 - hFrac)) + (1.0 - hFrac) * 0.40 * d;
+            float transmission = exp(-tau);
+            float beer = transmission * transmission;
+            float powder = 1.0 - 0.48 * exp(-d * 2.8);
+            float energy = mix(0.24, 1.0, beer * (0.65 + 0.45 * powder)) * (0.65 + 0.40 * hFrac);
+            vec3 sc = mix(shadowC, litC, clamp(energy, 0.0, 1.0));
+            sc *= mix(vec3(.82, .89, 1.0), vec3(1.05, 1.02, .98), transmission);
+            sc += sunCol * phase * transmission * (1.14 - .24 * d + .32 * golden * hFrac) * (1.0 - rain * .78) * (1.0 - night * .88);
+            sc = mix(sc, mix(rainGrey * 1.08, rainGrey * 0.52, clamp(tau * 0.65 + (1.0 - hFrac) * 0.45, 0.0, 1.0)), rain * 0.85);
+            vec3 nightC = mix(vec3(0.004, 0.006, 0.015), vec3(0.015, 0.022, 0.040), energy)
+                        + vec3(0.014, 0.007, 0.0025) * (1.0 - hFrac) * (1.0 - smoothstep(0.04, 0.42, e));
+            sc = mix(sc, nightC, nightMix);
+            float stepTau = d * (2.55 / float(steps)) * cloudK.y;
+            float stepA = 1.0 - exp(-stepTau);
+            accum += trans * sc * stepA;
+            trans *= (1.0 - stepA);
+        }
+    }
+    float cloud = clamp(1.0 - trans, 0.0, 1.0);
+    if (cloud > 0.002) {
+        float hazeK = (1.0 - smoothstep(0.018, 0.28, e)) * 0.55;
+        accum = mix(accum, haze * cloud, hazeK);
+    }
+    outCloudRGB = max(accum + cirCol * cirMask * (1.0 - cloud), vec3(0.0));
+    outCloudAlpha = vec4(cloud, (1.0 - cirMask) * (1.0 - cloud), 0.0, 1.0);
+})";
+
 static const char* SKY_FS = "#version 330\n" SKY_NOISE GOLDEN_FN R"(
 uniform vec2 res;
 uniform vec3 camF, camR, camU;
@@ -139,13 +254,17 @@ uniform vec3 cloudK;       // coverage threshold, opacity, drift time
 uniform vec3 skyK;         // golden, clearSky, marine layer
 uniform float outScale;    // as in the city shader
 uniform int qual;          // 0 Low, 1 Medium, 2 High
+uniform int useCloudTex;   // 1 on High: sample half-res prepass from bloomA + aoA (0 B extra VRAM)
+uniform sampler2D cloudRgbTex;
+uniform sampler2D cloudAlphaTex;
 out vec4 finalColor;
 
 const float PI_S = 3.14159265;
 
 float hgPhase(float cosT, float g) {
     float g2 = g * g;
-    return (1.0 - g2) / (4.0 * PI_S * pow(max(1.0 + g2 - 2.0 * g * cosT, 1e-4), 1.5));
+    float d = max(1.0 + g2 - 2.0 * g * cosT, 1e-4);
+    return (1.0 - g2) / (4.0 * PI_S * d * sqrt(d));
 }
 
 // Cubed-sphere procedural multi-temperature twinkling starfield (zero polar pinching)
@@ -184,7 +303,8 @@ vec3 evalStars(vec3 dir, float t, float clearMask) {
 }
 
 void main() {
-    vec2 ndc = gl_FragCoord.xy / res * 2.0 - 1.0;
+    vec2 scrUV = gl_FragCoord.xy / res;
+    vec2 ndc = scrUV * 2.0 - 1.0;
     vec3 dir = normalize(camF + camR * ndc.x * lens.x + camU * ndc.y * lens.y);
     float night = misc.x, t = misc.y, rain = misc.z, fogK = misc.w;
     float e = dir.y;
@@ -237,23 +357,29 @@ void main() {
     float mieTight = hgPhase(sd, 0.94) * 0.055;
     vec3 halo = mix(sunL, vec3(0.08, 0.11, 0.20), moonK) * (mieBroad + mieTight) * vis;
 
-    // 3-4 step curved-shell Perlin-Worley clouds with Beer-Lambert shadowing & sun silver-lining + high cirrus
     float cloud = 0.0;
-    vec3 cloudCol = vec3(0.0);
-    if (e > 0.018 && cloudK.y > 0.0) {
-        // Subtle high-altitude wispy cirrus layer above cumulus (Medium/High, clear skies)
+    vec3 cloudPremul = vec3(0.0);
+    float totalTrans = 1.0;
+    if (useCloudTex > 0) {
+        if (e > 0.010 && cloudK.y > 0.0) {
+            cloudPremul = texture(cloudRgbTex, scrUV).rgb;
+            vec2 cAl = texture(cloudAlphaTex, scrUV).rg;
+            cloud = cAl.x;
+            totalTrans = cAl.y;
+        }
+    } else if (e > 0.018 && cloudK.y > 0.0) {
+        // Inline fallback for Medium / Low quality
+        float cirMask = 0.0;
+        vec3 cirCol = vec3(0.0);
         if (qual >= 1 && rain < 0.7 && fogK < 0.7) {
             vec2 cuv = dir.xz / (e + 0.38) * 1.45 + cloudK.z * vec2(0.0025, 0.0012);
             float warpC = vnoise2(cuv * 1.8 + vec2(7.0, 23.0));
             float cir = vnoise2(cuv * vec2(3.6, 1.3) + vec2(warpC * 1.8, -warpC * 0.9));
-            float cirMask = smoothstep(0.62, 0.88, cir) * smoothstep(0.05, 0.26, e) * (1.0 - rain) * (1.0 - fogK) * 0.26;
-            vec3 cirCol = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 0.72, 0.48), golden);
+            cirMask = smoothstep(0.62, 0.88, cir) * smoothstep(0.05, 0.26, e) * (1.0 - rain) * (1.0 - fogK) * 0.26;
+            cirCol = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 0.72, 0.48), golden);
             cirCol = mix(cirCol, vec3(0.06, 0.08, 0.14), smoothstep(0.5, 0.9, night));
-            col = mix(col, cirCol, cirMask);
         }
 
-        // Exact curved-Earth atmospheric shell intersection (R = 6371 km, cloud deck 1.8..2.65 km)
-        // Clamping horizontal ray span (t1 - t0 <= 1.65 km) keeps all 3-4 steps overlapping cleanly with zero slice banding.
         const float RE = 6371.0;
         float t0 = sqrt(RE * RE * e * e + 2.0 * RE * 1.8 + 3.24) - RE * e;
         float t1 = min(sqrt(RE * RE * e * e + 2.0 * RE * 2.65 + 7.0225) - RE * e, t0 + 1.65);
@@ -266,7 +392,6 @@ void main() {
         float sunLen = length(sunStepUV);
         if (sunLen > 0.24) sunStepUV *= (0.24 / sunLen);
 
-        // Dual-lobe Henyey-Greenstein phase: tight silver lining + gentle back-scatter
         float phaseFwd = hgPhase(sd, 0.78) * 1.55 + hgPhase(sd, 0.35) * 0.35;
         float phaseBack = hgPhase(sd, -0.25) * 0.42;
         float phase = mix(phaseBack, phaseFwd, 0.75);
@@ -282,16 +407,14 @@ void main() {
         for (int i = 0; i < 4; i++) {
             if (i >= steps || trans < 0.02) break;
             float hFrac = (float(i) + 0.5) / float(steps);
-            float t = mix(t0, t1, hFrac);
-            vec2 uv = (dir.xz * t) * 0.23 + drift * (1.0 + 0.10 * hFrac);
+            float tS = mix(t0, t1, hFrac);
+            vec2 uv = (dir.xz * tS) * 0.23 + drift * (1.0 + 0.10 * hFrac);
             float hProf = smoothstep(0.0, 0.22, hFrac) * (1.0 - smoothstep(0.42, 1.0, hFrac));
             float baseN = cloudShape(uv, octs);
-            // Perlin-Worley cellular billow erosion (puffy cauliflower tops, flat marine bases)
             float wCell = worley2(uv * 2.2 + vec2(hFrac * 0.25, -hFrac * 0.18));
             float billow = baseN - (wCell - 0.35) * (0.14 + 0.10 * hFrac) * (1.0 - 0.55 * rain);
             float d = clamp(((billow - (thr - 0.06)) / soft) * (0.65 + 0.55 * hProf), 0.0, 1.5) * horFade;
             if (d > 0.004) {
-                // Self-shadow sample toward the sun + upper-shell height gradient
                 vec2 sUV = uv + sunStepUV * (0.65 + 0.55 * (1.0 - hFrac));
                 float sN = cloudShape(sUV, 2) - (worley2(sUV * 2.2) - 0.35) * 0.12 * (1.0 - 0.55 * rain);
                 float sD = clamp((sN - (thr - 0.06)) / soft, 0.0, 1.5);
@@ -301,7 +424,6 @@ void main() {
                 float powder = 1.0 - 0.48 * exp(-d * 2.8);
                 float energy = mix(0.24, 1.0, beer * (0.65 + 0.45 * powder)) * (0.65 + 0.40 * hFrac);
                 vec3 sc = mix(shadowC, litC, clamp(energy, 0.0, 1.0));
-                // Cool dense bases, warm translucent edges at low sun.
                 sc *= mix(vec3(.82, .89, 1.0), vec3(1.05, 1.02, .98), transmission);
                 sc += sunL * phase * transmission * (1.14 - .24 * d + .32 * golden * hFrac) * (1.0 - rain * .78) * (1.0 - night * .88);
                 sc = mix(sc, mix(rainGrey * 1.08, rainGrey * 0.52, clamp(tau * 0.65 + (1.0 - hFrac) * 0.45, 0.0, 1.0)), rain * 0.85);
@@ -316,9 +438,11 @@ void main() {
         }
         cloud = clamp(1.0 - trans, 0.0, 1.0);
         if (cloud > 0.002) {
-            cloudCol = accum / cloud;
-            cloudCol = mix(cloudCol, haze, (1.0 - smoothstep(0.018, 0.28, e)) * 0.55);
+            float hazeK = (1.0 - smoothstep(0.018, 0.28, e)) * 0.55;
+            accum = mix(accum, haze * cloud, hazeK);
         }
+        cloudPremul = accum + cirCol * cirMask * (1.0 - cloud);
+        totalTrans = (1.0 - cirMask) * (1.0 - cloud);
     }
 
     // Procedural multi-temperature twinkling stars on clear nights (masked behind clouds & horizon)
@@ -328,7 +452,7 @@ void main() {
     // Smooth sun occlusion behind clouds with glowing forward-scattered rim
     float sunTrans = (1.0 - cloud) * (1.0 - cloud);
     vec3 cloudRim = sunL * pow(sdp, 18.0) * .92 * (1.0 - sunTrans) * (1.0 - cloud) * vis * (1.0 - moonK);
-    col = mix(col, cloudCol + cloudRim, cloud);
+    col = col * totalTrans + cloudPremul + cloudRim * cloud;
     col += halo * mix(0.28, 1.0, sunTrans);
     col = mix(col, discCol, disc * sunTrans);
     if (skyK.z > .001 && e < .085 + fogK * .74) {
@@ -346,52 +470,140 @@ void main() {
     finalColor = vec4(encodeOut(col, outScale), 1.0 - bloom);
 })";
 
-// ---------------------------------------------------------------- dual-radius ambient occlusion + SSCS (High)
-// Half-res from multisampled near-pass depth (sample 0): 1-texel normal reconstruction, 5 tight near taps (R=0.75 m),
-// 5 wider architectural taps (R=2.8 m), plus 6-step short-range screen-space contact shadows (0.02..0.35 m thickness).
-// Out: loc 0 RGBA8 (r = AO, g = contact shadow, b = 1, a = shaftMask/255), loc 1 R16F (r = view depth).
-static const char* SSAO_FS = R"(#version 330
-in vec2 fragTexCoord;
-uniform sampler2DMS depthMS;  // multisampled near-pass depth, full size (sample 0)
-uniform bool makeShaftMask;
-uniform vec4 proj;            // tan(fovy / 2) * aspect, tan(fovy / 2), near, far
-uniform vec2 texel;           // one full-size texel
-uniform vec4 sunV;            // sunDir in camera view space (xyz), SSCS strength (w: 0 at night/fog/rain)
-layout(location = 0) out vec4 outAO;
-layout(location = 1) out float outDepth;
-float linz(float d) { float z = d * 2.0 - 1.0; return 2.0 * proj.z * proj.w / (proj.w + proj.z - z * (proj.w - proj.z)); }
-vec3 viewPos(vec2 uv) {
-    ivec2 sz = textureSize(depthMS);
-    ivec2 p = clamp(ivec2(floor(uv * vec2(sz))), ivec2(0), sz - 1);
-    vec2 uvc = (vec2(p) + 0.5) * texel;
-    return vec3((uvc * 2.0 - 1.0) * proj.xy, -1.0) * linz(texelFetch(depthMS, p, 0).r);
+// ---------------------------------------------------------------- GPU gl_VertexID rain streaks (0 B VBO)
+static const char* RAIN_VS = R"(#version 330
+uniform mat4 mvp;
+uniform vec3 camPos;
+uniform vec3 camFwd;
+uniform vec4 rainParams; // x = now, y = rain(0..1), z = alpha, w = unused
+out vec4 vCol;
+out vec3 vRel;
+uint hashRain(uint x) {
+    uint h = x * 374761393u + 7u * 668265263u + 31u * 2246822519u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
 }
 void main() {
-    ivec2 sz = textureSize(depthMS);
-    ivec2 p0 = clamp(ivec2(floor(fragTexCoord * vec2(sz))), ivec2(0), sz - 1);
-    float d = texelFetch(depthMS, p0, 0).r;
-    // Pack four full-resolution visibility tests in the RGBA8 alpha byte (exact 0..15).
-    float mask = 0.0;
-    if (makeShaftMask) {
-        ivec2 p = ivec2(gl_FragCoord.xy) * 2;
-        if (all(lessThan(p + 1, sz))) {
-            vec4 depths = vec4(texelFetch(depthMS, p, 0).r,
-                              texelFetch(depthMS, p + ivec2(1,0), 0).r,
-                              texelFetch(depthMS, p + ivec2(0,1), 0).r,
-                              texelFetch(depthMS, p + 1, 0).r);
-            mask = dot(vec4(greaterThan(depths, vec4(.9999))), vec4(1,2,4,8)) * (1.0 / 255.0);
-        }
+    uint drop = uint(gl_VertexID >> 1);
+    int tail = gl_VertexID & 1;
+    uint h = hashRain(drop);
+    const float BOX = 44.0, H = 36.0, SPEED = 10.5, LEN = 0.55;
+    vec3 wind = vec3(0.22, 0.0, 0.10);
+    float hx = float(h & 1023u) * (BOX / 1024.0);
+    float hz = float((h >> 10u) & 1023u) * (BOX / 1024.0);
+    float hy = float((h >> 20u) & 1023u) * (1.0 / 1024.0);
+    float x = hx + BOX * floor((camPos.x - hx) / BOX + 0.5);
+    float z = hz + BOX * floor((camPos.z - hz) / BOX + 0.5);
+    float fall = mod(rainParams.x * SPEED * (0.9 + 0.2 * hy) + hy * H, H);
+    float y = camPos.y + H * 0.5 - fall;
+    vec3 p = vec3(x + wind.x * (H - fall), y, z + wind.z * (H - fall));
+    vec3 d = p - camPos;
+    float dd = dot(d, d);
+    if (dot(d, camFwd) < 0.5 || dd > 484.0) {
+        vCol = vec4(0.0);
+        vRel = vec3(0.0);
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
     }
-    if (d > 0.99999) { outAO = vec4(1.0, 1.0, 1.0, mask); outDepth = 1e4; return; }
+    float len = LEN * (dd < 36.0 ? 1.6 : 1.0);
+    vec3 pos = tail == 0 ? p : vec3(p.x - wind.x * len, p.y + len, p.z - wind.z * len);
+    vCol = vec4(210.0 / 255.0, 218.0 / 255.0, 232.0 / 255.0, tail == 0 ? rainParams.z : 0.0);
+    vRel = pos - camPos;
+    gl_Position = mvp * vec4(pos, 1.0);
+})";
+
+static const char* RAIN_FS = "#version 330\n" GOLDEN_FN R"(
+in vec4 vCol;
+in vec3 vRel;
+uniform vec3 camPos;
+uniform vec3 sunDir;
+uniform vec3 sunCol;
+uniform vec3 ambCol;
+uniform vec3 fogCol;
+uniform float fogDen;
+uniform float night;
+uniform float time;
+uniform float wet;
+uniform float clearK;
+uniform float outScale;
+uniform vec4 shadowMisc;
+out vec4 finalColor;
+)" FOG_FN R"(
+void main() {
+    if (vCol.a < 0.004) discard;
+    vec3 wPos = camPos + vRel;
+    float dist = length(vRel);
+    vec3 V = -vRel / max(dist, 1e-3);
+    vec3 mist = fogColorAt(wPos, V);
+    float f = fogAmountAt(wPos, dist, false, mist);
+    vec3 base = toLin(vCol.rgb);
+    float fwd = pow(max(dot(-V, sunDir), 0.0), 4.0) * (1.0 - night * 0.85) * clearK;
+    vec3 col = base * (ambCol * 1.15 + sunCol * (0.58 + 0.35 * fwd) + vec3(0.032, 0.030, 0.036) * night);
+    col = mix(col, mist, f);
+    finalColor = vec4(encodeOut(col, outScale), vCol.a);
+})";
+
+// ---------------------------------------------------------------- Step 1: Linearize half-res depth + shaft mask
+// Reads msDepthTex sequentially (100% cache-coherent) into tiny L2-resident R16F aoDepth + aoB.a shaft mask.
+static const char* DEPTH_LIN_FS = R"(#version 330
+uniform sampler2DMS depthMS;
+uniform bool makeShaftMask;
+uniform vec4 proj; // tanHalf*aspect, tanHalf, near, far
+layout(location = 0) out vec4 outMask;
+layout(location = 1) out float outDepth;
+const float NEAR_SPLIT = 0.85;
+float linz(float d) { float z = (d * (1.0 / NEAR_SPLIT)) * 2.0 - 1.0; return 2.0 * proj.z * proj.w / (proj.w + proj.z - z * (proj.w - proj.z)); }
+void main() {
+    ivec2 sz = textureSize(depthMS);
+    ivec2 p = clamp(ivec2(gl_FragCoord.xy) * 2, ivec2(0), sz - 1);
+    float d0 = texelFetch(depthMS, p, 0).r;
+    float mask = 0.0;
+    if (makeShaftMask && all(lessThan(p + 1, sz))) {
+        vec4 depths = vec4(d0,
+                           texelFetch(depthMS, p + ivec2(1, 0), 0).r,
+                           texelFetch(depthMS, p + ivec2(0, 1), 0).r,
+                           texelFetch(depthMS, p + ivec2(1, 1), 0).r);
+        mask = dot(vec4(greaterThan(depths, vec4(0.9999))), vec4(1, 2, 4, 8)) * (1.0 / 255.0);
+    }
+    outMask = vec4(1.0, 1.0, 1.0, mask);
+    outDepth = (d0 >= NEAR_SPLIT - 1e-5) ? 1e4 : linz(d0);
+})";
+
+// ---------------------------------------------------------------- Step 2: Dual-radius AO + SSCS from L2-resident R16F aoDepth
+// All 4 normal + 10 AO + 6 SSCS taps read tiny L2-resident R16F aoDepth (zero random reads into 4x MSAA depth!).
+static const char* SSAO_FS = R"(#version 330
+in vec2 fragTexCoord;
+uniform sampler2D texture0;   // aoB (.a = packed 2x2 sky shaft mask)
+uniform sampler2D aoDepthTex; // half-res R16F linear view depth
+uniform vec4 proj;            // tan(fovy / 2) * aspect, tan(fovy / 2), near, far
+uniform vec2 texel;           // one half-res texel (1/aw, 1/ah)
+uniform vec4 sunV;            // sunDir in camera view space (xyz), SSCS strength (w: 0 at night/fog/rain)
+out vec4 finalColor;
+
+vec3 viewPosTexel(ivec2 p, ivec2 sz) {
+    ivec2 q = clamp(p, ivec2(0), sz - 1);
+    float z = texelFetch(aoDepthTex, q, 0).r;
+    vec2 uv = (vec2(q) + 0.5) * texel;
+    return vec3((uv * 2.0 - 1.0) * proj.xy, -1.0) * z;
+}
+vec3 viewPosUV(vec2 uv, ivec2 sz) {
+    ivec2 q = clamp(ivec2(floor(uv * vec2(sz))), ivec2(0), sz - 1);
+    float z = texelFetch(aoDepthTex, q, 0).r;
+    vec2 uvc = (vec2(q) + 0.5) * texel;
+    return vec3((uvc * 2.0 - 1.0) * proj.xy, -1.0) * z;
+}
+void main() {
+    ivec2 sz = textureSize(aoDepthTex, 0);
+    ivec2 p0 = clamp(ivec2(gl_FragCoord.xy), ivec2(0), sz - 1);
+    float mask = texelFetch(texture0, p0, 0).a;
+    float z = texelFetch(aoDepthTex, p0, 0).r;
+    if (z >= 190.0) { finalColor = vec4(1.0, 1.0, 1.0, mask); return; }
+
     vec2 uv = (vec2(p0) + 0.5) * texel;
-    vec3 P = vec3((uv * 2.0 - 1.0) * proj.xy, -1.0) * linz(d);
-    float z = -P.z;
-    // Both AO and contact shadows have faded completely by this depth.
-    if (z >= 190.0) { outAO = vec4(1.0, 1.0, 1.0, mask); outDepth = z; return; }
-    // 1-texel normal reconstruction step for crisp curb/skater/rail edges (explicit screen-border guard avoids 0/0 NaN)
-    vec2 ex = vec2(texel.x, 0.0), ey = vec2(0.0, texel.y);
-    vec3 a = viewPos(uv + ex) - P, b = P - viewPos(uv - ex);
-    vec3 c = viewPos(uv + ey) - P, f = P - viewPos(uv - ey);
+    vec3 P = vec3((uv * 2.0 - 1.0) * proj.xy, -1.0) * z;
+    // 1-texel normal reconstruction in L2-resident R16F depth with screen-border guard
+    vec3 a = viewPosTexel(p0 + ivec2(1, 0), sz) - P, b = P - viewPosTexel(p0 - ivec2(1, 0), sz);
+    vec3 c = viewPosTexel(p0 + ivec2(0, 1), sz) - P, f = P - viewPosTexel(p0 - ivec2(0, 1), sz);
     vec3 dx = p0.x <= 0 ? a : (p0.x >= sz.x - 1 ? b : (abs(a.z) < abs(b.z) ? a : b));
     vec3 dy = p0.y <= 0 ? c : (p0.y >= sz.y - 1 ? f : (abs(c.z) < abs(f.z) ? c : f));
     vec3 cr = cross(dx, dy);
@@ -401,25 +613,22 @@ void main() {
 
     float ignV = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     float ang = 6.2831853 * ignV;
-    // Dual-radius spiral: 5 tight contact taps (0.75 m) + 5 wider architectural taps (2.8 m)
     const float R1 = 0.75;
     const float R2 = 2.80;
     vec2 rad1 = min(R1 / (2.0 * proj.xy * z), vec2(0.08));
     vec2 rad2 = min(R2 / (2.0 * proj.xy * z), vec2(0.16));
     float sumNear = 0.0, sumWide = 0.0;
-    // Rotate both spirals with the same golden-angle step. Only the initial
-    // orientation varies by pixel. Keep all ten taps and the original radii.
     const float ga = 2.39996323;
     const mat2 stepRot = mat2(cos(ga), sin(ga), -sin(ga), cos(ga));
     const mat2 wideRot = mat2(cos(5.0 * ga), sin(5.0 * ga), -sin(5.0 * ga), cos(5.0 * ga));
     vec2 axis = vec2(cos(ang), sin(ang));
     for (int i = 0; i < 5; i++) {
         float t = (float(i) + 0.55) / 5.0;
-        vec3 v1 = viewPos(uv + axis * rad1 * t) - P;
+        vec3 v1 = viewPosUV(uv + axis * rad1 * t, sz) - P;
         float vv1 = dot(v1, v1);
         sumNear += max(dot(v1, N) - 0.018 - 0.0018 * z, 0.0) / (vv1 + 0.025) * (1.0 - smoothstep(R1 * R1, 4.0 * R1 * R1, vv1));
 
-        vec3 v2 = viewPos(uv + (wideRot * axis) * rad2 * t) - P;
+        vec3 v2 = viewPosUV(uv + (wideRot * axis) * rad2 * t, sz) - P;
         axis = stepRot * axis;
         float vv2 = dot(v2, v2);
         sumWide += max(dot(v2, N) - 0.045 - 0.003 * z, 0.0) / (vv2 + 0.14) * (1.0 - smoothstep(R2 * R2, 3.8 * R2 * R2, vv2));
@@ -439,9 +648,9 @@ void main() {
             vec2 suv = (Q.xy / (-Q.z * proj.xy)) * 0.5 + 0.5;
             if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
             ivec2 sp = clamp(ivec2(floor(suv * vec2(sz))), ivec2(0), sz - 1);
-            float sd = texelFetch(depthMS, sp, 0).r;
-            if (sd < 0.99999) {
-                float dz = (-Q.z) - linz(sd);
+            float szLin = texelFetch(aoDepthTex, sp, 0).r;
+            if (szLin < 5000.0) {
+                float dz = (-Q.z) - szLin;
                 if (dz > 0.02 && dz < 0.35) {
                     hit = max(hit, (1.0 - frac * 0.55) * smoothstep(0.02, 0.055, dz) * (1.0 - smoothstep(0.22, 0.35, dz)));
                 }
@@ -450,8 +659,7 @@ void main() {
         float fade = (1.0 - smoothstep(28.0, 45.0, z)) * sunV.w;
         cs = mix(0.55, 1.0, 1.0 - hit * fade);
     }
-    outAO = vec4(ao, cs, 1.0, mask);
-    outDepth = z;
+    finalColor = vec4(ao, cs, 1.0, mask);
 })";
 
 // separable bilateral blur for AO (.r) and SSCS (.g) that stops cleanly at R16F depth edges (aoDepthTex.r)
@@ -589,7 +797,6 @@ static const char* POST_FS = R"(#version 330
 in vec2 fragTexCoord;
 uniform sampler2D texture0;
 uniform sampler2D bloomTex;
-uniform sampler2D bloomTex2;
 uniform vec3 gain;
 uniform vec3 lift;
 uniform vec4 params;   // saturation, contrast, bloom, vignette
@@ -608,8 +815,9 @@ uniform float roll;           // golden hour highlight roll
 uniform float inScale;        // undoes the 8-bit scene's outScale
 out vec4 finalColor;
 
+const float NEAR_SPLIT = 0.85;
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
-float linz(float d) { float z = d * 2.0 - 1.0; return 2.0 * aoInfo.y * aoInfo.z / (aoInfo.z + aoInfo.y - z * (aoInfo.z - aoInfo.y)); }
+float linz(float d) { float z = (d * (1.0 / NEAR_SPLIT)) * 2.0 - 1.0; return 2.0 * aoInfo.y * aoInfo.z / (aoInfo.z + aoInfo.y - z * (aoInfo.z - aoInfo.y)); }
 vec3 decodeIn(vec3 c) { return hdrOn > 0.5 ? max(c, vec3(0.0)) : max(c, vec3(0.0)) * max(c, vec3(0.0)) * inScale; }
 
 // AO + SSCS up to full size: the four nearest half-size values, weighted toward those at this pixel's depth
@@ -617,7 +825,7 @@ vec2 aoAt(vec2 uv) {
     ivec2 dsz = textureSize(depthTex);
     ivec2 dp = clamp(ivec2(floor(uv * vec2(dsz))), ivec2(0), dsz - 1);
     float d = texelFetch(depthTex, dp, 0).r;
-    if (d > 0.99999) return vec2(1.0);
+    if (d >= NEAR_SPLIT - 1e-5) return vec2(1.0);
     float z = linz(d);
     if (z >= 190.0) return vec2(1.0);
     vec2 b = uv / aoTexel - 0.5, f = fract(b);
@@ -705,9 +913,9 @@ void main() {
         c *= mix(vec3(1.0), aoRGB * aocs.y, aoWeight);
     }
 
-    // 4-level Karis/Tent linear HDR bloom (skipped on Low quality to avoid uninitialized reads & save bandwidth)
+    // 4-level Karis/Tent linear HDR bloom (bloomB folded into bloomA during upsample -> 1 full-res fetch)
     if (params.z > 0.001) {
-        c += (texture(bloomTex, uv).rgb * 0.52 + texture(bloomTex2, uv).rgb * 0.26) * params.z;
+        c += texture(bloomTex, uv).rgb * (0.52 * params.z);
     }
 
     // 8-tap IGN-jittered golden-hour sun shafts gated by BOTH near-pass msDepthTex AND scene.texture luminance
@@ -763,4 +971,21 @@ void main() {
     c += (ign(gl_FragCoord.xy) - 0.5) / 255.0;
     finalColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 })";
+
+static const char* UPSCALE_VS = R"(#version 330
+out vec2 uv;
+void main() {
+    vec2 p = vec2((gl_VertexID & 1) * 4 - 1, (gl_VertexID & 2) * 2 - 1);
+    uv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+})";
+
+static const char* UPSCALE_FS = R"(#version 330
+in vec2 uv;
+uniform sampler2D tex;
+out vec4 finalColor;
+void main() {
+    finalColor = texture(tex, uv);
+})";
+
 

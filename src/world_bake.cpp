@@ -435,10 +435,12 @@ void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& outs, BakeSc
             out.verts = nv;
             out.a.resize(nv * sizeof(QA));
             out.b.resize(nv * sizeof(QB));
+            out.h.resize(nv);
             QA* pa = reinterpret_cast<QA*>(out.a.data());
             QB* pb = reinterpret_cast<QB*>(out.b.data());
+            unsigned char* ph = out.h.data();
             const QV* src = sc.uniqQ.data();
-            for (size_t i = 0; i < nv; i++) { pa[i] = src[i].a; pb[i] = src[i].b; }
+            for (size_t i = 0; i < nv; i++) { pa[i] = src[i].a; pb[i] = src[i].b; ph[i] = src[i].h; }
             writeTriangles<uint16_t>(out, sc.idx);
             if (!out.ch.count) outs.pop_back();
             vd.clear();
@@ -455,13 +457,13 @@ void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& outs, BakeSc
             v.a.p[0] = (uint16_t)std::min<uint32_t>(x, Q_MAX);
             v.a.p[1] = (uint16_t)std::min<uint32_t>(y, Q_MAX);
             v.a.p[2] = (uint16_t)std::min<uint32_t>(z, Q_MAX);
-            memcpy(v.a.c, q.c, 4);
-            encodeOct(q.n, v.b.oct);
+            encodeOct(q.n, v.a.oct);
+            memcpy(v.b.c, q.c, 4);
             if (q.n[3] == NRM_EXPLICIT) {
-                v.b.h = U8_EXPLICIT_SENTINEL;
+                v.h = U8_EXPLICIT_SENTINEL;
             } else {
                 float hg = std::clamp(q.y - q.gy, 0.f, H_MAX);
-                v.b.h = (uint8_t)std::clamp((int)lroundf(hg * 40.f), 0, 254);
+                v.h = (uint8_t)std::clamp((int)lroundf(hg * 40.f), 0, 254);
             }
         };
 
@@ -518,25 +520,32 @@ void bakeChunkSingle(const World& w, MeshBuilder& mb, Baked& out, BakeScratch& s
     else out = Baked{};
 }
 
-// locations raylib binds by name: 0 vertexPosition, 1 vertexTexCoord (height above ground here), 2 vertexNormal,
-// 3 vertexColor; the shaders take a packed u16x3 position at 10 (PACKED_LOC). Packed chunks bind 3-byte QB (oct snorm8x2
-// at loc 2 + unorm8 height at loc 1) on a single shared VAO used for both near and far passes.
+// locations raylib binds by name: 0 vertexPosition, 1 vertexTexCoord, 2 vertexNormal, 3 vertexColor;
+// packed chunks use 4-byte-aligned 8 B QA (u16x3 pos at loc 10 + snorm8x2 oct normal at loc 2) and
+// 4 B QB (RGBA8 color at loc 3), plus a 1 B GL_R8 texture buffer (unit 5) for ground height / explicit flag.
 void setupPackedVao(unsigned& vao, unsigned vboA, unsigned vboB, unsigned ebo) {
     if (!vao) vao = rlLoadVertexArray();
     rlEnableVertexArray(vao);
     rlEnableVertexBuffer(vboA);
     glVertexAttribIPointer(PACKED_LOC, 3, GL_UNSIGNED_SHORT, sizeof(QA), nullptr);
     glEnableVertexAttribArray(PACKED_LOC);
-    rlSetVertexAttribute(3, 4, GL_UNSIGNED_BYTE, true, sizeof(QA), 6);
-    rlEnableVertexAttribute(3);
-    rlEnableVertexBuffer(vboB);
-    rlSetVertexAttribute(2, 2, GL_BYTE, true, sizeof(QB), 0);
+    rlSetVertexAttribute(2, 2, GL_BYTE, true, sizeof(QA), 6);
     rlEnableVertexAttribute(2);
-    rlSetVertexAttribute(1, 1, GL_UNSIGNED_BYTE, true, sizeof(QB), 2);
-    rlEnableVertexAttribute(1);
+    rlEnableVertexBuffer(vboB);
+    rlSetVertexAttribute(3, 4, GL_UNSIGNED_BYTE, true, sizeof(QB), 0);
+    rlEnableVertexAttribute(3);
     rlEnableVertexBufferElement(ebo);
     rlDisableVertexArray();
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+unsigned createHeightTbo(unsigned vboH) {
+    unsigned tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_BUFFER, tex);
+    glTexBuffer(GL_TEXTURE_BUFFER, GL_R8, vboH);
+    glBindTexture(GL_TEXTURE_BUFFER, 0);
+    return tex;
 }
 
 Chunk uploadStandalone(const Baked& bk) {
@@ -549,6 +558,8 @@ Chunk uploadStandalone(const Baked& bk) {
     if (ch.packed) {
         ch.vboA = rlLoadVertexBuffer(bk.a.data(), (int)bk.a.size(), false);
         ch.vboB = rlLoadVertexBuffer(bk.b.data(), (int)bk.b.size(), false);
+        ch.vboH = rlLoadVertexBuffer(bk.h.data(), (int)bk.h.size(), false);
+        ch.hTex = createHeightTbo(ch.vboH);
         ch.ebo = rlLoadVertexBufferElement(bk.idx.data(), (int)bk.idx.size(), false);
         setupPackedVao(ch.vao, ch.vboA, ch.vboB, ch.ebo);
         ch.vaoFar = ch.vao;
@@ -578,6 +589,8 @@ void freeStandaloneChunk(Chunk& ch) {
     if (ch.vaoFar && ch.vaoFar != ch.vao) rlUnloadVertexArray(ch.vaoFar);
     if (ch.vboA) rlUnloadVertexBuffer(ch.vboA);
     if (ch.vboB) rlUnloadVertexBuffer(ch.vboB);
+    if (ch.hTex) glDeleteTextures(1, &ch.hTex);
+    if (ch.vboH) rlUnloadVertexBuffer(ch.vboH);
     if (ch.ebo) rlUnloadVertexBuffer(ch.ebo);
     ch = Chunk{};
 }

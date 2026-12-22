@@ -4,7 +4,7 @@
 #include <mutex>
 
 struct World::GenLocks {
-    std::mutex signM, propM;
+    std::mutex signM, propM, hfM;
 };
 
 // Shared house/shop shell dimensions (used by world_city.cpp, world_shops.cpp, and world_interiors.cpp)

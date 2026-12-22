@@ -214,6 +214,7 @@ void init() {
     kind(2, 5, 0, taper(1, 0.85f));             // pedal bus riders' limbs
     kind(2, 4, 0, taper(0.035f, 0.02f));        // dog's tail
     kind(2, 4, 0, taper(0.022f, 0.016f));       // cat's tail
+    for (int sl : {8, 10, 16}) kind(2, sl, 0, 1.f); // wheels, axles, tokens, signals
     captureBatch = nullptr;
     rlSetRenderBatchActive(frameBatch);
     rlUnloadRenderBatch(cap);

@@ -21,7 +21,7 @@ struct World::DynPool {
     struct Pending { int slab; uint32_t vOff, vLen, iOff, iLen; };
     struct Batch { GLsync fence; std::vector<Pending> spans; };
     struct Slab {
-        unsigned vao = 0, vboA = 0, vboB = 0, ebo = 0;
+        unsigned vao = 0, vboA = 0, vboB = 0, vboH = 0, hTex = 0, ebo = 0;
         uint32_t capV = 0, capI = 0;
         uint64_t emptySince = 0;
         std::vector<Span> freeV, freeI;
@@ -67,13 +67,15 @@ struct World::DynPool {
     }
 
     static size_t bytes(const Slab& s) {
-        return size_t(s.capV) * (sizeof(QA) + sizeof(QB)) + size_t(s.capI) * sizeof(uint16_t);
+        return size_t(s.capV) * (sizeof(QA) + sizeof(QB) + 1u) + size_t(s.capI) * sizeof(uint16_t);
     }
 
     void destroy(Slab& s) {
         if (s.vao) rlUnloadVertexArray(s.vao);
         if (s.vboA) rlUnloadVertexBuffer(s.vboA);
         if (s.vboB) rlUnloadVertexBuffer(s.vboB);
+        if (s.hTex) glDeleteTextures(1, &s.hTex);
+        if (s.vboH) rlUnloadVertexBuffer(s.vboH);
         if (s.ebo) rlUnloadVertexBuffer(s.ebo);
         reservedBytes -= bytes(s);
         s = {};
@@ -123,10 +125,14 @@ struct World::DynPool {
         glGenBuffers(1, &s.vboB);
         glBindBuffer(GL_COPY_WRITE_BUFFER, s.vboB);
         glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)((size_t)s.capV * sizeof(QB)), nullptr, GL_STATIC_DRAW);
+        glGenBuffers(1, &s.vboH);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, s.vboH);
+        glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)s.capV, nullptr, GL_STATIC_DRAW);
         glGenBuffers(1, &s.ebo);
         glBindBuffer(GL_COPY_WRITE_BUFFER, s.ebo);
         glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)((size_t)s.capI * sizeof(uint16_t)), nullptr, GL_STATIC_DRAW);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        s.hTex = createHeightTbo(s.vboH);
         setupPackedVao(s.vao, s.vboA, s.vboB, s.ebo);
         s.freeV.push_back({0, s.capV});
         s.freeI.push_back({0, s.capI});
@@ -171,6 +177,7 @@ struct World::DynPool {
         s.emptySince = 0;
         copyToBuf(s.vboA, (size_t)vOff * sizeof(QA), bk.a.data(), bk.a.size());
         copyToBuf(s.vboB, (size_t)vOff * sizeof(QB), bk.b.data(), bk.b.size());
+        copyToBuf(s.vboH, (size_t)vOff, bk.h.data(), bk.h.size());
         copyToBuf(s.ebo, (size_t)iOff * sizeof(uint16_t), bk.idx.data(), bk.idx.size());
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 
@@ -182,7 +189,7 @@ struct World::DynPool {
         Chunk ch = bk.ch;
         ch.vertCount = (int)nv;
         ch.vao = s.vao; ch.vaoFar = s.vao;
-        ch.vboA = s.vboA; ch.vboB = s.vboB; ch.ebo = s.ebo;
+        ch.vboA = s.vboA; ch.vboB = s.vboB; ch.vboH = s.vboH; ch.hTex = s.hTex; ch.ebo = s.ebo;
         ch.baseVertex = (int)vOff;
         ch.idxByteOff = (uint32_t)((size_t)iOff * sizeof(uint16_t));
         ch.arena = arenaBase + si;
@@ -226,8 +233,12 @@ struct World::FolWork {
     Vector3 lastPlanCam{1e9f, 0, 1e9f}, lastPlanPlayer{1e9f, 0, 1e9f};
     FoliageStats lastStats{};
     bool hasLastStats = false;
+    int loadedPieces = 0;
+    size_t loadedGpuBytes = 0;
     // Persistent interior staging + dirty check (trimmed after 120 idle frames)
     BakeScratch roomScratch;
+    MeshBuilder roomMb;
+    Baked roomBk;
     Vector3 lastRoomCam{1e9f, 0, 1e9f};
     int roomIdle = 0;
 
@@ -390,7 +401,11 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
     FolWork& fw = *folWork;
     bool moved = Vector3DistanceSqr(cam, fw.lastRoomCam) >= 1.f;
     if (!moved && roomQueue.empty()) {
-        if (++fw.roomIdle == 120 && fw.roomScratch.g.capacity() > 0) fw.roomScratch = BakeScratch{};
+        if (++fw.roomIdle == 120 && (fw.roomScratch.g.capacity() > 0 || fw.roomMb.v.capacity() > 0)) {
+            fw.roomScratch = BakeScratch{};
+            fw.roomMb = MeshBuilder{};
+            fw.roomBk = Baked{};
+        }
         st.cached = (int)interiorMesh.size();
         return st;
     }
@@ -406,7 +421,11 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
     auto& want = roomQueue;
     nearbyRooms(cam, want);
     if (want.empty()) {
-        if (++fw.roomIdle == 120 && fw.roomScratch.g.capacity() > 0) fw.roomScratch = BakeScratch{};
+        if (++fw.roomIdle == 120 && (fw.roomScratch.g.capacity() > 0 || fw.roomMb.v.capacity() > 0)) {
+            fw.roomScratch = BakeScratch{};
+            fw.roomMb = MeshBuilder{};
+            fw.roomBk = Baked{};
+        }
     } else {
         fw.roomIdle = 0;
     }
@@ -415,11 +434,15 @@ InteriorStats World::updateInteriors(Vector3 cam, double budget) {
         if (!intPool) intPool.reset(new DynPool(131072, 393216, 3000));
         const InteriorSrc& s = interiorSrc[want[k].second];
         const House& h = houses[s.houseIdx];
-        MeshBuilder m;
+        MeshBuilder& m = fw.roomMb;
+        m.v.clear(); m.c.clear(); m.n.clear();
         m.smooth = SMOOTH_FLAT;
+        m.volN = nullptr; m.leafSrc = nullptr; m.detailB = nullptr; m.frozen = false;
         RNG hr = s.hr;
         buildHouseInteriorMesh(h, s.base, s.top, s.doorU, hr, m);
-        Baked bk;
+        Baked& bk = fw.roomBk;
+        bk.a.clear(); bk.b.clear(); bk.h.clear(); bk.idx.clear();
+        bk.ch = Chunk{}; bk.in = bk.verts = 0;
         bakeChunkSingle(*this, m, bk, fw.roomScratch);
         Chunk ch = intPool->upload(bk);
         ch.layer = LAYER_INTERIOR;
@@ -445,6 +468,8 @@ void World::freeInteriors() {
     if (folWork) {
         folWork->lastRoomCam = {1e9f, 0, 1e9f};
         folWork->roomScratch = BakeScratch{};
+        folWork->roomMb = MeshBuilder{};
+        folWork->roomBk = Baked{};
     }
     if (intPool) intPool->clear();
     releaseMallocPages();
@@ -500,8 +525,9 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
                 }
             });
     }
-    // Fast idle path: if camera & player barely moved and no background work is pending, skip full replanning.
-    bool moved = Vector3DistanceSqr(cam, fw.lastPlanCam) >= 1.f || Vector3DistanceSqr(player, fw.lastPlanPlayer) >= 1.f;
+    // Fast idle path: when no foliage work is pending, only replan after 8 m of movement
+    // (small relative to the 50 m prefetch margin between FOLIAGE_LOAD and DETAIL_DIST).
+    bool moved = Vector3DistanceSqr(cam, fw.lastPlanCam) >= 64.f || Vector3DistanceSqr(player, fw.lastPlanPlayer) >= 64.f;
     if (!moved && fw.hasLastStats && fw.busy.load(std::memory_order_relaxed) == 0) {
         bool idle = false;
         {
@@ -523,10 +549,12 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
     // Keep the original load/drop distances. Within the prefetch band, give
     // workers up to one second of lead in the direction of travel.
     float elapsed = (float)(t0 - fw.previousTime);
+    bool firstOrJump = (fw.previousTime == 0.0);
     Vector3 delta = Vector3Subtract(cam, fw.previousCam);
     fw.previousTime = t0;
     fw.previousCam = cam;
     float step2 = Vector3LengthSqr(delta);
+    if (step2 >= 80.f * 80.f) firstOrJump = true;
     if (elapsed > 0.f && elapsed < .1f && step2 > 0.f && step2 < sq(100.f * elapsed)) {
         Vector3 ahead = Vector3Add(cam, Vector3Scale(delta, 1.f / elapsed));
         auto priority = [&](int i) {
@@ -557,6 +585,8 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
             if (folPool) folPool->release(p.ch);
             else freeStandaloneChunk(p.ch);
             folCells[p.cell].loaded--; st.freed++; p.state = 0;
+            fw.loadedPieces--;
+            fw.loadedGpuBytes -= p.gpuBytes;
         }
     }
     // Track the last use before submitting another frame. A teleport often
@@ -568,7 +598,10 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
         if (boxDist2D(c.c0, c.c1, cam.x, cam.z) > 150.f) continue;
         if (!c.ready()) { urgent = true; break; }
     }
-    double limit = urgent ? std::max(budget, 8e-3) : budget;
+    // Cap continuous-motion urgent upload to 2 ms to stay inside a 60 fps frame budget;
+    // allow 8 ms only on startup or big camera teleports (> 80 m).
+    double urgentCap = firstOrJump ? 8e-3 : 2e-3;
+    double limit = urgent ? std::max(budget, urgentCap) : budget;
     std::stable_sort(done.begin(), done.end(), [&](const FolWork::FolDone& a, const FolWork::FolDone& b) {
         const FoliageCell &ca = folCells[folPieces[a.piece].cell], &cb = folCells[folPieces[b.piece].cell];
         return boxDist2D(ca.c0, ca.c1, cam.x, cam.z) < boxDist2D(cb.c0, cb.c1, cam.x, cam.z);
@@ -583,13 +616,15 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
         double uploadLimit = dist < DETAIL_DIST ? std::max(limit, 1.5e-3) : limit;
         if (st.uploaded && GetTime() - t0 >= uploadLimit) { keep.push_back(std::move(d)); continue; }
         if (!folPool) folPool.reset(new DynPool(131072, 262144, 2000));
-        p.gpuBytes = d.bk.a.size() + d.bk.b.size() + d.bk.idx.size();
+        p.gpuBytes = d.bk.a.size() + d.bk.b.size() + d.bk.h.size() + d.bk.idx.size();
         p.ch = folPool->upload(d.bk);
         p.ch.layer = LAYER_DETAIL;
         p.ch.c0 = c.c0;
         p.ch.c1 = c.c1;
         p.state = 3;
         folCells[p.cell].loaded++;
+        fw.loadedPieces++;
+        fw.loadedGpuBytes += p.gpuBytes;
         st.uploaded++;
         d.bk = Baked{};
     }
@@ -598,8 +633,8 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
         for (auto& d : keep) fw.done.push_back(std::move(d));
     }
     if (folPool) st.reservedMB = folPool->reservedBytes / 1048576.0;
-    for (auto& p : folPieces)
-        if (p.state == 3) { st.loaded++; st.gpuMB += p.gpuBytes / 1048576.0; }
+    st.loaded = fw.loadedPieces;
+    st.gpuMB = fw.loadedGpuBytes / 1048576.0;
     for (auto& c : folCells) {
         if (boxDist2D(c.c0, c.c1, cam.x, cam.z) >= DETAIL_DIST) continue;
         st.cellsNear++;
@@ -612,7 +647,12 @@ FoliageStats World::updateFoliage(Vector3 cam, Vector3 player, double budget) {
 }
 
 void World::freeFoliage() {
-    if (folWork) folWork->stop();
+    if (folWork) {
+        folWork->stop();
+        folWork->loadedPieces = 0;
+        folWork->loadedGpuBytes = 0;
+        folWork->hasLastStats = false;
+    }
     for (auto& p : folPieces) {
         if (p.state == 3) {
             if (folPool) folPool->release(p.ch);

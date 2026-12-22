@@ -13,20 +13,22 @@ void bumpWorldEpoch();
 struct GVert { float x, y, z; signed char n[4]; unsigned char c[4]; float gy; };
 static_assert(sizeof(GVert) == 24, "packed vertex");
 
-// Packed layout (13 bytes/vert on GPU): u16x3 steps of 1/128 m (7.8 mm) from chunkOrg + color (10 B QA);
-// Y-up octahedral snorm8x2 normal + unorm8 height above ground (3 B QB, 255 = NRM_EXPLICIT, 0..254 = 0..6.35 m).
+// Packed layout (13 bytes/vert on GPU, 4-byte aligned on all VBOs for Apple Silicon Metal):
+// 8 B QA: u16x3 steps of 1/128 m (7.8 mm) from chunkOrg + Y-up octahedral snorm8x2 normal;
+// 4 B QB: RGBA8 color (alpha = material);
+// 1 B H (GL_R8 texture buffer): unorm8 height above ground (255 = NRM_EXPLICIT, 0..254 = 0..6.35 m).
 constexpr float QS = 1.f / 128.f;
 constexpr long Q_MAX = 65535l;
 constexpr uint8_t U8_EXPLICIT_SENTINEL = 255u;
 constexpr float H_MAX = 6.35f; // 254 / 40.0 m
-struct QA { uint16_t p[3]; unsigned char c[4]; };
-struct QB { signed char oct[2]; uint8_t h; };
-struct QV { QA a; QB b; }; // 14 B padded on CPU (zero tail byte); 10 B QA + 3 B QB = 13 B/vert on GPU
+struct QA { uint16_t p[3]; signed char oct[2]; };
+struct QB { unsigned char c[4]; };
+struct QV { QA a; QB b; uint8_t h; }; // 14 B padded on CPU (zero tail byte); 8 B QA + 4 B QB + 1 B H = 13 B/vert on GPU
 struct PC { float x, y, z; unsigned char c[4]; };
 struct NG { signed char n[4]; float h; };
 struct FV { PC a; NG b; };
-static_assert(sizeof(QA) == 10 && sizeof(QB) == 3 && sizeof(QV) == 14 && sizeof(FV) == 24, "packed vertex");
-struct Baked { Chunk ch; BigVec<unsigned char> a, b, idx; size_t in = 0, verts = 0; };
+static_assert(sizeof(QA) == 8 && sizeof(QB) == 4 && sizeof(QV) == 14 && sizeof(FV) == 24, "packed vertex");
+struct Baked { Chunk ch; BigVec<unsigned char> a, b, h, idx; size_t in = 0, verts = 0; };
 
 // Y-up octahedral normal encoding (exact inverse of CITY_VS decode).
 static inline void encodeOct(const signed char n[3], signed char out[2]) {
@@ -84,6 +86,7 @@ inline int regionBandForKey(int key) {
 void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& out, BakeScratch& sc);
 void bakeChunkSingle(const World& w, MeshBuilder& mb, Baked& out, BakeScratch& sc);
 void setupPackedVao(unsigned& vao, unsigned vboA, unsigned vboB, unsigned ebo);
+unsigned createHeightTbo(unsigned vboH);
 Chunk uploadStandalone(const Baked& bk);
 void freeStandaloneChunk(Chunk& ch);
 void initChunkMeta(const World& w, Chunk& ch, int key);

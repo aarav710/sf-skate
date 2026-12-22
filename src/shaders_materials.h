@@ -18,9 +18,12 @@ uniform vec4 streetGrid[3]; // x, z, spacing, half width
 vec3 surfaceGrain(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 t = f * f * (3.0 - 2.0 * f);
-    float a = h21(i), b = h21(i + vec2(1, 0)), c = h21(i + vec2(0, 1)), d = h21(i + vec2(1));
-    vec2 slope = vec2(mix(b-a, d-c, t.y), mix(c-a, d-b, t.x));
-    return vec3(mix(mix(a, b, t.x), mix(c, d, t.x), t.y), 6.0 * f * (1.0-f) * slope);
+    vec4 c = fract(vec4(i, i + 1.0) * vec4(123.34, 456.21, 123.34, 456.21));
+    vec4 q = c * (c + 45.32);
+    vec4 h = q.xzxz + q.yyww;
+    vec4 v = fract((c.xzxz + h) * (c.yyww + h));
+    vec2 slope = vec2(mix(v.y - v.x, v.w - v.z, t.y), mix(v.z - v.x, v.w - v.y, t.x));
+    return vec3(mix(mix(v.x, v.y, t.x), mix(v.z, v.w, t.x), t.y), 6.0 * f * (1.0 - f) * slope);
 }
 
 #if !FAR
@@ -510,7 +513,8 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     g *= (1.0 - 0.62 * slick) * (0.85 + 0.35 * gust);
     vec3 N = normalize(vec3(-g.x, 1.0, -g.y));
     float ndv = max(dot(N, V), 0.0);
-    float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    float om = 1.0 - ndv; float om2 = om * om;
+    float fres = 0.02 + 0.98 * (om2 * om2 * om);
     vec3 R = reflect(-V, N);
     R.y = abs(R.y);
     float wRough = mix(0.038, 0.12, smoothstep(30.0, 1600.0, dist)) * (1.0 - 0.38 * slick);
@@ -525,9 +529,12 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     vec3 deepTint = m == MAT_SEA ? vec3(0.009, 0.036, 0.062) : base * 0.32;
     vec3 waterBody = mix(deepTint, shallowTint, absorb) * (ambL * 1.15 + sunL * 0.28);
     vec3 col = mix(waterBody, env, clamp(fres, 0.0, 0.94));
-    float sssWave = pow(max(dot(-V, normalize(sunDir + vec3(0.0, 0.32, 0.0))), 0.0), 4.0)
-                  * clamp(crest * 0.55 + 0.32, 0.0, 1.2) * (1.0 - ndv * 0.7) * (1.0 - night * 0.85) * clearK;
-    col += vec3(0.035, 0.26, 0.22) * sunL * sssWave * sh * 0.85;
+    if (clearK > 0.001 && sh > 0.001) {
+        float sv = max(dot(-V, normalize(sunDir + vec3(0.0, 0.32, 0.0))), 0.0);
+        float sv2 = sv * sv;
+        float sssWave = (sv2 * sv2) * clamp(crest * 0.55 + 0.32, 0.0, 1.2) * (1.0 - ndv * 0.7) * (1.0 - night * 0.85) * clearK;
+        col += vec3(0.035, 0.26, 0.22) * sunL * sssWave * sh * 0.85;
+    }
     vec3 spec = sh > 0.001 ? sunL * evalPBRSpec(N, V, sunDir, wRough, vec3(0.02)) * 2.2 * sh * (1.0 - wet * 0.65) : vec3(0.0);
     float lowW = shadowMisc.z * smoothstep(60.0, 500.0, dist);
     if (lowW > 0.0 && sh > 0.001) {
@@ -542,7 +549,8 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     if (lon > 0.01 && abs(R.y) < 0.34) {
         float az = atan(R.z, R.x);
         float cityBand = (1.0 - smoothstep(0.0, 0.34, abs(R.y))) * (0.45 + 0.55 * vnoise(vec2(az * 7.5, 1.3)));
-        float shimmer = pow(max(vnoise(vec2(az * 24.0 + g.x * 5.0, dist * 0.022 + g.y * 8.5 + t * 0.75)), 0.0), 3.0);
+        float shN = max(vnoise(vec2(az * 24.0 + g.x * 5.0, dist * 0.022 + g.y * 8.5 + t * 0.75)), 0.0);
+        float shimmer = shN * shN * shN;
         vec3 cityRefl = mix(vec3(1.0, 0.58, 0.20), vec3(0.82, 0.88, 1.0), h21(vec2(floor(az * 18.0), 2.0)));
         col += cityRefl * shimmer * cityBand * fres * lon * 0.45 * (1.0 - wet * 0.3);
     }

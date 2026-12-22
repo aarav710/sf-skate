@@ -179,9 +179,10 @@ constexpr float INTERIOR_LOAD = 80.f, INTERIOR_DROP = 95.f;
 // count is the index count; packed chunks store u16x3 steps of org.w (1/128 m = 7.8 mm) from org.xyz
 constexpr int PACKED_LOC = 10;
 struct Chunk {
-    static constexpr size_t PACKED_QA_BYTES = 10;
-    static constexpr size_t PACKED_QB_BYTES = 3;
-    unsigned vao = 0, vaoFar = 0, vboA = 0, vboB = 0, ebo = 0;
+    static constexpr size_t PACKED_QA_BYTES = 8;
+    static constexpr size_t PACKED_QB_BYTES = 4;
+    static constexpr size_t PACKED_H_BYTES = 1;
+    unsigned vao = 0, vaoFar = 0, vboA = 0, vboB = 0, vboH = 0, hTex = 0, ebo = 0;
     int count = 0;
     int vertCount = 0;           // number of unique vertices in this chunk's slice
     int baseVertex = 0;          // base vertex for glDrawElementsBaseVertex inside shared arena
@@ -312,12 +313,14 @@ struct World {
     void updateRegions(Vector3 camPos, bool forceLoad = false);
     // Upload minimap texture directly from an mmap-backed BigVec<Color> (avoids 9.14 MB Malloc Large retention)
     Texture2D loadMapTexture(bool peninsula);
+    void buildMapPixels565(bool peninsula, BigVec<uint16_t>& out, int& outW, int& outH);
     // Release generation-only CPU caches (doorWays) and compact spatial/heightfield tables
     void finalizeCollision();
     void compactHeightfields();
     bool hasPendingBake() const;
     // slim: position and color only (the far pass)
     void drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly = false);
+    void drawWater(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim);
     void drawWater(const Shader& sh, bool slim);
     bool hasNearWater(Vector3 cam, float rad) const;
     // shadow maps: draw every chunk inside the light's box (lightView space: |x|,|y| < half, -zFar < z < 0).
@@ -353,6 +356,8 @@ struct World {
     // lipAtFrom: measure each surface's step at `from` (a rolling board, as for ground's lipAt)
     bool collideSwept(Vector3 from, Vector3& p, float r, float feetY, float height, Vector2* nrm, float* size = nullptr,
                       float stepUp = STEP_UP, bool lipAtFrom = false) const;
+    // fast 2D DDA line-of-sight / circle-swept blocking test over pgrid (exact boolean equivalent to collideSwept)
+    bool rayBlocked2D(Vector3 from, Vector3 to, float r, float feetY, float height, float stepUp = STEP_UP) const;
     bool solidAt(Vector3 p, bool bigProps = false, bool piers = false) const;   // buildings/decks (+ big prop boxes: the camera; + piers: boats)
     float ceiling(float x, float z, float feetY) const;        // lowest underside above the feet (1e9 if open sky)
     int houseAt(float x, float z, float y) const;              // index into houses if inside one, else -1
@@ -569,7 +574,9 @@ struct World {
     bool lombardCollide(Vector3& p, float r, float feetY, float height, Vector2* nrm, float* size, float stepUp, const Vector2* lipAt) const;
     bool lombardSolidAt(Vector3 p) const;
     BigVec<Chunk> chunks;
-    Chunk water{};
+    static constexpr int WATER_GRID = 4;
+    static constexpr int WATER_PARTS = WATER_GRID * WATER_GRID + 4;
+    std::vector<Chunk> waterChunks;
     float waterX0 = 0, waterZ0 = 0, waterBlk = 160.f;
     int waterBx = 0, waterBz = 0;
     std::vector<uint8_t> waterHas;   // 1 if the 160 m block contains bay/ocean water (for near-pass inland culling)
@@ -585,7 +592,7 @@ struct World {
 
     // generation scratch
     std::unordered_map<int, MeshBuilder> builders;
-    MeshBuilder waterB;
+    MeshBuilder waterB[WATER_PARTS];
     std::unordered_map<int, BigVec<LeafSrc>> leafScratch;   // per cell key, as generated
     bool keepFoliageMesh = false;    // also mesh the leaves into the detail layer while generating (headless checks)
     // bake finished regions on worker threads as soon as generation is done with them, and hand them to the GPU

@@ -19,12 +19,12 @@
 // Shared GL megabuffer arena for static packed chunks: packs chunks on CPU into mmap-backed BigVecs and uploads
 // each arena ONCE via glBufferData(exactBytes, cpuPtr, GL_STATIC_DRAW) with ZERO glBufferSubData.
 struct World::StaticArena {
-    static constexpr size_t TARGET_VERTS = 524288;              // ~512K verts: 6 MB vboA + 2 MB vboB
+    static constexpr size_t TARGET_VERTS = 524288;              // ~512K verts: 4 MB vboA + 2 MB vboB + 0.5 MB vboH
     static constexpr size_t TARGET_IDX_BYTES = 4 * 1024 * 1024; // ~2M uint16 indices: 4 MB ebo
-    unsigned vao = 0, vboA = 0, vboB = 0, ebo = 0;
+    unsigned vao = 0, vboA = 0, vboB = 0, vboH = 0, hTex = 0, ebo = 0;
     size_t usedVerts = 0, usedIdxBytes = 0;
     bool sealed = false;
-    BigVec<unsigned char> stageA, stageB, stageIdx;
+    BigVec<unsigned char> stageA, stageB, stageH, stageIdx;
 
     bool canFit(size_t nv, size_t idxBytes) const {
         if (sealed) return false;
@@ -38,11 +38,13 @@ struct World::StaticArena {
         if (stageA.empty()) {
             stageA.reserve(std::max(TARGET_VERTS * sizeof(QA), bk.a.size()));
             stageB.reserve(std::max(TARGET_VERTS * sizeof(QB), bk.b.size()));
+            stageH.reserve(std::max(TARGET_VERTS, bk.h.size()));
             stageIdx.reserve(std::max(TARGET_IDX_BYTES, bk.idx.size() + 4));
         }
         if (bk.a.size() > 0) {
             stageA.insert(stageA.end(), bk.a.begin(), bk.a.end());
             stageB.insert(stageB.end(), bk.b.begin(), bk.b.end());
+            stageH.insert(stageH.end(), bk.h.begin(), bk.h.end());
         }
         if (bk.idx.size() > 0) {
             stageIdx.resize(alignedIdx, 0);
@@ -50,7 +52,7 @@ struct World::StaticArena {
         }
         Chunk ch = bk.ch;
         ch.vertCount = (int)bk.verts;
-        ch.vao = ch.vaoFar = ch.vboA = ch.vboB = ch.ebo = 0;
+        ch.vao = ch.vaoFar = ch.vboA = ch.vboB = ch.vboH = ch.hTex = ch.ebo = 0;
         ch.baseVertex = (int)usedVerts;
         ch.idxByteOff = (uint32_t)alignedIdx;
         ch.arena = arenaTag;
@@ -66,27 +68,33 @@ struct World::StaticArena {
         if (usedVerts == 0) return;
         vboA = rlLoadVertexBuffer(stageA.data(), (int)stageA.size(), false);
         vboB = rlLoadVertexBuffer(stageB.data(), (int)stageB.size(), false);
+        vboH = rlLoadVertexBuffer(stageH.data(), (int)stageH.size(), false);
+        hTex = createHeightTbo(vboH);
         ebo = rlLoadVertexBufferElement(stageIdx.data(), (int)stageIdx.size(), false);
         setupPackedVao(vao, vboA, vboB, ebo);
         BigVec<unsigned char>().swap(stageA);
         BigVec<unsigned char>().swap(stageB);
+        BigVec<unsigned char>().swap(stageH);
         BigVec<unsigned char>().swap(stageIdx);
     }
 
     void stampChunk(Chunk& ch) const {
         ch.vao = vao; ch.vaoFar = vao;
-        ch.vboA = vboA; ch.vboB = vboB; ch.ebo = ebo;
+        ch.vboA = vboA; ch.vboB = vboB; ch.vboH = vboH; ch.hTex = hTex; ch.ebo = ebo;
     }
 
     void releaseGL() {
         BigVec<unsigned char>().swap(stageA);
         BigVec<unsigned char>().swap(stageB);
+        BigVec<unsigned char>().swap(stageH);
         BigVec<unsigned char>().swap(stageIdx);
         if (vao) rlUnloadVertexArray(vao);
         if (vboA) rlUnloadVertexBuffer(vboA);
         if (vboB) rlUnloadVertexBuffer(vboB);
+        if (hTex) glDeleteTextures(1, &hTex);
+        if (vboH) rlUnloadVertexBuffer(vboH);
         if (ebo) rlUnloadVertexBuffer(ebo);
-        vao = vboA = vboB = ebo = 0;
+        vao = vboA = vboB = vboH = hTex = ebo = 0;
         usedVerts = usedIdxBytes = 0;
         sealed = false;
     }
@@ -107,7 +115,7 @@ struct World::RegionSpill {
     struct RecHdr {
         int key;
         Chunk ch;
-        uint32_t aBytes, bBytes, idxBytes, verts;
+        uint32_t aBytes, bBytes, hBytes, idxBytes, verts;
     };
     struct Band {
         FILE* fp = nullptr;
@@ -115,6 +123,10 @@ struct World::RegionSpill {
         size_t packedIdxBytes = 0;
         int records = 0;
         bool loaded = false;
+        bool loading = false;
+        int loadRec = 0;
+        int sealedArena = 0;
+        Baked scratch;
         std::vector<std::unique_ptr<StaticArena>> arenas;
         std::vector<Chunk> chunks;
     };
@@ -150,11 +162,13 @@ struct World::RegionSpill {
             h.ch = bk.ch;
             h.aBytes = (uint32_t)bk.a.size();
             h.bBytes = (uint32_t)bk.b.size();
+            h.hBytes = (uint32_t)bk.h.size();
             h.idxBytes = (uint32_t)bk.idx.size();
             h.verts = (uint32_t)bk.verts;
             fwrite(&h, sizeof h, 1, bd.fp);
             if (h.aBytes) fwrite(bk.a.data(), 1, h.aBytes, bd.fp);
             if (h.bBytes) fwrite(bk.b.data(), 1, h.bBytes, bd.fp);
+            if (h.hBytes) fwrite(bk.h.data(), 1, h.hBytes, bd.fp);
             if (h.idxBytes) fwrite(bk.idx.data(), 1, h.idxBytes, bd.fp);
             if (bk.ch.packed) {
                 bd.packedVerts += bk.verts;
@@ -164,48 +178,72 @@ struct World::RegionSpill {
         }
     }
 
-    void loadBand(World& w, int b) {
+    void stepLoadBand(World& w, int b, double budgetSec, bool force) {
         Band& bd = bands[b];
         if (bd.loaded) return;
-        bd.loaded = true;
-        if (!bd.fp || bd.records == 0) return;
-        fseek(bd.fp, 0, SEEK_SET);
-        bd.chunks.reserve(bd.records);
-        Baked tmp;
-        for (int r = 0; r < bd.records; r++) {
+        if (!bd.fp || bd.records == 0) { bd.loaded = true; bd.loading = false; return; }
+        double t0 = GetTime();
+        if (!bd.loading) {
+            fseek(bd.fp, 0, SEEK_SET);
+            bd.chunks.clear();
+            bd.chunks.reserve(bd.records);
+            bd.loading = true;
+            bd.loadRec = 0;
+            bd.sealedArena = 0;
+        }
+        Baked& tmp = bd.scratch;
+        while (bd.loadRec < bd.records) {
             RecHdr h{};
-            if (fread(&h, sizeof h, 1, bd.fp) != 1) break;
+            if (fread(&h, sizeof h, 1, bd.fp) != 1) { bd.loadRec = bd.records; break; }
             tmp.ch = h.ch;
             tmp.verts = h.verts;
             tmp.a.resize(h.aBytes);
             tmp.b.resize(h.bBytes);
+            tmp.h.resize(h.hBytes);
             tmp.idx.resize(h.idxBytes);
-            if (h.aBytes && fread(tmp.a.data(), 1, h.aBytes, bd.fp) != h.aBytes) break;
-            if (h.bBytes && fread(tmp.b.data(), 1, h.bBytes, bd.fp) != h.bBytes) break;
-            if (h.idxBytes && fread(tmp.idx.data(), 1, h.idxBytes, bd.fp) != h.idxBytes) break;
+            if ((h.aBytes && fread(tmp.a.data(), 1, h.aBytes, bd.fp) != h.aBytes) ||
+                (h.bBytes && fread(tmp.b.data(), 1, h.bBytes, bd.fp) != h.bBytes) ||
+                (h.hBytes && fread(tmp.h.data(), 1, h.hBytes, bd.fp) != h.hBytes) ||
+                (h.idxBytes && fread(tmp.idx.data(), 1, h.idxBytes, bd.fp) != h.idxBytes)) {
+                bd.loadRec = bd.records;
+                break;
+            }
             Chunk ch = tmp.ch.packed ? StaticArena::stageTo(tmp, bd.arenas) : uploadStandalone(tmp);
             initChunkMeta(w, ch, h.key);
             bd.chunks.push_back(ch);
+            bd.loadRec++;
+            if (!force && GetTime() - t0 >= budgetSec) return;
         }
-        for (auto& a : bd.arenas) a->seal();
+        while (bd.sealedArena < (int)bd.arenas.size()) {
+            bd.arenas[bd.sealedArena]->seal();
+            bd.sealedArena++;
+            if (!force) return; // seal at most 1 StaticArena per frame
+        }
         for (Chunk& ch : bd.chunks) {
             if (ch.arena >= 0 && ch.arena < (int)bd.arenas.size())
                 bd.arenas[ch.arena]->stampChunk(ch);
         }
+        bd.scratch = Baked{};
+        bd.loading = false;
+        bd.loaded = true;
         TraceLog(LOG_INFO, "SFSKATE: loaded region %s (%d chunks, %zu packed verts, %zu arenas)",
                  bandName(b), bd.records, bd.packedVerts, bd.arenas.size());
     }
 
     void unloadBand(World&, int b) {
         Band& bd = bands[b];
-        if (!bd.loaded) return;
+        if (!bd.loaded && !bd.loading) return;
         for (Chunk& ch : bd.chunks) {
             if (ch.arena < 0) freeStandaloneChunk(ch);
         }
         bd.chunks.clear();
         for (auto& a : bd.arenas) a->releaseGL();
         bd.arenas.clear();
+        bd.scratch = Baked{};
         bd.loaded = false;
+        bd.loading = false;
+        bd.loadRec = 0;
+        bd.sealedArena = 0;
         // The large staging buffers are mmap-backed and GL storage was
         // released above. Avoid scanning every malloc zone mid-frame.
         TraceLog(LOG_INFO, "SFSKATE: unloaded region %s", bandName(b));
@@ -352,7 +390,7 @@ struct World::BakeJobs {
             if (bk.ch.packed) packedV += bk.verts;
             else floatCh++;
             idx32 += bk.ch.idx32;
-            gpuBytes += bk.a.size() + bk.b.size() + bk.idx.size();
+            gpuBytes += bk.a.size() + bk.b.size() + bk.h.size() + bk.idx.size();
             it->chs.push_back(StaticArena::stageTo(bk, w.arenas));
         }
         std::vector<Baked>().swap(it->bks);
@@ -415,7 +453,8 @@ struct World::BakeJobs {
 void World::startEarlyBakeStage(int stage) {
     std::vector<std::pair<MeshBuilder*, int>> list, bgList;
     if (stage == 0) {
-        if (!waterB.frozen && waterB.count() >= 3) list.push_back({&waterB, -1});
+        for (int wi = 0; wi < WATER_PARTS; wi++)
+            if (!waterB[wi].frozen && waterB[wi].count() >= 3) list.push_back({&waterB[wi], -1});
         for (auto& kv : builders) {
             if (kv.second.frozen || kv.second.count() < 3) continue;
             int base = kv.first % LAYER_STRIDE;
@@ -436,7 +475,8 @@ void World::startEarlyBakeStage(int stage) {
                 bgList.push_back({&kv.second, kv.first});
         }
     } else if (stage == 3) {
-        if (!waterB.frozen && waterB.count() >= 3) list.push_back({&waterB, -1});
+        for (int wi = 0; wi < WATER_PARTS; wi++)
+            if (!waterB[wi].frozen && waterB[wi].count() >= 3) list.push_back({&waterB[wi], -1});
         for (auto& kv : builders) {
             if (kv.second.frozen || kv.second.count() < 3) continue;
             if (regionBandForKey(kv.first) >= 0) bgList.push_back({&kv.second, kv.first});
@@ -477,8 +517,8 @@ void World::upload(const std::function<void()>& meanwhile, bool asyncFarSouth) {
     std::vector<std::pair<MeshBuilder*, int>> fgRest, bgRest;
     for (auto& kv : builders)
         if (kv.second.frozen || kv.second.count() >= 3) { list.push_back(&kv.second); keys.push_back(kv.first); }
-    list.push_back(&waterB);
-    keys.push_back(-1);
+    for (int wi = 0; wi < WATER_PARTS; wi++)
+        if (waterB[wi].frozen || waterB[wi].count() >= 3) { list.push_back(&waterB[wi]); keys.push_back(-1); }
     if (!bake) bake = std::make_unique<BakeJobs>();
     for (size_t k = 0; k < list.size(); k++) {
         if (bake->of.count(list[k])) continue;
@@ -499,10 +539,10 @@ void World::upload(const std::function<void()>& meanwhile, bool asyncFarSouth) {
     double upT0 = GetTime();
     if (bake->fgUploaded < bake->fgTotal || (!asyncFarSouth && bake->bgUploaded < bake->bgTotal))
         bake->setWorkers(*this, nt);
-    auto emitChunks = [&](const std::vector<Chunk>& chs, int key, const MeshBuilder* mb) {
+    auto emitChunks = [&](const std::vector<Chunk>& chs, int key, const MeshBuilder*) {
         for (Chunk ch : chs) {
             if (ch.arena >= 0 && ch.arena < (int)arenas.size()) arenas[ch.arena]->stampChunk(ch);
-            if (mb == &waterB) { water = ch; continue; }
+            if (key == -1) { waterChunks.push_back(ch); continue; }
             initChunkMeta(*this, ch, key);
             chunks.push_back(ch);
         }
@@ -554,7 +594,6 @@ void World::finishBakeAndCompact(const char* label) {
     bake.reset();
     std::unordered_map<int, MeshBuilder>().swap(builders);
     compactHeightfields();
-    releaseMallocPages();
     TraceLog(LOG_INFO, "SFSKATE: %s (%zu chunks)", label, nBg);
 }
 
@@ -588,12 +627,12 @@ void World::finishBackgroundUpload() {
 
 void World::updateRegions(Vector3 camPos, bool forceLoad) {
     bool wantLoad[REGION_BANDS] = {
-        camPos.z > 1500.f || forceLoad,  // BAND_SOUTH_MID (Peninsula / San Mateo Bridge)
-        camPos.z > 3200.f || forceLoad,  // BAND_SOUTH_MENLO (Menlo Park / Stanford)
+        camPos.z > 1250.f || forceLoad,  // BAND_SOUTH_MID (Peninsula / San Mateo Bridge)
+        camPos.z > 2800.f || forceLoad,  // BAND_SOUTH_MENLO (Menlo Park / Stanford)
     };
     bool wantUnload[REGION_BANDS] = {
-        camPos.z < 1100.f && !forceLoad,
-        camPos.z < 2400.f && !forceLoad,
+        camPos.z < 950.f && !forceLoad,
+        camPos.z < 2200.f && !forceLoad,
     };
     bool needDrain = false;
     for (int b = 0; b < REGION_BANDS; b++) {
@@ -601,12 +640,17 @@ void World::updateRegions(Vector3 camPos, bool forceLoad) {
         if (wantLoad[b] && !isLoaded) needDrain = true;
     }
     if (needDrain && bake) {
-        bake->spillAllBg(*this);
-        finishBakeAndCompact("background region spill complete");
+        if (forceLoad) {
+            bake->spillAllBg(*this);
+            finishBakeAndCompact("background region spill complete");
+        } else {
+            pumpBackgroundUpload(1.5e-3);
+            if (bake) return; // finish spilling across frames before loading band
+        }
     }
     if (!regionSpill) return;
     for (int b = 0; b < REGION_BANDS; b++) {
-        if (wantLoad[b]) regionSpill->loadBand(*this, b);
+        if (wantLoad[b]) regionSpill->stepLoadBand(*this, b, 1.5e-3, forceLoad);
         else if (wantUnload[b]) regionSpill->unloadBand(*this, b);
     }
 }
@@ -629,8 +673,9 @@ void World::shutdown() {
     for (auto& a : arenas)
         if (a) a->releaseGL();
     arenas.clear();
-    if (water.arena < 0) freeStandaloneChunk(water);
-    water = {};
+    for (Chunk& ch : waterChunks)
+        if (ch.arena < 0) freeStandaloneChunk(ch);
+    waterChunks.clear();
 }
 
 World::~World() {
@@ -642,14 +687,36 @@ World::~World() {
     destroyGenLocks();
 }
 
+struct DrawState {
+    int locOrg = -1;
+    unsigned lastVao = 0;
+    unsigned lastHTex = 0;
+    Vector4 lastOrg{1e30f, 1e30f, 1e30f, -1.f};
+    bool bindH = true;
+};
+
 static void setChunkOrg(int locOrg, Vector4 o) {
     if (locOrg >= 0) glUniform4f(locOrg, o.x, o.y, o.z, o.w);
 }
 
-static void drawChunk(int locOrg, const Chunk& ch, bool slim) {
+static void drawChunk(DrawState& st, const Chunk& ch, bool slim) {
     if (!ch.count) return;
-    setChunkOrg(locOrg, ch.org);
-    rlEnableVertexArray(slim ? ch.vaoFar : ch.vao);
+    if (st.locOrg >= 0 && (ch.org.x != st.lastOrg.x || ch.org.y != st.lastOrg.y ||
+                           ch.org.z != st.lastOrg.z || ch.org.w != st.lastOrg.w)) {
+        glUniform4f(st.locOrg, ch.org.x, ch.org.y, ch.org.z, ch.org.w);
+        st.lastOrg = ch.org;
+    }
+    if (st.bindH && ch.hTex && ch.hTex != st.lastHTex) {
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_BUFFER, ch.hTex);
+        glActiveTexture(GL_TEXTURE0);
+        st.lastHTex = ch.hTex;
+    }
+    unsigned vao = slim ? ch.vaoFar : ch.vao;
+    if (vao != st.lastVao) {
+        rlEnableVertexArray(vao);
+        st.lastVao = vao;
+    }
     const void* idxOff = (const void*)(uintptr_t)ch.idxByteOff;
     if (ch.baseVertex != 0)
         glDrawElementsBaseVertex(GL_TRIANGLES, ch.count, ch.idx32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, idxOff, ch.baseVertex);
@@ -659,32 +726,41 @@ static void drawChunk(int locOrg, const Chunk& ch, bool slim) {
         glDrawElements(GL_TRIANGLES, ch.count, ch.idx32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, nullptr);
 }
 
-static int beginStatic(const Shader& sh, UniformLocCache<8>& orgCache) {
+static DrawState beginStatic(const Shader& sh, UniformLocCache<8>& orgCache, Matrix& outMvp, bool bindH) {
     rlDrawRenderBatchActive();
     rlEnableShader(sh.id);
-    rlSetUniformMatrix(sh.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
-    return orgCache.get(sh.id, [&](unsigned) { return GetShaderLocation(sh, "chunkOrg"); });
+    outMvp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    rlSetUniformMatrix(sh.locs[SHADER_LOC_MATRIX_MVP], outMvp);
+    DrawState st;
+    st.locOrg = orgCache.get(sh.id, [&](unsigned) { return GetShaderLocation(sh, "chunkOrg"); });
+    st.bindH = bindH;
+    return st;
 }
 
-static void endStatic(int locOrg) {
-    setChunkOrg(locOrg, {0, 0, 0, 0});
+static void endStatic(const DrawState& st) {
+    setChunkOrg(st.locOrg, {0, 0, 0, 0});
+    if (st.lastHTex) {
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_BUFFER, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
     rlDisableVertexArray();
     rlDisableShader();
 }
 
 void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly) {
-    int locOrg = beginStatic(sh, drawScratch->orgCache);
-    Matrix mvp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    Matrix mvp{};
+    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, !coverOnly);
     ViewFrustum fr = ViewFrustum::fromMVP(cam, mvp);
     auto& vis = drawScratch->vis;
     vis.clear();
 
     auto consider = [&](const Chunk& ch) {
         if (coverOnly && ch.layer != LAYER_MAIN) return;
+        if (slim && (ch.layer == LAYER_DETAIL_STATIC || ch.layer == LAYER_DETAIL_NOSHADOW || ch.layer == LAYER_INTERIOR)) return;
         float nearest = fr.testBox(ch.mn, ch.mx, nearD, farD);
         if (nearest < 0) return;
         if (ch.layer != LAYER_MAIN) {
-            if ((ch.layer == LAYER_DETAIL_STATIC || ch.layer == LAYER_DETAIL_NOSHADOW || ch.layer == LAYER_INTERIOR) && slim) return;
             float dc = boxDist2D(ch.c0, ch.c1, cam.position.x, cam.position.z);
             if ((ch.layer == LAYER_DETAIL || ch.layer == LAYER_DETAIL_STATIC || ch.layer == LAYER_DETAIL_NOSHADOW) && dc >= DETAIL_DIST) return;
             if (ch.layer == LAYER_INTERIOR && nearest > INTERIOR_DIST) return;
@@ -708,10 +784,10 @@ void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader&
         return a.dist2 < b.dist2;
     });
     const bool useSlimVao = slim || coverOnly;
-    for (const auto& it : vis) drawChunk(locOrg, *it.ch, useSlimVao);
+    for (const auto& it : vis) drawChunk(st, *it.ch, useSlimVao);
 
     if (coverOnly) {
-        endStatic(locOrg);
+        endStatic(st);
         return;
     }
 
@@ -726,7 +802,7 @@ void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader&
             if (nearest >= 0) visFol.push_back({nearest, &p.ch});
         }
         std::sort(visFol.begin(), visFol.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        for (const auto& it : visFol) drawChunk(locOrg, *it.second, slim);
+        for (const auto& it : visFol) drawChunk(st, *it.second, slim);
 
         Vector3 e = cam.position;
         for (const auto& kv : interiorMesh) {
@@ -735,22 +811,23 @@ void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader&
             float front = h.facing == 0 ? h.z0 - e.z : h.facing == 1 ? e.z - h.z1 : h.facing == 2 ? h.x0 - e.x : e.x - h.x1;
             if (inside || front > -0.05f) {
                 float nearest = fr.testBox(kv.second.mn, kv.second.mx, nearD, farD);
-                if (nearest >= 0 && nearest <= INTERIOR_DIST) drawChunk(locOrg, kv.second, slim);
+                if (nearest >= 0 && nearest <= INTERIOR_DIST) drawChunk(st, kv.second, slim);
             }
         }
     }
-    endStatic(locOrg);
+    endStatic(st);
 }
 
 int World::drawCasters(Matrix lightView, float half, float zFar, const Shader& sh, bool far, bool coarseFoliage) {
     const bool coarse = far || coarseFoliage;
-    int locOrg = beginStatic(sh, drawScratch->orgCache);
-    int n = 0;
+    Matrix mvp{};
+    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, false);
+    auto& vis = drawScratch->vis;
+    vis.clear();
     auto cast = [&](const Chunk& ch) {
         if (ch.mx.y < -10.f) return;
         if (!inLightBox(lightView, half, zFar, ch.mn, ch.mx)) return;
-        drawChunk(locOrg, ch, true);
-        n++;
+        vis.push_back({0.f, (int)ch.vaoFar, 0.f, &ch});
     };
     auto consider = [&](const Chunk& ch) {
         if (ch.layer == LAYER_INTERIOR || ch.layer == LAYER_DETAIL_NOSHADOW) return;
@@ -767,8 +844,12 @@ int World::drawCasters(Matrix lightView, float half, float zFar, const Shader& s
     if (!coarse)
         for (const auto& p : folPieces)
             if (p.state == 3 && folCells[p.cell].ready()) cast(p.ch);
-    endStatic(locOrg);
-    return n;
+    std::sort(vis.begin(), vis.end(), [](const DrawScratch::DrawItem& a, const DrawScratch::DrawItem& b) {
+        return a.rank < b.rank;
+    });
+    for (const auto& it : vis) drawChunk(st, *it.ch, true);
+    endStatic(st);
+    return (int)vis.size();
 }
 
 bool World::hasNearWater(Vector3 cam, float rad) const {
@@ -786,9 +867,25 @@ bool World::hasNearWater(Vector3 cam, float rad) const {
     return false;
 }
 
+void World::drawWater(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim) {
+    if (waterChunks.empty()) return;
+    Matrix mvp{};
+    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, true);
+    ViewFrustum fr = ViewFrustum::fromMVP(cam, mvp);
+    for (const Chunk& ch : waterChunks) {
+        Vector3 mn = {ch.mn.x, ch.mn.y - 0.5f, ch.mn.z};
+        Vector3 mx = {ch.mx.x, ch.mx.y + 0.5f, ch.mx.z};
+        if (fr.testBox(mn, mx, nearD, farD) < 0.f) continue;
+        drawChunk(st, ch, slim);
+    }
+    endStatic(st);
+}
+
 void World::drawWater(const Shader& sh, bool slim) {
-    int locOrg = beginStatic(sh, drawScratch->orgCache);
-    drawChunk(locOrg, water, slim);
-    endStatic(locOrg);
+    if (waterChunks.empty()) return;
+    Matrix mvp{};
+    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, true);
+    for (const Chunk& ch : waterChunks) drawChunk(st, ch, slim);
+    endStatic(st);
 }
 

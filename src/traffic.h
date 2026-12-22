@@ -124,9 +124,19 @@ struct Traffic {
                                                    // lanes cross a grid street (from, to: s), in order
     static constexpr int CAR_HASH_BITS = 12;
     static constexpr int CAR_HASH_SIZE = 1 << CAR_HASH_BITS;
+    static constexpr int PED_HASH_BITS = 10;
+    static constexpr int PED_HASH_SIZE = 1 << PED_HASH_BITS;
     std::vector<int> carHead;         // O(1) spatial hash bucket heads (CAR_HASH_SIZE)
     std::vector<int> carNext;         // intrusive next index per car
     std::vector<uint32_t> carCellKey; // packed (cx, cz) cell key per car for exact hash collision check
+    bool carHashReady = false;
+    std::vector<int> pedHead;         // O(1) spatial hash bucket heads (PED_HASH_SIZE, 16 m cells)
+    std::vector<int> pedNext;         // intrusive next index per ped
+    std::vector<uint32_t> pedCellKey; // packed (cx, cz) cell key per ped
+    Vector3 pedHashCenter{1e9f, 0, 1e9f};
+    bool pedHashReady = false;
+    std::vector<int> dogPedIdx;       // static index list of dog-walking peds (avoids scanning 7,090 peds)
+    bool dogListBuilt = false;
     RNG rng{20240};
     const World* trainWorld = nullptr;
 
@@ -148,9 +158,9 @@ struct Traffic {
     // sun shadow casters: cars within rCars of c, people (and their dogs) within rPeds
     void drawCasters(Vector3 c, float rCars, float rPeds) const;
     void drawShadows(Vector3 cam, Texture2D soft, bool cascades) const;
-    void drawTrains(const World& w, Vector3 cam) const;
+    void drawTrains(const World& w, Vector3 cam, float minDist = 0.f, float maxDist = 3000.f) const;
     void drawSignals(const World& w, Vector3 cam) const;   // the lamps of the traffic lights, cycling
-    static void drawTrain(const World& w, float s, int dir, Vector3 cam);
+    static void drawTrain(const World& w, float s, int dir, Vector3 cam, float minDist = 0.f, float maxDist = 3000.f);
     static void startEvade(Ped& p, int kind, Vector2 dir, float dist);   // set a person off on a dodge: dir unit, dist metres
 
 private:

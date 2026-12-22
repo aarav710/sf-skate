@@ -112,7 +112,7 @@ struct Player {
     void spawn(Vector3 p, float yaw);
     void spawnAshore(World& w, Vector3 shore, float inland);   // off a jet ski/seaplane: a few metres inland, board at rest
     void respawnSafe(World& w);   // back to safePos, turned so the board stays at rest there
-    void update(float dt, const Input& in, World& w, float wetness = 0.f);
+    void update(float dt, const Input& in, World& w, float wetness = 0.f, bool trackSafe = true);
     void bail(const char* why);
     void beginSkitch(int carIdx, Vector3 p, Vector3 handPos, float y, float pt, float carSpeed, const char* label, bool fromPress);
     void syncSkitchPose(Vector3 p, Vector3 handPos, float y, float pt, float carSpeed, bool carValid, World& w);
@@ -120,7 +120,7 @@ struct Player {
     Vector3 fwd() const { return {cosf(yaw), 0, sinf(yaw)}; }
     float activeBoardYaw() const { return state == BAIL ? boardYaw : yaw + (state == RIDE ? slide.angle : 0.f); }
     float hspeed() const { return state == AIR ? sqrtf(vel.x * vel.x + vel.z * vel.z) : fabsf(speed); }
-    void draw(const World& w, Color shirt = {40, 110, 190, 255}) const;
+    void draw(const World& w, Color shirt = {40, 110, 190, 255}, bool detail = true) const;
     void drawContactShadow(const World& w, Texture2D shadowTex, bool hasCascades) const;
     void say(const std::string& s, Color c, const std::string& sub = "") { popup = s; subPopup = sub; popupT = 2.2f; popupCol = c; }
     void addTrick(const std::string& n, float pts);   // chain a trick into the combo (the seaplane's stunts use these too)

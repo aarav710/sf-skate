@@ -1,4 +1,5 @@
 #include "weather.h"
+#include "skybasis.h"
 
 static float puffNoise(float x, float y, int seed) {
     int ix = (int)floorf(x), iy = (int)floorf(y);
@@ -78,20 +79,42 @@ void Weather::drawRain(const Camera3D& cam, const World& w, float now, float nig
 
 // Puffs of steam from some manholes: each rises, swells and fades on its own cycle, drifting with the breeze.
 void Weather::drawSteam(const Camera3D& cam, const World& w, float now, float night) const {
+    if (w.steamVents.empty()) return;
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    Vector3 rt, up;
+    skyBasis(fwd, cam.up, rt, up);
+    bool started = false;
     for (size_t v = 0; v < w.steamVents.size(); v++) {
         Vector3 b = w.steamVents[v];
-        float d2 = sq(b.x - cam.position.x) + sq(b.z - cam.position.z);
+        float dx = b.x - cam.position.x, dz = b.z - cam.position.z;
+        float d2 = dx * dx + dz * dz;
         if (d2 > 160.f * 160.f) continue;
+        if (dx * fwd.x + (b.y - cam.position.y) * fwd.y + dz * fwd.z < -6.f) continue;
         float fade = 1.f - smooth01(120.f, 160.f, sqrtf(d2));
+        if (!started) {
+            rlSetTexture(puff.id);
+            rlBegin(RL_QUADS);
+            started = true;
+        }
         for (int k = 0; k < 8; k++) {
             float ph = fmodf(now * 0.22f + k / 8.f + v * 0.37f, 1.f);
             float rise = ph * 4.5f;
             Vector3 p = {b.x + 1.4f * ph * ph + sinf(now * 0.7f + k) * 0.25f * ph, b.y + 0.2f + rise, b.z + 0.6f * ph * ph};
-            float size = 0.8f + ph * 3.4f;
+            float half = (0.8f + ph * 3.4f) * 0.5f;
             float al = sinf(ph * PI) * (0.55f - 0.3f * ph) * fade * (1.f + rain * 0.6f);
-            Color tint = {240, 240, 242, 255};   // lit physically by FX_FS
-            tint.a = (unsigned char)clampf(al * 150.f, 0, 255);
-            DrawBillboard(cam, puff, p, size, tint);
+            unsigned char a = (unsigned char)clampf(al * 150.f, 0, 255);
+            if (a == 0) continue;
+            float rx = rt.x * half, ry = rt.y * half, rz = rt.z * half;
+            float ux = up.x * half, uy = up.y * half, uz = up.z * half;
+            rlColor4ub(240, 240, 242, a);
+            rlTexCoord2f(0.f, 1.f); rlVertex3f(p.x - rx - ux, p.y - ry - uy, p.z - rz - uz);
+            rlTexCoord2f(1.f, 1.f); rlVertex3f(p.x + rx - ux, p.y + ry - uy, p.z + rz - uz);
+            rlTexCoord2f(1.f, 0.f); rlVertex3f(p.x + rx + ux, p.y + ry + uy, p.z + rz + uz);
+            rlTexCoord2f(0.f, 0.f); rlVertex3f(p.x - rx + ux, p.y - ry + uy, p.z - rz + uz);
         }
+    }
+    if (started) {
+        rlEnd();
+        rlSetTexture(0);
     }
 }

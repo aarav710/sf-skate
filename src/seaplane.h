@@ -58,6 +58,6 @@ struct Seaplanes {
     float upY() const { return Vector3RotateByQuaternion({0, 1, 0}, q).y; }   // 1 upright, -1 upside down
     Vector3 up() const { return Vector3RotateByQuaternion({0, 1, 0}, q); }
     Vector3 nose() const { return Vector3RotateByQuaternion({1, 0, 0}, q); }
-    void draw(float now, const Vector3& cam) const;   // moored planes, the one being flown and the ones circling overhead
+    void draw(float now, const Vector3& cam, bool nearPass = true) const;   // moored planes, the one being flown and the ones circling overhead
     void drawFx() const;
 };

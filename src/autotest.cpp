@@ -71,8 +71,8 @@ void writeBakeHash(const World& w, const char* path) {
     };
     FILE* f = fopen(path, "w");
     if (!f) return;
-    for (size_t k = 0; k <= w.chunks.size(); k++) {
-        const Chunk& ch = k < w.chunks.size() ? w.chunks[k] : w.water;
+    for (size_t k = 0; k < w.chunks.size() + w.waterChunks.size(); k++) {
+        const Chunk& ch = k < w.chunks.size() ? w.chunks[k] : w.waterChunks[k - w.chunks.size()];
         h = 1469598103934665603ull;
         put(&ch.count, sizeof(int)); put(&ch.vertCount, sizeof(int)); put(&ch.packed, 1); put(&ch.idx32, 1); put(&ch.org, sizeof(Vector4));
         put(&ch.mn, sizeof(Vector3)); put(&ch.mx, sizeof(Vector3)); put(&ch.layer, sizeof(int));
@@ -83,6 +83,7 @@ void writeBakeHash(const World& w, const char* path) {
             size_t idxStride = ch.idx32 ? 4u : 2u;
             hashSlice(ch.vboA, bv * Chunk::PACKED_QA_BYTES, nv * Chunk::PACKED_QA_BYTES);
             hashSlice(ch.vboB, bv * Chunk::PACKED_QB_BYTES, nv * Chunk::PACKED_QB_BYTES);
+            if (ch.vboH) hashSlice(ch.vboH, bv * Chunk::PACKED_H_BYTES, nv * Chunk::PACKED_H_BYTES);
             hashSlice(ch.ebo, ch.idxByteOff, (size_t)std::max(0, ch.count) * idxStride);
         } else {
             const auto& da = readBuf(ch.vboA);
@@ -90,6 +91,10 @@ void writeBakeHash(const World& w, const char* path) {
             const auto& de = readBuf(ch.ebo);
             hashSlice(ch.vboA, 0, da.size());
             hashSlice(ch.vboB, 0, db.size());
+            if (ch.vboH) {
+                const auto& dh = readBuf(ch.vboH);
+                hashSlice(ch.vboH, 0, dh.size());
+            }
             hashSlice(ch.ebo, 0, de.size());
         }
         fprintf(f, "%zu %016llx\n", k, (unsigned long long)h);

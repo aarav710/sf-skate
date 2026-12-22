@@ -10,6 +10,8 @@ struct Bird {
     float yaw = 0, phase = 0, t = 0, radius = 20, speed = 1, alt = 20;
     int state = 0;           // pigeons: 0 on the ground, 1 flying off, 2 coming back down
     bool gull = false;
+    bool pendingTarget = false;
+    float scatterA0 = 0;
     Vector3 target{};
 };
 
@@ -18,5 +20,5 @@ struct Birds {
     bool evScatter = false;  // a flock just took off (for the flutter sound)
     void init(const World& w);
     void update(float dt, const World& w, Vector3 skater, float skaterSpeed);
-    void draw(Vector3 cam, Vector3 camFwd) const;
+    void draw(Vector3 cam, Vector3 camFwd, bool nearPass = true) const;
 };

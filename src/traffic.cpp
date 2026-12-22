@@ -301,11 +301,9 @@ void Traffic::advanceCarPose(Car& c, float dt, float backOff, const World& w, RN
 void Traffic::updateCars(float dt, World& w, const Player& pl) {
     RNG& r = rng;
     Vector3 pp = pl.pos;
-    const float CELL = 40.f;
-    auto cellKey = [](int cx, int cz) -> uint32_t { return ((uint32_t)(cx + 2048) << 12) | (uint32_t)(cz + 2048); };
-    auto cellBucket = [](int cx, int cz) -> uint32_t {
-        return (((uint32_t)cx * 73856093u) ^ ((uint32_t)cz * 19349663u)) & (CAR_HASH_SIZE - 1);
-    };
+    const float CELL = CAR_HASH_CELL;
+    auto cellKey = [](int cx, int cz) -> uint32_t { return trafficCellKey(cx, cz); };
+    auto cellBucket = [](int cx, int cz) -> uint32_t { return carHashBucket(cx, cz); };
     if ((int)carHead.size() != CAR_HASH_SIZE) carHead.assign(CAR_HASH_SIZE, -1);
     else std::fill(carHead.begin(), carHead.end(), -1);
     if (carNext.size() != cars.size()) {
@@ -320,6 +318,7 @@ void Traffic::updateCars(float dt, World& w, const Player& pl) {
         carNext[k] = carHead[b];
         carHead[b] = k;
     }
+    carHashReady = true;
 
     auto inWay = [](const Car& a, const Car& b, bool gap, float fwd, float from = 0) {
         const CarModel &ma = carModel(a.type), &mb = carModel(b.type);
@@ -753,6 +752,10 @@ void Traffic::updateNearPed(size_t pi, Ped& p, float dt, World& w, const Player&
             x += push.x; z += push.y;
         }
     }
+    if (p.mode == 2 && !evading && p.evY == 0.f && fabsf(x - prev.x) < 1e-5f && fabsf(z - prev.z) < 1e-5f) {
+        p.gait = lerpf(p.gait, 0.f, 1 - expf(-dt * 10));
+        return;
+    }
     float yRef = std::max(w.terrain(x, z), prevGround);
     float y = w.ground(x, z, yRef);
     if (dP2 < 250 * 250) {
@@ -811,21 +814,42 @@ void Traffic::updatePedsAndDogs(float dt, World& w, const Player& pl) {
     const float PED_NEAR = hasCamera ? 245.f : 300.f;
     const int FAR_SLICES = hasCamera ? 32 : 16;
     farTurn = (farTurn + 1) % FAR_SLICES;
+    if ((int)pedHead.size() != PED_HASH_SIZE) pedHead.assign(PED_HASH_SIZE, -1);
+    else std::fill(pedHead.begin(), pedHead.end(), -1);
+    if (pedNext.size() != peds.size()) {
+        pedNext.resize(peds.size());
+        pedCellKey.resize(peds.size());
+    }
+    pedHashCenter = pp;
+    pedHashReady = true;
+    if (!dogListBuilt) {
+        dogPedIdx.clear();
+        for (int pi = 0; pi < (int)peds.size(); pi++)
+            if (peds[pi].pet) dogPedIdx.push_back(pi);
+        dogListBuilt = true;
+    }
     for (size_t pi = 0; pi < peds.size(); pi++) {
         Ped& p = peds[pi];
         float dP2 = sq(p.pos.x - pp.x) + sq(p.pos.z - pp.z);
         if (std::min(dP2, sq(p.pos.x - view.x) + sq(p.pos.z - view.z)) > PED_NEAR * PED_NEAR) {
             p.lag += dt;
             if ((int)(pi % FAR_SLICES) == farTurn) { farPedUpdate(p, p.lag, w, r); p.lag = 0; }
-            continue;
+        } else {
+            if (p.lag > 0) { farPedUpdate(p, p.lag, w, r); p.lag = 0; }
+            if (p.knock > 0) { p.knock -= dt; }
+            else if (p.mode != 3) { updateNearPed(pi, p, dt, w, pl, skDir, skSp, r); }
         }
-        if (p.lag > 0) { farPedUpdate(p, p.lag, w, r); p.lag = 0; }
-        if (p.knock > 0) { p.knock -= dt; continue; }
-        if (p.mode == 3) continue;
-        updateNearPed(pi, p, dt, w, pl, skDir, skSp, r);
+        if (dP2 < 460.f * 460.f) {
+            int cx = (int)floorf(p.pos.x / PED_HASH_CELL), cz = (int)floorf(p.pos.z / PED_HASH_CELL);
+            uint32_t b = pedHashBucket(cx, cz);
+            pedCellKey[pi] = trafficCellKey(cx, cz);
+            pedNext[pi] = pedHead[b];
+            pedHead[b] = (int)pi;
+        }
     }
     const float dogK = 1.f - expf(-dt * 10.f);
-    for (auto& p : peds) {
+    for (int pi : dogPedIdx) {
+        Ped& p = peds[pi];
         if (!p.pet) continue;
         if (std::min(sq(p.pos.x - pp.x) + sq(p.pos.z - pp.z), sq(p.pos.x - view.x) + sq(p.pos.z - view.z)) > 160 * 160) continue;
         Vector3 to = dogSpot(p, w);

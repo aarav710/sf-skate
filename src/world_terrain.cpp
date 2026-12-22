@@ -703,6 +703,7 @@ float World::terrainRaw(float x, float z) const {
 }
 
 void World::compactHeightfields() {
+    std::lock_guard<std::mutex> lk(genLocks->hfM);
     if (hfCompacted || hf.empty()) return;
     CompactHeightPatch* dst[3] = {&hfAz, &hf10, &hf2_10};
     auto rawFn = [&](float x, float z) { return terrainRawInline(*this, x, z); };
@@ -716,7 +717,6 @@ void World::compactHeightfields() {
     hf.clear();
     hf2.clear();
     hf3.clear();
-    releaseMallocPages();
 }
 
 void World::buildGrid(Grid& g) {

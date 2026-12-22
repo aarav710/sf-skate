@@ -545,11 +545,16 @@ static void drawPlane(Vector3 pos, Quaternion att, float prop, Color body, bool 
     rlPopMatrix();
 }
 
-void Seaplanes::draw(float now, const Vector3& cam) const {
+void Seaplanes::draw(float now, const Vector3& cam, bool nearPass) const {
     for (size_t i = 0; i < moored.size(); i++) {
         bool me = riding && (int)i == cur;
-        if (me) { drawPlane(pos, onWater ? poseQuat(yaw, pitch, roll) : q, prop, moored[i].body, true, (int)i); continue; }
-        if (Vector3Distance(moored[i].pos, cam) > 900) continue;
+        if (me) {
+            if (!nearPass) continue;
+            drawPlane(pos, onWater ? poseQuat(yaw, pitch, roll) : q, prop, moored[i].body, true, (int)i);
+            continue;
+        }
+        float d2 = Vector3DistanceSqr(moored[i].pos, cam);
+        if (nearPass ? d2 > 285.f * 285.f : (d2 < 235.f * 235.f || d2 > 900.f * 900.f)) continue;
         if (moored[i].onLand) {
             drawPlane(moored[i].pos, poseQuat(moored[i].yaw, moored[i].pitch, moored[i].roll), 0.3f, moored[i].body, false, (int)i);
             continue;
@@ -561,6 +566,8 @@ void Seaplanes::draw(float now, const Vector3& cam) const {
         const Loop& L = LOOPS[k];
         float a = now * L.w + k * 2.f;
         Vector3 p = {L.cx + cosf(a) * L.r, L.h + 12 * sinf(now * 0.3f + k), L.cz + sinf(a) * L.r};
+        float d2 = Vector3DistanceSqr(p, cam);
+        if (nearPass ? d2 > 290.f * 290.f : d2 < 235.f * 235.f) continue;
         float yaw = a + (L.w > 0 ? PI / 2 : -PI / 2);
         float bank = (L.w > 0 ? 1.f : -1.f) * 0.32f;
         drawPlane(p, poseQuat(yaw, 0.02f, bank), now * 50.f, L.body, true, 7 + k);

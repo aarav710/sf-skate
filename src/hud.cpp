@@ -7,10 +7,40 @@
 #include "seaplane.h"
 #include "weather.h"
 #include "render.h"
+#ifdef __APPLE__
+#define GL_SILENCE_DEPRECATION
+#include <OpenGL/gl3.h>
+#else
+#include <GL/gl.h>
+#endif
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
+
+struct Hud::MapAsync {
+    std::thread th;
+    std::atomic<bool> ready{false};
+    int want = -1;
+    int w = 0, h = 0;
+    int nextRow = 0;
+    unsigned texId = 0;
+    BigVec<uint16_t> px565;
+
+    void cancel(bool releaseGL = true) {
+        if (th.joinable()) th.join();
+        if (releaseGL && texId) { glDeleteTextures(1, &texId); texId = 0; }
+        else texId = 0;
+        BigVec<uint16_t>().swap(px565);
+        ready.store(false, std::memory_order_relaxed);
+        want = -1; w = h = nextRow = 0;
+    }
+    ~MapAsync() { cancel(false); }
+};
+
+void Hud::MapAsyncDeleter::operator()(MapAsync* p) const { delete p; }
 
 static void textShadow(const char* t, int x, int y, int size, Color c) {
     DrawText(t, x + 2, y + 2, size, {0, 0, 0, (unsigned char)(c.a * 0.6f)});
@@ -61,20 +91,56 @@ void Hud::updateActiveMap(World& w, Vector3 focus) {
     if (want < 0) want = focus.z > 3400.f ? 1 : 0;
     else if (want == 0 && focus.z > 3600.f) want = 1;
     else if (want == 1 && focus.z < 3200.f) want = 0;
-    if (want == activeMap && maps[want].tex.id) return;
-    int other = 1 - want;
-    if (maps[other].tex.id) { UnloadTexture(maps[other].tex); maps[other].tex = {}; }
-    if (!maps[want].tex.id) {
-        maps[want] = want == 1
-            ? MapView{w.loadMapTexture(true), 1000, 8500, 4}
-            : MapView{w.loadMapTexture(false), -1700, -3300, 4};
-        SetTextureFilter(maps[want].tex, TEXTURE_FILTER_BILINEAR);
-        // Map pixels use BigVec and are already unmapped after upload.
+    if (want == activeMap && maps[want].tex.id) {
+        if (mapAsync && mapAsync->want >= 0) mapAsync->cancel();
+        return;
     }
-    activeMap = want;
+    if (!mapAsync) mapAsync.reset(new MapAsync());
+    MapAsync& ma = *mapAsync;
+    if (ma.want != want) {
+        ma.cancel();
+        ma.want = want;
+        ma.ready.store(false, std::memory_order_relaxed);
+        bool pen = (want == 1);
+        ma.th = std::thread([&w, &ma, pen] {
+            w.buildMapPixels565(pen, ma.px565, ma.w, ma.h);
+            ma.ready.store(true, std::memory_order_release);
+        });
+        return;
+    }
+    if (!ma.ready.load(std::memory_order_acquire)) return;
+    if (ma.th.joinable()) ma.th.join();
+    if (!ma.texId) {
+        ma.texId = rlLoadTexture(nullptr, ma.w, ma.h, PIXELFORMAT_UNCOMPRESSED_R5G6B5, 1);
+        ma.nextRow = 0;
+    }
+    constexpr int STRIP_ROWS = 256;
+    int rows = std::min(STRIP_ROWS, ma.h - ma.nextRow);
+    if (rows > 0) {
+        glBindTexture(GL_TEXTURE_2D, ma.texId);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, ma.nextRow, ma.w, rows, GL_RGB, GL_UNSIGNED_SHORT_5_6_5,
+                        ma.px565.data() + (size_t)ma.nextRow * ma.w);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        ma.nextRow += rows;
+    }
+    if (ma.nextRow >= ma.h) {
+        int other = 1 - want;
+        if (maps[other].tex.id) { UnloadTexture(maps[other].tex); maps[other].tex = {}; }
+        Texture2D tex{ma.texId, ma.w, ma.h, 1, PIXELFORMAT_UNCOMPRESSED_R5G6B5};
+        SetTextureFilter(tex, TEXTURE_FILTER_BILINEAR);
+        maps[want] = want == 1
+            ? MapView{tex, 1000, 8500, 4}
+            : MapView{tex, -1700, -3300, 4};
+        activeMap = want;
+        ma.texId = 0; // ownership transferred to maps[want].tex
+        ma.cancel(false);
+    }
 }
 
 void Hud::unload() {
+    if (mapAsync) mapAsync->cancel();
     for (auto& m : maps) if (m.tex.id) { UnloadTexture(m.tex); m.tex = {}; }
     activeMap = -1;
 }
@@ -88,7 +154,10 @@ void Hud::drawMinimap(int x, int y, int size, const World& w, const Player& p, c
     float px = (c.x - mv.x0) / mv.res, pz = (c.z - mv.z0) / mv.res;
     DrawRectangle(x - 4, y - 4, size + 8, size + 8, {0, 0, 0, 140});
     BeginScissorMode(x, y, size, size);
-    DrawTexturePro(mv.tex, {px - srcW / 2, pz - srcW / 2, srcW, srcW}, {(float)x, (float)y, (float)size, (float)size}, {0, 0}, 0, WHITE);
+    if (mv.tex.id)
+        DrawTexturePro(mv.tex, {px - srcW / 2, pz - srcW / 2, srcW, srcW}, {(float)x, (float)y, (float)size, (float)size}, {0, 0}, 0, WHITE);
+    else
+        DrawRectangle(x, y, size, size, {38, 68, 96, 255});
     float k = size / span;
     if (tag) {
         Vector2 mid{float(x + size / 2), float(y + size / 2)};
@@ -132,6 +201,10 @@ void Hud::drawMinimap(int x, int y, int size, const World& w, const Player& p, c
 void Hud::drawBigMap(int sw, int sh, const World& w, const Player& p) const {
     DrawRectangle(0, 0, sw, sh, {0, 0, 0, 170});
     const MapView& mv = curMap();
+    if (!mv.tex.id) {
+        textCenter("Loading map...", sw / 2, sh / 2 - 12, 24, WHITE);
+        return;
+    }
     float scale = std::min((sw - 80.f) / mv.tex.width, (sh - 120.f) / mv.tex.height);
     float mw = mv.tex.width * scale, mh = mv.tex.height * scale;
     float x0 = (sw - mw) / 2, y0 = (sh - mh) / 2 + 20;
@@ -280,27 +353,44 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
         if (bar) key.assign(l, bar - l);
         return bar ? bar + 1 : nullptr;
     };
-    auto keyCol = [&](int fs) {
-        int w = 0; std::string k;
-        for (int i = 1; i < n; i++) if (split(lines[i], k)) w = std::max(w, MeasureText(k.c_str(), fs) + 14);
-        return w;
+    int mode = hp.tag ? 3 : hp.js.riding ? 1 : hp.sp.riding ? 2 : 0;
+    struct HelpLayoutCache {
+        int sw = -1, sh = -1, mode = -1, quality = -1, scale = -1, sharpen = -1;
+        bool blur = false, cap60 = false;
+        int fs = 18, hw = 0, hh = 0, kc = 0;
     };
-    auto panelW = [&](int fs) {
-        int w = 0, kc = keyCol(fs); std::string k;
-        for (int i = 0; i < n; i++) {
-            const char* act = i ? split(lines[i], k) : nullptr;
-            w = std::max(w, act ? kc + MeasureText(act, fs) : MeasureText(lines[i], i == 0 ? fs + 4 : fs));
+    static HelpLayoutCache cache;
+    if (cache.sw != sw || cache.sh != sh || cache.mode != mode || cache.quality != hp.r.quality ||
+        cache.scale != hp.r.scalePercent || cache.blur != hp.r.motionBlur ||
+        cache.sharpen != hp.r.sharpen || cache.cap60 != hp.cap60) {
+        auto keyCol = [&](int fs) {
+            int w = 0; std::string k;
+            for (int i = 1; i < n; i++) if (split(lines[i], k)) w = std::max(w, MeasureText(k.c_str(), fs) + 14);
+            return w;
+        };
+        auto panelW = [&](int fs, int kc) {
+            int w = 0; std::string k;
+            for (int i = 0; i < n; i++) {
+                const char* act = i ? split(lines[i], k) : nullptr;
+                w = std::max(w, act ? kc + MeasureText(act, fs) : MeasureText(lines[i], i == 0 ? fs + 4 : fs));
+            }
+            return w + 28;
+        };
+        auto panelH = [&](int fs) { return 10 + n * (fs + 4) + 8; };
+        int fs = 18, kc = keyCol(fs), hw = panelW(fs, kc);
+        while (fs > 10 && (panelH(fs) > sh - 40 - 270 || hw > sw - 32)) {
+            fs--; kc = keyCol(fs); hw = panelW(fs, kc);
         }
-        return w + 28;
-    };
-    auto panelH = [&](int fs) { return 10 + n * (fs + 4) + 8; };
-    int fs = 18;
-    while (fs > 10 && (panelH(fs) > sh - 40 - 270 || panelW(fs) > sw - 32)) fs--;
-    while (fs > 10 && panelH(fs) > sh - 32) fs--;
-    int hw = panelW(fs), hh = panelH(fs);
+        while (fs > 10 && panelH(fs) > sh - 32) {
+            fs--; kc = keyCol(fs); hw = panelW(fs, kc);
+        }
+        cache = {sw, sh, mode, hp.r.quality, hp.r.scalePercent, hp.r.sharpen, hp.r.motionBlur, hp.cap60,
+                 fs, hw, panelH(fs), kc};
+    }
+    int fs = cache.fs, hw = cache.hw, hh = cache.hh, kc = cache.kc;
     int hx = std::max(16, sw - hw - 16), hy = std::max(16, std::min(270, sh - 40 - hh));
     DrawRectangle(hx, hy, hw, hh, {0, 0, 0, 140});
-    int kc = keyCol(fs); std::string k;
+    std::string k;
     for (int i = 0; i < n; i++) {
         int y = hy + 10 + i * (fs + 4);
         const char* act = i ? split(lines[i], k) : nullptr;

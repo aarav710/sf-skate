@@ -122,6 +122,8 @@ struct Traffic {
     std::vector<RailCrossing> railX[3]; // per node and heading on those grids: the lane leaving it over the Caltrain tracks
     std::vector<std::vector<Vector2>> pathCross;   // per car path and way along it (path * 2 + (pdir > 0)): where its
                                                    // lanes cross a grid street (from, to: s), in order
+    static constexpr float CAR_HASH_CELL = 40.f;
+    static constexpr float PED_HASH_CELL = 16.f;
     static constexpr int CAR_HASH_BITS = 12;
     static constexpr int CAR_HASH_SIZE = 1 << CAR_HASH_BITS;
     static constexpr int PED_HASH_BITS = 10;
@@ -139,6 +141,64 @@ struct Traffic {
     bool dogListBuilt = false;
     RNG rng{20240};
     const World* trainWorld = nullptr;
+
+    static inline uint32_t cellKey(int cx, int cz) { return ((uint32_t)(cx + 2048) << 12) | (uint32_t)(cz + 2048); }
+    static inline uint32_t carBucket(int cx, int cz) {
+        return (((uint32_t)cx * 73856093u) ^ ((uint32_t)cz * 19349663u)) & (CAR_HASH_SIZE - 1);
+    }
+    static inline uint32_t pedBucket(int cx, int cz) {
+        return (((uint32_t)cx * 73856093u) ^ ((uint32_t)cz * 19349663u)) & (PED_HASH_SIZE - 1);
+    }
+
+    template <class Fn>
+    void forEachCarNear(Vector3 p, int cellRad, Fn&& fn) const {
+        if (carHashReady && (int)carHead.size() == CAR_HASH_SIZE && carNext.size() == cars.size()) {
+            int cx0 = (int)floorf(p.x / CAR_HASH_CELL), cz0 = (int)floorf(p.z / CAR_HASH_CELL);
+            for (int dz = -cellRad; dz <= cellRad; dz++)
+                for (int dx = -cellRad; dx <= cellRad; dx++) {
+                    uint32_t key = cellKey(cx0 + dx, cz0 + dz);
+                    for (int k = carHead[carBucket(cx0 + dx, cz0 + dz)]; k >= 0; k = carNext[k])
+                        if (carCellKey[k] == key) fn(k);
+                }
+        } else {
+            for (int k = 0; k < (int)cars.size(); k++) fn(k);
+        }
+    }
+
+    template <class Fn>
+    bool forEachCarNearUntil(Vector3 p, int cellRad, Fn&& fn) const {
+        if (carHashReady && (int)carHead.size() == CAR_HASH_SIZE && carNext.size() == cars.size()) {
+            int cx0 = (int)floorf(p.x / CAR_HASH_CELL), cz0 = (int)floorf(p.z / CAR_HASH_CELL);
+            for (int dz = -cellRad; dz <= cellRad; dz++)
+                for (int dx = -cellRad; dx <= cellRad; dx++) {
+                    uint32_t key = cellKey(cx0 + dx, cz0 + dz);
+                    for (int k = carHead[carBucket(cx0 + dx, cz0 + dz)]; k >= 0; k = carNext[k])
+                        if (carCellKey[k] == key && fn(k)) return true;
+                }
+        } else {
+            for (int k = 0; k < (int)cars.size(); k++)
+                if (fn(k)) return true;
+        }
+        return false;
+    }
+
+    template <class Fn>
+    bool forEachPedNearUntil(Vector3 p, int cellRad, Fn&& fn) {
+        if (pedHashReady && (int)pedHead.size() == PED_HASH_SIZE && pedNext.size() == peds.size() &&
+            sq(p.x - pedHashCenter.x) + sq(p.z - pedHashCenter.z) < 440.f * 440.f) {
+            int cx0 = (int)floorf(p.x / PED_HASH_CELL), cz0 = (int)floorf(p.z / PED_HASH_CELL);
+            for (int dz = -cellRad; dz <= cellRad; dz++)
+                for (int dx = -cellRad; dx <= cellRad; dx++) {
+                    uint32_t key = cellKey(cx0 + dx, cz0 + dz);
+                    for (int k = pedHead[pedBucket(cx0 + dx, cz0 + dz)]; k >= 0; k = pedNext[k])
+                        if (pedCellKey[k] == key && fn(peds[k])) return true;
+                }
+        } else {
+            for (auto& ped : peds)
+                if (fn(ped)) return true;
+        }
+        return false;
+    }
 
     void init(World& w);
     void update(float dt, World& w, Player& p);   // (also carries a skater riding on a car's roof or skitching its bumper)
@@ -166,8 +226,12 @@ struct Traffic {
 private:
     void placeGridPed(Ped& p, RNG& r);
     void nextPedMove(Ped& p, RNG& r);
+    bool stepPedRoute(Ped& p, float dt, World& w, RNG& r, bool hold, bool canIdleTurn, Vector2& outBase, Vector2& outRouteDir);
     void farPedUpdate(Ped& p, float dt, World& w, RNG& r);
     void updateCats(float dt, const World& w, const Player& pl);
+    void rebuildCarSpatialIndex(const World& w);
+    void setCarBox(Car& k, int box, int want, const World& w);
+    bool trainNearRail(float s) const;
     void updateCars(float dt, World& w, const Player& pl);
     void advanceCarPose(Car& c, float dt, float backOff, const World& w, RNG& r, bool nearPose);
     void updateNearPed(size_t pi, Ped& p, float dt, World& w, const Player& pl, Vector2 skDir, float skSp, RNG& r);

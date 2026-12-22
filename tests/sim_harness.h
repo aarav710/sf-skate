@@ -44,7 +44,7 @@ struct Sim {
     bool run(int n, Input in) { return run(n, in, [](Player&) { return false; }); }
 };
 
-bool rideRoute(Sim& s, const House& hs, bool fromStreet);
+bool rideRoute(Sim& s, const House& hs);
 
 void testCore();
 void testWorld();

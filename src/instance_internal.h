@@ -48,9 +48,26 @@ struct PrefabTable {
     int palmFarShadowPrefab = -1;
 };
 
+struct PrefabCtx {
+    PrefabTable& tbl;
+    BigVec<PrefVert>& verts;
+    void beginKind(StaticPropKind k) { tbl.kindOff[k] = (int)tbl.prefabs.size(); }
+    void endKind(StaticPropKind k) { tbl.kindCnt[k] = (int)tbl.prefabs.size() - tbl.kindOff[k]; }
+};
+
+inline void addDisk(MeshBuilder& m, Vector3 c, Vector3 a, Vector3 b, float r, int n, Color k) {
+    for (int i = 0; i < n; i++) {
+        float a0 = TAU_F * i / n, a1 = TAU_F * (i + 1) / n;
+        auto P = [&](float t) { return Vector3Add(c, Vector3Add(Vector3Scale(a, cosf(t) * r), Vector3Scale(b, sinf(t) * r))); };
+        m.tri(c, P(a0), P(a1), k);
+    }
+}
+
 void bindInstAttribsBytes(size_t baseByte);
 Prefab bakePrefab(const PrefBuilder& pb, BigVec<PrefVert>& outVerts,
                   float maxDist, bool castNear, bool castFar, float fixedH = -1.f);
+void buildDiningPrefabs(PrefabCtx& ctx);
+void buildShopDecorPrefabs(PrefabCtx& ctx);
 void buildStaticPrefabs(PrefabTable& tbl, BigVec<PrefVert>& verts);
 
 }

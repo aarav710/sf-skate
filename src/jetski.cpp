@@ -64,15 +64,11 @@ void JetSkis::mount(int i, Player& p) {
 bool JetSkis::dismount(Player& p, World& w) {
     // nearest bit of solid shore within a short hop
     Vector3 best{};
-    float bd = 1e9f;
-    for (float d = 3; d <= 16; d += 1.5f)
-        for (int k = 0; k < 16; k++) {
-            float a = k * TAU_F / 16, x = p.pos.x + cosf(a) * d, z = p.pos.z + sinf(a) * d;
-            float h = w.terrain(x, z);
-            if (h < 0.5f || !w.inPlay(x, z) || w.isWater(x, z, h) || w.solidAt({x, h + 1.2f, z})) continue;
-            if (d < bd) { bd = d; best = {x, h, z}; }
-        }
-    if (bd > 1e8f) return false;
+    if (!findNearestShore(p.pos, 3.f, 16.f, 1.5f, [&](float x, float z, float& h) {
+            h = w.terrain(x, z);
+            return h >= 0.5f && w.inPlay(x, z) && !w.isWater(x, z, h) && !w.solidAt({x, h + 1.2f, z});
+        }, best))
+        return false;
     skis[cur] = {{p.pos.x, 0, p.pos.z}, yaw, skis[cur].color};
     riding = false; cur = -1; speed = 0;
     p.spawnAshore(w, {best.x, w.ground(best.x, best.z, best.y + 2), best.z}, atan2f(best.z - p.pos.z, best.x - p.pos.x));
@@ -117,17 +113,15 @@ void JetSkis::update(float dt, const Input& in, bool boost, Player& p, const Wor
     // p.safePos is deliberately left alone: it still holds the last safe spot on land from before boarding,
     // so a reset (R) while riding puts you back ashore rather than onto the open water
     // wake and spray
-    static RNG sr(31);
     if (speed > 4) {
         Vector3 back = {np.x - fwdX * 1.3f, 0.05f, np.z - fwdZ * 1.3f};
         for (int k = 0; k < 3; k++) {
             float side = (k & 1) ? 1.f : -1.f;
-            Vector3 v = {-fwdX * speed * 0.15f - fwdZ * side * sr.range(1, 3), sr.range(1.5f, 3.5f) + speed * 0.06f, -fwdZ * speed * 0.15f + fwdX * side * sr.range(1, 3)};
-            spray.push_back({{back.x + fwdZ * side * 0.3f, 0.2f, back.z - fwdX * side * 0.3f}, v, sr.range(0.5f, 0.9f)});
+            Vector3 v = {-fwdX * speed * 0.15f - fwdZ * side * sprayRng.range(1, 3), sprayRng.range(1.5f, 3.5f) + speed * 0.06f, -fwdZ * speed * 0.15f + fwdX * side * sprayRng.range(1, 3)};
+            spray.push({back.x + fwdZ * side * 0.3f, 0.2f, back.z - fwdX * side * 0.3f}, v, sprayRng.range(0.5f, 0.9f));
         }
     }
-    for (auto& s : spray) { s.life -= dt; s.vel.y -= 9.f * dt; s.pos = Vector3Add(s.pos, Vector3Scale(s.vel, dt)); }
-    spray.erase(std::remove_if(spray.begin(), spray.end(), [](const Spray& s) { return s.life <= 0 || s.pos.y < 0; }), spray.end());
+    spray.update(dt);
     wake.update({np.x - fwdX * 1.3f, .05f, np.z - fwdZ * 1.3f}, yaw, speed > 4, dt);
 }
 
@@ -188,8 +182,5 @@ void JetSkis::draw(float now, const Vector3& cam, float maxDist, float minDist) 
 
 void JetSkis::drawFx(const Vector3& cam) const {
     if (!riding) return;
-    for (auto& s : spray) {
-        float a = clampf(s.life / 0.7f, 0, 1);
-        DrawSphereEx(s.pos, 0.05f + 0.05f * (1 - a), 4, 4, {240, 248, 255, (unsigned char)(170 * a)});
-    }
+    spray.draw(0.05f, 0.05f);
 }

@@ -14,7 +14,7 @@ OBJ := $(SRC:src/%.cpp=build/%.o)
 LDFLAGS += -lz
 
 # Invalidate generated terrain and minimaps when world generation changes.
-WORLD_INPUTS := $(sort $(wildcard src/world*.cpp src/*.h) src/mesh.cpp Makefile)
+WORLD_INPUTS := $(sort $(wildcard src/world*.cpp) src/world.h src/world_internal.h src/world_city_internal.h src/world_gpu_internal.h src/world_cache.h src/common.h src/mesh.h src/mesh.cpp src/spatial.h src/instance.h src/models.h Makefile)
 WORLD_KEY := $(shell cat $(WORLD_INPUTS) | cksum | awk '{print $$1}')
 build/world_cache.o: $(WORLD_INPUTS)
 build/world_cache.o: override CXXFLAGS += -DSKATE_WORLD_KEY=$(WORLD_KEY)u
@@ -22,8 +22,8 @@ build/world_cache.o: override CXXFLAGS += -DSKATE_WORLD_KEY=$(WORLD_KEY)u
 sfskate: $(OBJ)
 	$(CXX) -o $@ $^ $(LDFLAGS)
 
-build/%.o: src/%.cpp $(wildcard src/*.h) | build
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+build/%.o: src/%.cpp | build
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 build:
 	mkdir -p build
@@ -54,14 +54,15 @@ benchmark: sfskate
 # headless gameplay checks
 SIM_TEST_SRC := $(wildcard tests/sim*.cpp)
 SIM_TEST_OBJ := $(SIM_TEST_SRC:tests/%.cpp=build/tests/%.o)
-SIM_ENG_SRC  := src/tag_mode.cpp src/world_terrain.cpp src/world_terrain_mesh.cpp src/world_collision.cpp src/world_bake.cpp src/world_gpu.cpp src/world_stream.cpp src/world_roads.cpp src/world_city.cpp src/world_buildings.cpp src/world_lombard.cpp src/world_shops.cpp src/world_interiors.cpp src/world_landmarks.cpp src/world_bridges.cpp src/world_spots.cpp src/world_towers.cpp src/world_transit.cpp src/world_peninsula.cpp src/gondola.cpp src/mesh.cpp src/models.cpp src/instance.cpp src/static_props.cpp src/prop_prefabs.cpp src/player.cpp src/player_draw.cpp src/traffic.cpp src/traffic_init.cpp src/traffic_interact.cpp src/jetski.cpp src/seaplane.cpp src/birds.cpp
-SIM_ENG_OBJ  := $(SIM_ENG_SRC:src/%.cpp=build/%.o) build/world_cache.o
+SIM_NON_ENG  := src/main.cpp src/audio.cpp src/autotest.cpp src/camera_rig.cpp src/fx.cpp src/hud.cpp src/signs.cpp src/weather.cpp $(wildcard src/render*.cpp)
+SIM_ENG_SRC  := $(filter-out $(SIM_NON_ENG), $(SRC))
+SIM_ENG_OBJ  := $(SIM_ENG_SRC:src/%.cpp=build/%.o)
 
 build/tests:
 	mkdir -p build/tests
 
-build/tests/%.o: tests/%.cpp $(wildcard src/*.h) $(wildcard tests/*.h) | build/tests
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+build/tests/%.o: tests/%.cpp | build/tests
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 build/sim: $(SIM_TEST_OBJ) $(SIM_ENG_OBJ) | build
 	$(CXX) -o $@ $^ $(LDFLAGS)
@@ -70,6 +71,8 @@ test: build/sim
 	./build/sim
 
 .PHONY: test
+
+-include $(OBJ:.o=.d) $(SIM_TEST_OBJ:.o=.d)
 
 ifeq ($(UNAME_S),Darwin)
 .PHONY: test-shaders

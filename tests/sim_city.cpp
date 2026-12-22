@@ -275,7 +275,7 @@ void testCity() {
                 Sim s;
                 s.spawn(hs.route[0].x, hs.route[0].y, atan2f(hs.route[1].y - hs.route[0].y, hs.route[1].x - hs.route[0].x), 3.f);
                 tot++;
-                if (rideRoute(s, hs, true)) ok++;
+                if (rideRoute(s, hs)) ok++;
             }
             snprintf(b, sizeof b, "%d houses with a front stair along the facade; rode up %d of %d", (int)idx.size(), ok, tot);
             check(idx.size() > 500 && ok >= tot - 2, "side stairs climbable", b);

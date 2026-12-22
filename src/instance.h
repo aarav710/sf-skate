@@ -6,6 +6,7 @@ struct World;
 
 namespace inst {
 void init();                       // after the window is open: builds the meshes
+void shutdown();                   // before CloseWindow(): releases dynamic instancing GL objects
 // the render batch to make active again after building a mesh (nullptr = raylib's default); see main.cpp
 void setFrameBatch(rlRenderBatch* b);
 

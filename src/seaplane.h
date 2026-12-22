@@ -36,15 +36,19 @@ struct Seaplanes {
     // events for sound effects, read and cleared by main
     bool evCrash = false, evSplash = false, evLand = false, evMount = false;
 
-    struct Spray { Vector3 pos, vel; float life; };
-    std::vector<Spray> spray;
+    WaterSpray spray;
     WaterWake wake;
+    RNG sprayRng{52};
 
     void place(const World& w);                       // three moorings, in particular places
     int nearest(const Vector3& p, float maxD) const;
     void mount(int i, Player& p);
     bool dismount(Player& p, World& w);               // slow, on dry ground or within reach of shore
-    void forceDismount() { riding = false; cur = -1; }
+    void forceDismount() {
+        riding = false; cur = -1; speed = throttle = sagY = 0.f;
+        spray.clear(); wake.samples.clear();
+        evCrash = evSplash = evLand = evMount = evBanked = false;
+    }
     // why the last dismount() said no, and what to tell the rider
     enum Refusal { REF_NONE, REF_FLYING, REF_TOO_FAST, REF_NO_SHORE, REF_OUT_OF_PLAY, REF_NO_EXIT };
     Refusal refusal = REF_NONE;

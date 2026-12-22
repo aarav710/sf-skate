@@ -215,6 +215,7 @@ void TagMode::update(float dt, World& w, Player& human, float wet, Traffic* traf
                outside[target] > 0 || rider(target, human).state == Player::BAIL))
         selectTarget(w, human);
     bool crash = traffic && traffic->evCrash;
+    bool honk = traffic && traffic->evHonk;
     Input inputs[count]{};
     // Headless balance runs can drive the local slot through the same controller.
     if (autoPilot) inputs[0] = drive(*autoPilot, 0, dt, w, human);
@@ -224,7 +225,7 @@ void TagMode::update(float dt, World& w, Player& human, float wet, Traffic* traf
         p.update(dt, inputs[i], w, wet, i == 0);
         if (traffic) traffic->interact(p);
     }
-    if (traffic) traffic->evCrash = crash;
+    if (traffic) { traffic->evCrash = crash; traffic->evHonk = honk; }
     resolveTags(dt, w, human);
 }
 

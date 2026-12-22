@@ -81,7 +81,7 @@ int Seaplanes::nearest(const Vector3& p, float maxD) const {
 
 void Seaplanes::mount(int i, Player& p) {
     cur = i; riding = true;
-    boardedAt = p.pos;
+    boardedAt = (p.state == Player::RIDE && p.pos.y >= 0.25f) ? p.pos : p.safePos;
     pos = moored[i].pos;
     setPose(moored[i].yaw, moored[i].pitch, moored[i].roll);
     rotatePitch = 0;
@@ -129,17 +129,16 @@ bool Seaplanes::dismount(Player& p, World& w) {
     // nearest bit of solid shore within a short hop; note too whether there's shore here at all, just outside the
     // play area (East Bay, Peninsula, Marin), so the rider is told why they can't climb out rather than to slow down
     Vector3 best{};
-    float bd = 1e9f;
     bool outShore = false;
-    for (float d = 4; d <= 24; d += 1.5f)
-        for (int k = 0; k < 16; k++) {
-            float a = k * TAU_F / 16, x = pos.x + cosf(a) * d, z = pos.z + sinf(a) * d;
-            float h = w.terrain(x, z);
-            if (h < 0.5f || w.isWater(x, z, h) || w.solidAt({x, h + 1.2f, z})) continue;
-            if (!w.inPlay(x, z)) { outShore = true; continue; }
-            if (d < bd) { bd = d; best = {x, h, z}; }
-        }
-    if (bd > 1e8f) { refusal = outShore ? REF_OUT_OF_PLAY : REF_NO_SHORE; return false; }
+    if (!findNearestShore(pos, 4.f, 24.f, 1.5f, [&](float x, float z, float& h) {
+            h = w.terrain(x, z);
+            if (h < 0.5f || w.isWater(x, z, h) || w.solidAt({x, h + 1.2f, z})) return false;
+            if (!w.inPlay(x, z)) { outShore = true; return false; }
+            return true;
+        }, best)) {
+        refusal = outShore ? REF_OUT_OF_PLAY : REF_NO_SHORE;
+        return false;
+    }
     if (speed > 6) { refusal = REF_TOO_FAST; return false; }
     moored[cur].pos = {pos.x, 0, pos.z};
     moored[cur].yaw = yaw;
@@ -335,12 +334,11 @@ void Seaplanes::update(float dt, const Input& in, bool climb, bool dive, Player&
         pos = np;
         if (pos.y >= 0.4f) { onWater = false; setPose(yaw, pitch, roll); stickIdle = 0; sinceStunt = 0; }   // airborne: from here the attitude is q
         // spray off the floats
-        static RNG sr(52);
         if (speed > 5)
             for (int k = 0; k < 3; k++) {
                 float side = (k & 1) ? 1.4f : -1.4f;
                 Vector3 b = {pos.x - cosf(yaw) * 1.5f - sinf(yaw) * side, 0.2f, pos.z - sinf(yaw) * 1.5f + cosf(yaw) * side};
-                spray.push_back({b, {-cosf(yaw) * speed * 0.2f + sr.range(-1, 1), sr.range(1.5f, 3.f) + speed * 0.05f, -sinf(yaw) * speed * 0.2f + sr.range(-1, 1)}, sr.range(0.5f, 0.9f)});
+                spray.push(b, {-cosf(yaw) * speed * 0.2f + sprayRng.range(-1, 1), sprayRng.range(1.5f, 3.f) + speed * 0.05f, -sinf(yaw) * speed * 0.2f + sprayRng.range(-1, 1)}, sprayRng.range(0.5f, 0.9f));
             }
     } else {
         // flying, in any attitude. Space pitches the nose up and Shift down, A D roll, all about the plane's own axes, so
@@ -441,14 +439,16 @@ void Seaplanes::update(float dt, const Input& in, bool climb, bool dive, Player&
     }
     if (onWater || !wake.samples.empty())
         wake.update({pos.x - cosf(yaw) * 2.5f, .05f, pos.z - sinf(yaw) * 2.5f}, yaw, onWater && speed > 5, dt);
-    for (auto& s : spray) { s.life -= dt; s.vel.y -= 9.f * dt; s.pos = Vector3Add(s.pos, Vector3Scale(s.vel, dt)); }
-    spray.erase(std::remove_if(spray.begin(), spray.end(), [](const Spray& s) { return s.life <= 0 || s.pos.y < 0; }), spray.end());
+    spray.update(dt);
 
     if (evCrash && !grounded()) {
         // wreck: the plane is towed back to its mooring and you're back where you climbed in
         riding = false; cur = -1; sagY = 0.f;
         spray.clear(); wake.samples.clear();
-        p.spawn(boardedAt, yaw);
+        if (w.isWater(boardedAt.x, boardedAt.z, boardedAt.y) || boardedAt.y < 0.15f)
+            p.respawnSafe(w);
+        else
+            p.spawn(boardedAt, yaw);
         p.say("CRASHED!", {255, 90, 60, 255}, "The plane's been towed back to its mooring");
         return;
     }
@@ -581,8 +581,5 @@ void Seaplanes::draw(float now, const Vector3& cam, bool nearPass) const {
 
 void Seaplanes::drawFx() const {
     if (!riding) return;
-    for (auto& s : spray) {
-        float a = clampf(s.life / 0.7f, 0, 1);
-        DrawSphereEx(s.pos, 0.07f + 0.06f * (1 - a), 4, 4, {240, 248, 255, (unsigned char)(170 * a)});
-    }
+    spray.draw(0.07f, 0.06f);
 }

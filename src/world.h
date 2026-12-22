@@ -686,6 +686,7 @@ private:
     std::unique_ptr<DynPool, DynPoolDeleter> intPool; // reusable GL buffer pool for dynamic house interiors
     std::unique_ptr<FolWork, FolWorkDeleter> folWork; // per-World foliage worker pool (stopped in ~World)
     std::unique_ptr<RegionSpill> regionSpill;         // unlinked temp-file spill for on-demand region streaming
+    const std::vector<Chunk>* regionBandChunks(int band) const;
 };
 
 // Zone flags

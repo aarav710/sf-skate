@@ -1,10 +1,12 @@
 // Automated test hooks: GPU bake fingerprinting (SFSKATE_BAKEHASH) and full SFSKATE_AUTOTEST runner.
 #pragma once
 #include "common.h"
+#include "launch_config.h"
 #include <functional>
 
 struct World;
 struct Player;
+struct TagMode;
 struct Traffic;
 struct Weather;
 struct JetSkis;
@@ -20,20 +22,21 @@ void writeBakeHash(const World& w, const char* path);
 struct AutotestAction {
     enum Mode { None, Slide, WetSlide, Grind, Skitch, Other };
     Mode mode = None;
-    const char* name = nullptr;
+    std::string name;
     int rail = -1;
     int car = -1;
     int grindStartFr = -1;
     int skitchStartFr = -1;
 
-    void initFromEnv();
+    void init(const std::string& actionName);
     bool active() const { return mode != None; }
-    bool step(int fr, World& w, Player& p, Traffic& t, Weather& wx,
+    bool step(int fr, World& w, Player& p, Traffic& t, Weather& wx, bool noCapture,
               const std::function<void(Vector3, float)>& snapCameraAndFx);
     void applyInput(int fr, const Player& p, Input& in) const;
 };
 
 struct AutotestRunner {
+    LaunchConfig cfg;
     bool on = false;
     int maxSpots = 1000;
     int frame = 0, spot = -1, rideFrame = 0;
@@ -53,12 +56,12 @@ struct AutotestRunner {
     Vector3 dodgeCamAt{};
     Vector2 dodgeAway{};
 
-    void init(World& w);
+    void init(World& w, const LaunchConfig& config);
     bool enabled() const { return on; }
     // Returns true when the autotest run has completed and the main loop should exit.
-    bool beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, Seaplanes& sp, Weather& wx,
+    bool beforeFrame(World& w, Player& p, TagMode& tag, Traffic& t, JetSkis& js, Seaplanes& sp, Weather& wx,
                      CameraRig& cam, CaltrainRide& ride, int menloStation, bool& title, bool& picker,
-                     int& preset, const std::function<void(Vector3, float)>& snapCameraAndFx);
+                     bool& showHelp, int& preset, const std::function<void(Vector3, float)>& snapCameraAndFx);
     void applyInput(Player& p, Input& in) const;
     void applyFlyInput(const World& w, const Seaplanes& sp, Input& in, bool& climb, bool& dive) const;
     void afterCamera(const World& w, const Player& p, Traffic& t, Camera3D& cam);

@@ -62,7 +62,7 @@ int main() {
     }
     ok &= check("depth", DEPTH_VS, DEPTH_FS);
     ok &= check("effects", FX_VS, FX_FS);
-    ok &= check("rain", RAIN_VS, RAIN_FS);
+    ok &= check("rain", RAIN_VS, FX_FS);
     ok &= check("sky", SKY_VS, SKY_FS);
     ok &= check("cloud", SKY_VS, CLOUD_FS);
     ok &= check("depthLin", SKY_VS, DEPTH_LIN_FS);

@@ -3,9 +3,14 @@
 // bloom, motion blur, color grading, tone mapping).
 #pragma once
 #include "common.h"
+#include "gfx_util.h"
 
 struct World;
 struct Traffic;
+
+inline float goldenFactor(float sunY, float nightK) {
+    return (1.f - smooth01(0.32f, 0.6f, sunY)) * (1.f - smooth01(0.6f, 0.9f, nightK));
+}
 
 // Everything the city shader needs that changes from frame to frame.
 struct Look {
@@ -45,6 +50,13 @@ enum class FxMode : int {
 };
 
 struct Renderer {
+    // Split depth-range & clip-plane constants shared with DEPTH_LIN_FS and POST_FS.
+    static constexpr float NEAR_SPLIT = 0.85f;
+    static constexpr float NEAR_CLIP = 0.3f;
+    static constexpr float FAR_OVERLAP = 250.f;
+    static constexpr float NEAR_FAR_BOUND = 270.f;
+    static constexpr float FAR_CLIP = 40000.f;
+
     Shader sea{}, seaFar{};
     Shader city{}, cityFar{}, citySign{}, citySignFar{}, depth{}, fx{}, rainSh{}, post{}, upscale{}, extract{}, bloomDown{}, bloomUp{}, sky{}, cloud{}, depthLin{}, ssao{}, aoBlur{};
     // 2 high (two shadow cascades + a wide far one, ambient occlusion, HDR), 1 medium (one cascade + the far one), 0 low
@@ -90,7 +102,7 @@ struct Renderer {
     // ambient occlusion + short-range contact shadows (High): linearizes msDepthTex into L2-resident R16F aoDepth,
     // half size RGBA8 aoA/aoB (.r = AO, .g = contact shadow, .a = shaft mask/255).
     RenderTexture2D aoA{}, aoB{}, aoDepth{};
-    float viewFovy = 60, viewNear = 0.3f, viewFar = 270;
+    float viewFovy = 60, viewNear = NEAR_CLIP, viewFar = NEAR_FAR_BOUND;
     Vector3 viewSunDir{0, 1, 0}; // sun direction in camera view space (for SSCS)
     float viewSscs = 0.f;        // 0..1 contact shadow strength (off at night/fog/rain)
     float outScale = 1;        // the scene is drawn at this and scaled back in post (headroom in 8 bits, see setLook)
@@ -109,6 +121,12 @@ struct Renderer {
 
     void prepareClouds(const SkyLook& s); // half-res cloud prepass into bloomA+aoA before beginScene (0 B extra VRAM)
     void beginScene(Color clear);   // binds the off-screen target (call inside BeginDrawing)
+    // Depth-range + clip-plane pass helpers (keep raw GL state out of main.cpp).
+    void beginNearPass(const Camera3D& cam) const;
+    void beginFarOpaquePass(const Camera3D& cam) const;
+    void beginFarTranslucentPass(const Camera3D& cam) const;
+    void endDepthPass() const;
+    void flushAndSubmit() const;
     void drawSky(const SkyLook& s); // drawn after far pass at NDC z = 1.0 (early-Z rejects far geometry)
     void drawRainGpu(const Camera3D& cam, float now, float rain); // 0-VBO gl_VertexID rain streaks
     // street lamps in view: xyz and strength (0 = off); applied by the near pass
@@ -138,12 +156,14 @@ struct Renderer {
     void presentCached();           // draw last tonemapped frame to screen (zero 3D/shader cost on pause/map/unfocused)
 
 private:
-    struct CityLocs {
-        int camPos = -1, sunDir = -1, sunCol = -1, ambCol = -1, fogCol = -1, skyCol = -1, skyTop = -1;
+    struct LookLocs {
+        int camPos = -1, sunDir = -1, sunCol = -1, ambCol = -1, fogCol = -1;
         int fogDen = -1, night = -1, time = -1, wet = -1, clearK = -1, outScale = -1, shadowMisc = -1;
+    };
+    struct CityLocs : LookLocs {
+        int skyCol = -1, skyTop = -1;
         int useVN = -1, qual = -1, shadowInfo = -1, farInfo = -1, lamps = -1, lampN = -1;
-        int lampBMin = -1, lampBMax = -1;
-        int lampBins = -1;
+        int lampBMin = -1, lampBMax = -1, lampBins = -1;
         int carHeadPos = -1, carHeadDir = -1, carTailPos = -1, carLightN = -1, carLightMin = -1, carLightMax = -1, carBins = -1;
         int shadowMap[MAXC]{-1, -1, -1}, lightVP[MAXC]{-1, -1, -1};
     };
@@ -152,15 +172,6 @@ private:
         int sunDir = -1, sunCol = -1, top = -1, horizon = -1, fogCol = -1;
         int misc = -1, cloudK = -1, outScale = -1, qual = -1, skyK = -1;
         int useCloudTex = -1, cloudRgbTex = -1, cloudAlphaTex = -1;
-    };
-    struct FxLocs {
-        int camPos = -1, sunDir = -1, sunCol = -1, ambCol = -1, fogCol = -1;
-        int fogDen = -1, night = -1, time = -1, wet = -1, clearK = -1, outScale = -1, shadowMisc = -1, fxMode = -1;
-    };
-    struct RainLocs {
-        int mvp = -1, camPos = -1, camFwd = -1, rainParams = -1;
-        int sunDir = -1, sunCol = -1, ambCol = -1, fogCol = -1;
-        int fogDen = -1, night = -1, time = -1, wet = -1, clearK = -1, outScale = -1, shadowMisc = -1;
     };
     struct PostLocs {
         int gain = -1, lift = -1, params = -1, blur = -1, sharpness = -1, bloomTex = -1;
@@ -172,8 +183,8 @@ private:
     CityLocs locCity{}, locFar{}, locSign{}, locSignFar{};
     CityLocs locSea{}, locSeaFar{};
     SkyLocs locSky{}, locCloud{};
-    FxLocs locFx{};
-    RainLocs locRain{};
+    LookLocs locFx{}, locRain{};
+    int locFxMode = -1, locRainMvp = -1, locRainFwd = -1, locRainParams = -1, locRainFxMode = -1;
     PostLocs locPost{};
     unsigned skyVao = 0;
     unsigned skyLattice = 0;
@@ -202,6 +213,8 @@ private:
     int lampGridW = 0, lampGridH = 0;
     std::vector<int> lampGridOff, lampGridIdx;
     void buildLampGrid(const World& world);
+    void uploadSkyUniforms(const Shader& s, const SkyLocs& loc, const SkyLook& k, int targetW, int targetH) const;
+    void drawUpscaleQuad(int rw, int rh) const;
     void ambientOcclusion(bool sunShafts);
     void ensureShadows();
     void freeShadows();

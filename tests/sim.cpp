@@ -23,7 +23,7 @@ std::string decodeSignText(const FacadeSign& sg) {
 }
 
 // Rides a skater along a house's route (street, stair foot, landing, door) like a person steering toward each point.
-bool rideRoute(Sim& s, const House& hs, bool fromStreet) {
+bool rideRoute(Sim& s, const House& hs) {
     int n = hs.nRoute, k = 0;
     for (int f = 0; f < 60 * 25; f++) {
         Vector2 tgt = hs.route[k];
@@ -36,7 +36,6 @@ bool rideRoute(Sim& s, const House& hs, bool fromStreet) {
         if (W.houseAt(s.p.pos.x, s.p.pos.z, s.p.pos.y) >= 0) return true;
         if (s.p.state == Player::BAIL) return false;
     }
-    (void)fromStreet;
     return false;
 }
 

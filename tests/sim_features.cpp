@@ -333,7 +333,7 @@ void testFeatures() {
             Vector2 st = h.nRoute >= 2 ? h.route[0] : h.doorOut;
             Vector2 nx = h.nRoute >= 2 ? h.route[1] : h.doorIn;
             s.spawn(st.x, st.y, atan2f(nx.y - st.y, nx.x - st.x), 3.2f);
-            bool in = rideRoute(s, h, true);
+            bool in = rideRoute(s, h);
             if (!in) continue;
             enteredOk++;
             float minY = s.p.pos.y, maxY = s.p.pos.y;

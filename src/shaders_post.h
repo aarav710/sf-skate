@@ -126,21 +126,16 @@ float cloudShape(vec2 uv, int octs) {
     }
     return s;
 }
-float ignS(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 )"
+#define IGN_FN R"(
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+)"
+#define DECODE_IN_FN R"(
+vec3 decodeIn(vec3 c) { return hdrOn > 0.5 ? max(c, vec3(0.0)) : max(c, vec3(0.0)) * max(c, vec3(0.0)) * inScale; }
+)"
+#define NEAR_SPLIT_GLSL "const float NEAR_SPLIT = 0.85;\n"
 
-static const char* CLOUD_FS = "#version 330\n" SKY_NOISE GOLDEN_FN R"(
-uniform vec2 res;
-uniform vec3 camF, camR, camU;
-uniform vec2 lens;         // tan(fovy / 2) * aspect, tan(fovy / 2)
-uniform vec3 sunDir, sunCol, top, horizon, fogCol;
-uniform vec4 misc;         // night, time, rain, fog
-uniform vec3 cloudK;       // coverage threshold, opacity, drift time
-uniform vec3 skyK;         // golden, clearSky, marine layer
-uniform int qual;
-layout(location = 0) out vec3 outCloudRGB;
-layout(location = 1) out vec4 outCloudAlpha;
-
+#define EVAL_CLOUDS_FN R"(
 const float PI_S = 3.14159265;
 
 float hgPhase(float cosT, float g) {
@@ -149,25 +144,9 @@ float hgPhase(float cosT, float g) {
     return (1.0 - g2) / (4.0 * PI_S * d * sqrt(d));
 }
 
-void main() {
-    vec2 ndc = gl_FragCoord.xy / res * 2.0 - 1.0;
-    vec3 dir = normalize(camF + camR * ndc.x * lens.x + camU * ndc.y * lens.y);
-    float e = dir.y;
-    if (e <= 0.018 || cloudK.y <= 0.0) {
-        outCloudRGB = vec3(0.0);
-        outCloudAlpha = vec4(0.0, 1.0, 0.0, 1.0);
-        return;
-    }
-    float night = misc.x, rain = misc.z, fogK = misc.w;
-    float golden = skyK.x, clearSky = skyK.y;
-    float sd = dot(dir, sunDir);
-    float sdp = max(sd, 0.0);
-    float away = golden * (1.0 - smoothstep(-0.3, 0.8, sd)) * clearSky;
-    float sunAmt = pow(sdp, 6.0);
-    vec3 haze = fogCol * mix(vec3(1.0), vec3(0.76, 0.84, 1.18), away);
-    haze = mix(haze, sunCol * 0.72, sunAmt * (0.22 + 0.36 * golden) * (1.0 - night * 0.85) * clearSky);
-    haze += vec3(0.014, 0.007, 0.0025) * night;
-
+void evalVolumetricClouds(vec3 dir, float e, float sd, vec3 haze, vec3 topL, vec3 horL, vec3 sunL,
+                          float night, float rain, float fogK, float golden,
+                          out vec3 outPremul, out float outCloud, out float outTotalTrans) {
     float cirMask = 0.0;
     vec3 cirCol = vec3(0.0);
     if (qual >= 1 && rain < 0.7 && fogK < 0.7) {
@@ -197,7 +176,7 @@ void main() {
 
     vec3 litC = mix(vec3(0.98, 1.00, 1.04), vec3(1.22, 0.66, 0.34), golden);
     vec3 shadowC = mix(vec3(0.24, 0.32, 0.48), vec3(0.16, 0.12, 0.26), golden);
-    vec3 rainGrey = mix(horizon, top, 0.35) * vec3(0.88, 0.92, 0.98);
+    vec3 rainGrey = mix(horL, topL, 0.35) * vec3(0.88, 0.92, 0.98);
     float nightMix = smoothstep(0.5, 0.9, night);
     float horFade = smoothstep(0.018, 0.11, e);
 
@@ -206,8 +185,8 @@ void main() {
     for (int i = 0; i < 4; i++) {
         if (i >= steps || trans < 0.02) break;
         float hFrac = (float(i) + 0.5) / float(steps);
-        float t = mix(t0, t1, hFrac);
-        vec2 uv = (dir.xz * t) * 0.23 + drift * (1.0 + 0.10 * hFrac);
+        float tS = mix(t0, t1, hFrac);
+        vec2 uv = (dir.xz * tS) * 0.23 + drift * (1.0 + 0.10 * hFrac);
         float hProf = smoothstep(0.0, 0.22, hFrac) * (1.0 - smoothstep(0.42, 1.0, hFrac));
         float baseN = cloudShape(uv, octs);
         float wCell = worley2(uv * 2.2 + vec2(hFrac * 0.25, -hFrac * 0.18));
@@ -224,7 +203,7 @@ void main() {
             float energy = mix(0.24, 1.0, beer * (0.65 + 0.45 * powder)) * (0.65 + 0.40 * hFrac);
             vec3 sc = mix(shadowC, litC, clamp(energy, 0.0, 1.0));
             sc *= mix(vec3(.82, .89, 1.0), vec3(1.05, 1.02, .98), transmission);
-            sc += sunCol * phase * transmission * (1.14 - .24 * d + .32 * golden * hFrac) * (1.0 - rain * .78) * (1.0 - night * .88);
+            sc += sunL * phase * transmission * (1.14 - .24 * d + .32 * golden * hFrac) * (1.0 - rain * .78) * (1.0 - night * .88);
             sc = mix(sc, mix(rainGrey * 1.08, rainGrey * 0.52, clamp(tau * 0.65 + (1.0 - hFrac) * 0.45, 0.0, 1.0)), rain * 0.85);
             vec3 nightC = mix(vec3(0.004, 0.006, 0.015), vec3(0.015, 0.022, 0.040), energy)
                         + vec3(0.014, 0.007, 0.0025) * (1.0 - hFrac) * (1.0 - smoothstep(0.04, 0.42, e));
@@ -235,13 +214,52 @@ void main() {
             trans *= (1.0 - stepA);
         }
     }
-    float cloud = clamp(1.0 - trans, 0.0, 1.0);
-    if (cloud > 0.002) {
+    outCloud = clamp(1.0 - trans, 0.0, 1.0);
+    if (outCloud > 0.002) {
         float hazeK = (1.0 - smoothstep(0.018, 0.28, e)) * 0.55;
-        accum = mix(accum, haze * cloud, hazeK);
+        accum = mix(accum, haze * outCloud, hazeK);
     }
-    outCloudRGB = max(accum + cirCol * cirMask * (1.0 - cloud), vec3(0.0));
-    outCloudAlpha = vec4(cloud, (1.0 - cirMask) * (1.0 - cloud), 0.0, 1.0);
+    outPremul = accum + cirCol * cirMask * (1.0 - outCloud);
+    outTotalTrans = (1.0 - cirMask) * (1.0 - outCloud);
+}
+)"
+
+static const char* CLOUD_FS = "#version 330\n" SKY_NOISE GOLDEN_FN R"(
+uniform vec2 res;
+uniform vec3 camF, camR, camU;
+uniform vec2 lens;         // tan(fovy / 2) * aspect, tan(fovy / 2)
+uniform vec3 sunDir, sunCol, top, horizon, fogCol;
+uniform vec4 misc;         // night, time, rain, fog
+uniform vec3 cloudK;       // coverage threshold, opacity, drift time
+uniform vec3 skyK;         // golden, clearSky, marine layer
+uniform int qual;
+layout(location = 0) out vec3 outCloudRGB;
+layout(location = 1) out vec4 outCloudAlpha;
+)" EVAL_CLOUDS_FN R"(
+void main() {
+    vec2 ndc = gl_FragCoord.xy / res * 2.0 - 1.0;
+    vec3 dir = normalize(camF + camR * ndc.x * lens.x + camU * ndc.y * lens.y);
+    float e = dir.y;
+    if (e <= 0.018 || cloudK.y <= 0.0) {
+        outCloudRGB = vec3(0.0);
+        outCloudAlpha = vec4(0.0, 1.0, 0.0, 1.0);
+        return;
+    }
+    float night = misc.x, rain = misc.z, fogK = misc.w;
+    float golden = skyK.x, clearSky = skyK.y;
+    float sd = dot(dir, sunDir);
+    float sdp = max(sd, 0.0);
+    float away = golden * (1.0 - smoothstep(-0.3, 0.8, sd)) * clearSky;
+    float sunAmt = pow(sdp, 6.0);
+    vec3 haze = fogCol * mix(vec3(1.0), vec3(0.76, 0.84, 1.18), away);
+    haze = mix(haze, sunCol * 0.72, sunAmt * (0.22 + 0.36 * golden) * (1.0 - night * 0.85) * clearSky);
+    haze += vec3(0.014, 0.007, 0.0025) * night;
+
+    vec3 premul;
+    float cloud, totalTrans;
+    evalVolumetricClouds(dir, e, sd, haze, top, horizon, sunCol, night, rain, fogK, golden, premul, cloud, totalTrans);
+    outCloudRGB = max(premul, vec3(0.0));
+    outCloudAlpha = vec4(cloud, totalTrans, 0.0, 1.0);
 })";
 
 static const char* SKY_FS = "#version 330\n" SKY_NOISE GOLDEN_FN R"(
@@ -258,15 +276,7 @@ uniform int useCloudTex;   // 1 on High: sample half-res prepass from bloomA + a
 uniform sampler2D cloudRgbTex;
 uniform sampler2D cloudAlphaTex;
 out vec4 finalColor;
-
-const float PI_S = 3.14159265;
-
-float hgPhase(float cosT, float g) {
-    float g2 = g * g;
-    float d = max(1.0 + g2 - 2.0 * g * cosT, 1e-4);
-    return (1.0 - g2) / (4.0 * PI_S * d * sqrt(d));
-}
-
+)" EVAL_CLOUDS_FN R"(
 // Cubed-sphere procedural multi-temperature twinkling starfield (zero polar pinching)
 vec3 evalStars(vec3 dir, float t, float clearMask) {
     if (clearMask <= 0.01 || dir.y <= 0.02) return vec3(0.0);
@@ -369,80 +379,7 @@ void main() {
         }
     } else if (e > 0.018 && cloudK.y > 0.0) {
         // Inline fallback for Medium / Low quality
-        float cirMask = 0.0;
-        vec3 cirCol = vec3(0.0);
-        if (qual >= 1 && rain < 0.7 && fogK < 0.7) {
-            vec2 cuv = dir.xz / (e + 0.38) * 1.45 + cloudK.z * vec2(0.0025, 0.0012);
-            float warpC = vnoise2(cuv * 1.8 + vec2(7.0, 23.0));
-            float cir = vnoise2(cuv * vec2(3.6, 1.3) + vec2(warpC * 1.8, -warpC * 0.9));
-            cirMask = smoothstep(0.62, 0.88, cir) * smoothstep(0.05, 0.26, e) * (1.0 - rain) * (1.0 - fogK) * 0.26;
-            cirCol = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 0.72, 0.48), golden);
-            cirCol = mix(cirCol, vec3(0.06, 0.08, 0.14), smoothstep(0.5, 0.9, night));
-        }
-
-        const float RE = 6371.0;
-        float t0 = sqrt(RE * RE * e * e + 2.0 * RE * 1.8 + 3.24) - RE * e;
-        float t1 = min(sqrt(RE * RE * e * e + 2.0 * RE * 2.65 + 7.0225) - RE * e, t0 + 1.65);
-        int steps = qual >= 2 ? 4 : (qual == 1 ? 3 : 2);
-        int octs = qual >= 2 ? 3 : 2;
-        vec2 drift = cloudK.z * vec2(0.0055, 0.0022);
-        float thr = cloudK.x;
-        float soft = 0.10 + 0.085 * rain;
-        vec2 sunStepUV = sunDir.xz / max(sunDir.y, 0.22) * 0.09;
-        float sunLen = length(sunStepUV);
-        if (sunLen > 0.24) sunStepUV *= (0.24 / sunLen);
-
-        float phaseFwd = hgPhase(sd, 0.78) * 1.55 + hgPhase(sd, 0.35) * 0.35;
-        float phaseBack = hgPhase(sd, -0.25) * 0.42;
-        float phase = mix(phaseBack, phaseFwd, 0.75);
-
-        vec3 litC = mix(vec3(0.98, 1.00, 1.04), vec3(1.22, 0.66, 0.34), golden);
-        vec3 shadowC = mix(vec3(0.24, 0.32, 0.48), vec3(0.16, 0.12, 0.26), golden);
-        vec3 rainGrey = mix(horL, topL, 0.35) * vec3(0.88, 0.92, 0.98);
-        float nightMix = smoothstep(0.5, 0.9, night);
-        float horFade = smoothstep(0.018, 0.11, e);
-
-        vec3 accum = vec3(0.0);
-        float trans = 1.0;
-        for (int i = 0; i < 4; i++) {
-            if (i >= steps || trans < 0.02) break;
-            float hFrac = (float(i) + 0.5) / float(steps);
-            float tS = mix(t0, t1, hFrac);
-            vec2 uv = (dir.xz * tS) * 0.23 + drift * (1.0 + 0.10 * hFrac);
-            float hProf = smoothstep(0.0, 0.22, hFrac) * (1.0 - smoothstep(0.42, 1.0, hFrac));
-            float baseN = cloudShape(uv, octs);
-            float wCell = worley2(uv * 2.2 + vec2(hFrac * 0.25, -hFrac * 0.18));
-            float billow = baseN - (wCell - 0.35) * (0.14 + 0.10 * hFrac) * (1.0 - 0.55 * rain);
-            float d = clamp(((billow - (thr - 0.06)) / soft) * (0.65 + 0.55 * hProf), 0.0, 1.5) * horFade;
-            if (d > 0.004) {
-                vec2 sUV = uv + sunStepUV * (0.65 + 0.55 * (1.0 - hFrac));
-                float sN = cloudShape(sUV, 2) - (worley2(sUV * 2.2) - 0.35) * 0.12 * (1.0 - 0.55 * rain);
-                float sD = clamp((sN - (thr - 0.06)) / soft, 0.0, 1.5);
-                float tau = sD * (0.95 + 0.75 * (1.0 - hFrac)) + (1.0 - hFrac) * 0.40 * d;
-                float transmission = exp(-tau);
-                float beer = transmission * transmission;
-                float powder = 1.0 - 0.48 * exp(-d * 2.8);
-                float energy = mix(0.24, 1.0, beer * (0.65 + 0.45 * powder)) * (0.65 + 0.40 * hFrac);
-                vec3 sc = mix(shadowC, litC, clamp(energy, 0.0, 1.0));
-                sc *= mix(vec3(.82, .89, 1.0), vec3(1.05, 1.02, .98), transmission);
-                sc += sunL * phase * transmission * (1.14 - .24 * d + .32 * golden * hFrac) * (1.0 - rain * .78) * (1.0 - night * .88);
-                sc = mix(sc, mix(rainGrey * 1.08, rainGrey * 0.52, clamp(tau * 0.65 + (1.0 - hFrac) * 0.45, 0.0, 1.0)), rain * 0.85);
-                vec3 nightC = mix(vec3(0.004, 0.006, 0.015), vec3(0.015, 0.022, 0.040), energy)
-                            + vec3(0.014, 0.007, 0.0025) * (1.0 - hFrac) * (1.0 - smoothstep(0.04, 0.42, e));
-                sc = mix(sc, nightC, nightMix);
-                float stepTau = d * (2.55 / float(steps)) * cloudK.y;
-                float stepA = 1.0 - exp(-stepTau);
-                accum += trans * sc * stepA;
-                trans *= (1.0 - stepA);
-            }
-        }
-        cloud = clamp(1.0 - trans, 0.0, 1.0);
-        if (cloud > 0.002) {
-            float hazeK = (1.0 - smoothstep(0.018, 0.28, e)) * 0.55;
-            accum = mix(accum, haze * cloud, hazeK);
-        }
-        cloudPremul = accum + cirCol * cirMask * (1.0 - cloud);
-        totalTrans = (1.0 - cirMask) * (1.0 - cloud);
+        evalVolumetricClouds(dir, e, sd, haze, topL, horL, sunL, night, rain, fogK, golden, cloudPremul, cloud, totalTrans);
     }
 
     // Procedural multi-temperature twinkling stars on clear nights (masked behind clouds & horizon)
@@ -471,12 +408,14 @@ void main() {
 })";
 
 // ---------------------------------------------------------------- GPU gl_VertexID rain streaks (0 B VBO)
+// Shares FX_FS (fxMode = 0) with the default 1x1 white texture bound on unit 0.
 static const char* RAIN_VS = R"(#version 330
 uniform mat4 mvp;
 uniform vec3 camPos;
 uniform vec3 camFwd;
 uniform vec4 rainParams; // x = now, y = rain(0..1), z = alpha, w = unused
-out vec4 vCol;
+out vec2 fragTexCoord;
+out vec4 fragColor;
 out vec3 vRel;
 uint hashRain(uint x) {
     uint h = x * 374761393u + 7u * 668265263u + 31u * 2246822519u;
@@ -501,59 +440,28 @@ void main() {
     vec3 p = vec3(x, y, z);
     vec3 d = p - camPos;
     float dd = dot(d, d);
+    fragTexCoord = vec2(0.5);
     if (dot(d, camFwd) < 0.5 || dd > 484.0) {
-        vCol = vec4(0.0);
+        fragColor = vec4(0.0);
         vRel = vec3(0.0);
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
     float len = LEN * (dd < 36.0 ? 1.6 : 1.0);
     vec3 pos = tail == 0 ? p : vec3(p.x - wind.x * len, p.y + len, p.z - wind.z * len);
-    vCol = vec4(210.0 / 255.0, 218.0 / 255.0, 232.0 / 255.0, tail == 0 ? rainParams.z : 0.0);
+    fragColor = vec4(210.0 / 255.0, 218.0 / 255.0, 232.0 / 255.0, tail == 0 ? rainParams.z : 0.0);
     vRel = pos - camPos;
     gl_Position = mvp * vec4(pos, 1.0);
 })";
 
-static const char* RAIN_FS = "#version 330\n" GOLDEN_FN R"(
-in vec4 vCol;
-in vec3 vRel;
-uniform vec3 camPos;
-uniform vec3 sunDir;
-uniform vec3 sunCol;
-uniform vec3 ambCol;
-uniform vec3 fogCol;
-uniform float fogDen;
-uniform float night;
-uniform float time;
-uniform float wet;
-uniform float clearK;
-uniform float outScale;
-uniform vec4 shadowMisc;
-out vec4 finalColor;
-)" FOG_FN R"(
-void main() {
-    if (vCol.a < 0.004) discard;
-    vec3 wPos = camPos + vRel;
-    float dist = length(vRel);
-    vec3 V = -vRel / max(dist, 1e-3);
-    vec3 mist = fogColorAt(wPos, V);
-    float f = fogAmountAt(wPos, dist, false, mist);
-    vec3 base = toLin(vCol.rgb);
-    float fwd = pow(max(dot(-V, sunDir), 0.0), 4.0) * (1.0 - night * 0.85) * clearK;
-    vec3 col = base * (ambCol * 1.15 + sunCol * (0.58 + 0.35 * fwd) + vec3(0.032, 0.030, 0.036) * night);
-    col = mix(col, mist, f);
-    finalColor = vec4(encodeOut(col, outScale), vCol.a);
-})";
-
 // ---------------------------------------------------------------- Step 1: Linearize half-res depth + shaft mask
 // Reads msDepthTex sequentially (100% cache-coherent) into tiny L2-resident R16F aoDepth + aoB.a shaft mask.
-static const char* DEPTH_LIN_FS = R"(#version 330
+static const char* DEPTH_LIN_FS = "#version 330\n" NEAR_SPLIT_GLSL R"(
 uniform sampler2DMS depthMS;
 uniform bool makeShaftMask;
 uniform vec4 proj; // tanHalf*aspect, tanHalf, near, far
 layout(location = 0) out vec4 outMask;
 layout(location = 1) out float outDepth;
-const float NEAR_SPLIT = 0.85;
 float linz(float d) { float z = (d * (1.0 / NEAR_SPLIT)) * 2.0 - 1.0; return 2.0 * proj.z * proj.w / (proj.w + proj.z - z * (proj.w - proj.z)); }
 void main() {
     ivec2 sz = textureSize(depthMS);
@@ -573,7 +481,7 @@ void main() {
 
 // ---------------------------------------------------------------- Step 2: Dual-radius AO + SSCS from L2-resident R16F aoDepth
 // All 4 normal + 10 AO + 6 SSCS taps read tiny L2-resident R16F aoDepth (zero random reads into 4x MSAA depth!).
-static const char* SSAO_FS = R"(#version 330
+static const char* SSAO_FS = "#version 330\n" IGN_FN R"(
 in vec2 fragTexCoord;
 uniform sampler2D texture0;   // aoB (.a = packed 2x2 sky shaft mask)
 uniform sampler2D aoDepthTex; // half-res R16F linear view depth
@@ -613,7 +521,7 @@ void main() {
     vec3 N = cl > 1e-6 ? cr / cl : vec3(0.0, 0.0, 1.0);
     if (dot(N, P) > 0.0) N = -N;
 
-    float ignV = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float ignV = ign(gl_FragCoord.xy);
     float ang = 6.2831853 * ignV;
     const float R1 = 0.75;
     const float R2 = 2.80;
@@ -702,7 +610,7 @@ uniform vec2 texel;
 uniform float hdrOn;
 uniform float inScale;
 out vec4 finalColor;
-vec3 decodeIn(vec3 c) { return hdrOn > 0.5 ? max(c, vec3(0.0)) : max(c, vec3(0.0)) * max(c, vec3(0.0)) * inScale; }
+)" DECODE_IN_FN R"(
 void main() {
     vec3 s = vec3(0.0);
     float ws = 0.0;
@@ -795,7 +703,7 @@ void main() {
     finalColor = vec4(mix(a, b, w.y * .25) * gain, 1.0);
 })";
 
-static const char* POST_FS = R"(#version 330
+static const char* POST_FS = "#version 330\n" NEAR_SPLIT_GLSL IGN_FN R"(
 in vec2 fragTexCoord;
 uniform sampler2D texture0;
 uniform sampler2D bloomTex;
@@ -816,11 +724,8 @@ uniform float hdrOn;
 uniform float roll;           // golden hour highlight roll
 uniform float inScale;        // undoes the 8-bit scene's outScale
 out vec4 finalColor;
-
-const float NEAR_SPLIT = 0.85;
-float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+)" DECODE_IN_FN R"(
 float linz(float d) { float z = (d * (1.0 / NEAR_SPLIT)) * 2.0 - 1.0; return 2.0 * aoInfo.y * aoInfo.z / (aoInfo.z + aoInfo.y - z * (aoInfo.z - aoInfo.y)); }
-vec3 decodeIn(vec3 c) { return hdrOn > 0.5 ? max(c, vec3(0.0)) : max(c, vec3(0.0)) * max(c, vec3(0.0)) * inScale; }
 
 // AO + SSCS up to full size: the four nearest half-size values, weighted toward those at this pixel's depth
 vec2 aoAt(vec2 uv) {

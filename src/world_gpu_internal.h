@@ -65,19 +65,35 @@ enum RegionBand : int {
     BAND_SOUTH_MENLO = 1, // Menlo Park / Stanford
 };
 
+enum ChunkKeyRange : int {
+    CHUNK_KEY_CELL_MAX       = 800000, // grid cell keys: cz * 1000 + cx
+    CHUNK_KEY_TERRAIN_LO     = 800000, // high-detail terrain grid chunk range start
+    CHUNK_KEY_TERRAIN_HI     = 899999, // high-detail terrain grid chunk range end
+    CHUNK_KEY_PENINSULA_BASE = 900020, // base Peninsula terrain mesh
+    CHUNK_KEY_PENINSULA_MID  = 900021, // far-south mid Peninsula terrain mesh
+    CHUNK_KEY_MENLO          = 900031, // far-south Menlo Park terrain mesh
+};
+
+struct World::DrawScratch {
+    struct DrawItem { float nearest; int rank; float dist2; const Chunk* ch; };
+    std::vector<DrawItem> vis;
+    std::vector<std::pair<float, const Chunk*>> visFol;
+    UniformLocCache<8> orgCache;
+};
+
 inline bool isFarSouthKey(int key) {
     if (key < 0) return false;
     int base = key % LAYER_STRIDE;
-    return (base >= 0 && base < 800000 && WZ0 + (base / 1000) * CHUNK >= EARLY_BAKE_Z) ||
-           base == 900021 || base == 900031;
+    return (base >= 0 && base < CHUNK_KEY_CELL_MAX && WZ0 + (base / 1000) * CHUNK >= EARLY_BAKE_Z) ||
+           base == CHUNK_KEY_PENINSULA_MID || base == CHUNK_KEY_MENLO;
 }
 
 inline int regionBandForKey(int key) {
     if (key < 0) return -1;
     int base = key % LAYER_STRIDE;
-    if (base == 900021) return BAND_SOUTH_MID;
-    if (base == 900031) return BAND_SOUTH_MENLO;
-    if (base < 0 || base >= 800000) return -1;
+    if (base == CHUNK_KEY_PENINSULA_MID) return BAND_SOUTH_MID;
+    if (base == CHUNK_KEY_MENLO) return BAND_SOUTH_MENLO;
+    if (base < 0 || base >= CHUNK_KEY_CELL_MAX) return -1;
     float cellZ = WZ0 + (base / 1000) * CHUNK;
     if (cellZ >= EARLY_BAKE_Z) return cellZ < 5600.f ? BAND_SOUTH_MID : BAND_SOUTH_MENLO;
     return -1;

@@ -605,4 +605,30 @@ void testVehicles() {
         snprintf(det, sizeof det, "after 0.05s release speed=%.2f (from -2.50)", sp.speed);
         check(smooth, "Seaplane pushback release decelerates smoothly", det);
     }
+    // boarding a seaplane mid-air over water must not trap the skater over water when the plane crashes
+    {
+        Seaplanes sp;
+        sp.place(W);
+        Player p;
+        Vector3 dry = W.spots[0].pos;
+        p.spawn(dry, W.spots[0].yaw);
+        p.safePos = dry;
+        // Simulate mid-air boarding right next to a moored seaplane over the bay
+        p.state = Player::AIR;
+        p.pos = {sp.moored[0].pos.x, sp.moored[0].pos.y + 1.5f, sp.moored[0].pos.z};
+        sp.mount(0, p);
+        // Crash into water nose-down at high speed
+        sp.pos = {sp.moored[0].pos.x, 1.0f, sp.moored[0].pos.z};
+        sp.onWater = false;
+        sp.onLand = false;
+        sp.speed = 35.f;
+        sp.setPose(sp.yaw, -0.8f, 0.f);
+        sp.update(0.1f, Input{}, false, false, p, W);
+        bool crashed = sp.evCrash && !sp.riding;
+        bool onDry = !W.isWater(p.pos.x, p.pos.z, p.pos.y) && p.pos.y >= 0.f;
+        char det[160];
+        snprintf(det, sizeof det, "crashed=%d pos=(%.1f,%.1f,%.1f) water=%d", (int)crashed, p.pos.x, p.pos.y, p.pos.z,
+                 (int)W.isWater(p.pos.x, p.pos.z, p.pos.y));
+        check(crashed && onDry, "Seaplane mid-air over-water mount respawns on dry land after crash", det);
+    }
 }

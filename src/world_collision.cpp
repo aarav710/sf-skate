@@ -426,7 +426,7 @@ bool World::rayBlocked2D(Vector3 from, Vector3 to, float r, float feetY, float h
         return false;
     };
     if (checkNearBorders(ci, cj, ax, az)) return true;
-    int maxSteps = (bi1 - bi0) + (bj1 - bj0) + 4;
+    int maxSteps = std::abs(endI - ci) + std::abs(endJ - cj) + 4;
     for (int s = 0; s < maxSteps && (ci != endI || cj != endJ); s++) {
         float tHit;
         if (tMaxX < tMaxZ) { tHit = tMaxX; tMaxX += tDeltaX; ci += stepI; }
@@ -646,6 +646,7 @@ const char* World::waterKind(float x, float z, float y) const {
 }
 
 bool Grid::edge(int i, int j, int d) const {
+    if (!in(i, j)) return false;
     switch (d) {
     case 0: return in(i + 1, j) && ex[j * ni + i];
     case 1: return in(i - 1, j) && ex[j * ni + i - 1];
@@ -654,6 +655,7 @@ bool Grid::edge(int i, int j, int d) const {
     }
 }
 void Grid::setEdge(int i, int j, int d, bool v) {
+    if (!in(i, j)) return;
     switch (d) {
     case 0: if (in(i + 1, j)) ex[j * ni + i] = v; break;
     case 1: if (in(i - 1, j)) ex[j * ni + i - 1] = v; break;

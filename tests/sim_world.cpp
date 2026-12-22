@@ -844,4 +844,33 @@ void testWorld() {
         snprintf(b, sizeof b, "bed=%.2f surf=%.2f hitAtSurf=%d missAbove=%d", bed, surf, (int)hitAtSurf, (int)missAbove);
         check(hitAtSurf && missAbove, "pondAt uses recorded water surface height", b);
     }
+    {   // rayBlocked2D starting outside pgrid must step all the way to the target inside pgrid
+        World tw;
+        tw.pgW = 10; tw.pgH = 10;
+        tw.pgrid.init(100);
+        float cx = World::PG_X0 + 5 * World::PG_CELL;
+        float cz = World::PG_Z0 + 5 * World::PG_CELL;
+        Platform blk{cx + 2.f, cx + 10.f, cz + 2.f, cz + 10.f, 5.f, 5.f, 0.f, 0, PK_BUILDING};
+        tw.plats.push_back(blk);
+        tw.pgrid.push(5 * tw.pgW + 5, 0);
+        tw.pgrid.finalize();
+        Vector3 from{World::PG_X0 - 15.f * World::PG_CELL, 0.f, cz + 6.f};
+        Vector3 to{cx + 14.f, 0.f, cz + 6.f};
+        bool hitFromOutside = tw.rayBlocked2D(from, to, 0.5f, 0.f, 1.7f);
+        snprintf(b, sizeof b, "hitFromOutside=%d", (int)hitFromOutside);
+        check(hitFromOutside, "rayBlocked2D detects hits when starting outside pgrid", b);
+    }
+    {   // Grid::edge must safely reject out-of-bounds indices (including i=-1, d=0 and j=-1, d=2)
+        Grid g;
+        g.ni = 4; g.nj = 4;
+        g.ok.assign(16, 1); g.ex.assign(16, 0); g.ez.assign(16, 0);
+        g.setEdge(-1, 0, 0, true);
+        g.setEdge(0, -1, 2, true);
+        g.setEdge(4, 0, 1, true);
+        bool safe = !g.edge(-1, 0, 0) && !g.edge(0, -1, 2) && !g.edge(4, 0, 1) && !g.edge(0, 4, 3);
+        g.setEdge(0, 0, 0, true);
+        bool valid = g.edge(0, 0, 0) && g.edge(1, 0, 1);
+        snprintf(b, sizeof b, "safe=%d valid=%d", (int)safe, (int)valid);
+        check(safe && valid, "Grid::edge guards out-of-bounds coordinates", b);
+    }
 }

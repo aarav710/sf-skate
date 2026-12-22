@@ -1,14 +1,7 @@
 #include "render.h"
 #include "world.h"
 #include "gfx_util.h"
-#ifdef __APPLE__
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl3.h>
-#else
-#define GL_GLEXT_PROTOTYPES
-#include <GL/gl.h>
-#include <GL/glext.h>
-#endif
+#include "gl_headers.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -392,7 +385,7 @@ unsigned buildSignAtlas() {
 
     unsigned tex = 0;
     glGenTextures(1, &tex);
-    glActiveTexture(GL_TEXTURE7);
+    glActiveTexture(GL_TEXTURE0 + TEX_SIGN_ATLAS);
     glBindTexture(GL_TEXTURE_2D, tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, AW, AH, 0, GL_RED, GL_UNSIGNED_BYTE, pix.data());
@@ -460,9 +453,9 @@ void Renderer::drawSigns(const Camera3D& cam, float nearD, float farD, bool farP
     const Shader& s = farPass ? citySignFar : citySign;
     glUseProgram(s.id);
     glUniformMatrix4fv(s.locs[SHADER_LOC_MATRIX_MVP], 1, GL_FALSE, mf.v);
-    glActiveTexture(GL_TEXTURE7);
+    glActiveTexture(GL_TEXTURE0 + TEX_SIGN_ATLAS);
     glBindTexture(GL_TEXTURE_2D, signAtlasTex);
-    glActiveTexture(GL_TEXTURE9);
+    glActiveTexture(GL_TEXTURE0 + TEX_SIGN_CHARS);
     glBindTexture(GL_TEXTURE_BUFFER, signCharTex);
     glActiveTexture(GL_TEXTURE0);
 

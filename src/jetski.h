@@ -17,9 +17,9 @@ struct JetSkis {
     // events for sound effects, read and cleared by main
     bool evCrash = false, evMount = false;
 
-    struct Spray { Vector3 pos, vel; float life; };
-    std::vector<Spray> spray;
+    WaterSpray spray;
     WaterWake wake;
+    RNG sprayRng{31};
 
     void place(const World& w);                       // moor a few skis at scattered spots along the shore
     int nearest(const Vector3& p, float maxD) const;  // index of a moored ski within reach, or -1
@@ -30,6 +30,7 @@ struct JetSkis {
         if (leaveHere && cur >= 0 && cur < (int)skis.size()) skis[cur].pos = at;
         riding = false; cur = -1; speed = 0;
         spray.clear(); wake.samples.clear();
+        evCrash = evMount = false;
     }
     void update(float dt, const Input& in, bool boost, Player& p, const World& w);
     void draw(float now, const Vector3& cam, float maxDist = 450.f, float minDist = 0.f) const;   // moored skis and the one being ridden, in the lit pass

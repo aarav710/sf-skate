@@ -41,3 +41,39 @@ struct WaterWake {
         }
     }
 };
+
+struct WaterSpray {
+    struct Drop { Vector3 pos, vel; float life; };
+    std::vector<Drop> drops;
+
+    bool empty() const { return drops.empty(); }
+    void clear() { drops.clear(); }
+    void push(Vector3 pos, Vector3 vel, float life) { drops.push_back({pos, vel, life}); }
+    void update(float dt) {
+        for (auto& s : drops) { s.life -= dt; s.vel.y -= 9.f * dt; s.pos = Vector3Add(s.pos, Vector3Scale(s.vel, dt)); }
+        drops.erase(std::remove_if(drops.begin(), drops.end(),
+                                   [](const Drop& s) { return s.life <= 0 || s.pos.y < 0; }),
+                    drops.end());
+    }
+    void draw(float baseR, float growR) const {
+        for (const auto& s : drops) {
+            float a = clampf(s.life / 0.7f, 0, 1);
+            DrawSphereEx(s.pos, baseR + growR * (1 - a), 4, 4, {240, 248, 255, (unsigned char)(170 * a)});
+        }
+    }
+};
+
+// Radial shoreline search shared by JetSkis and Seaplanes.
+// testPoint(x, z, outH) returns true for a valid dry-land dismount point at (x, outH, z).
+template <class Fn>
+inline bool findNearestShore(Vector3 from, float minD, float maxD, float stepD, Fn&& testPoint, Vector3& outPos) {
+    float bd = 1e9f;
+    for (float d = minD; d <= maxD; d += stepD)
+        for (int k = 0; k < 16; k++) {
+            float a = k * TAU_F / 16, x = from.x + cosf(a) * d, z = from.z + sinf(a) * d;
+            float h = 0.f;
+            if (!testPoint(x, z, h)) continue;
+            if (d < bd) { bd = d; outPos = {x, h, z}; }
+        }
+    return bd < 1e8f;
+}

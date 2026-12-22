@@ -68,6 +68,13 @@ struct Hud {
     void draw(float dt, int sw, int sh, const HudParams& hp);
 
 private:
+    struct HelpLayoutCache {
+        int sw = -1, sh = -1, mode = -1, quality = -1, scale = -1, sharpen = -1;
+        bool blur = false, cap60 = false;
+        int fs = 18, hw = 0, hh = 0, kc = 0;
+    };
+    mutable HelpLayoutCache helpCache{};
+
     const MapView& curMap() const { return maps[activeMap < 0 ? 0 : activeMap]; }
     void drawMinimap(int x, int y, int size, const World& w, const Player& p, const Traffic& t, const TagMode* tag) const;
     void drawBigMap(int sw, int sh, const World& w, const Player& p) const;

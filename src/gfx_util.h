@@ -8,6 +8,22 @@
 #include <mach/mach.h>
 #endif
 
+// Named OpenGL texture units shared across render*, signs.cpp, and world_gpu.cpp.
+enum TexUnit : int {
+    TEX_DIFFUSE     = 0,
+    TEX_CLOUD_RGB   = 3,
+    TEX_CLOUD_ALPHA = 4,
+    TEX_HEIGHT_BUF  = 5,
+    TEX_AO_DEPTH    = 6,
+    TEX_SKY_LATTICE = 7,  // bound during sky/cloud passes
+    TEX_SIGN_ATLAS  = 7,  // bound during facade sign pass (disjoint from sky pass)
+    TEX_MS_DEPTH    = 8,
+    TEX_SIGN_CHARS  = 9,
+    TEX_SHADOW_0    = 10,
+    TEX_SHADOW_1    = 11,
+    TEX_SHADOW_2    = 12,
+};
+
 // Gribb & Hartmann view-frustum side planes + camera-space depth interval.
 struct ViewFrustum {
     Vector4 planes[4]{};

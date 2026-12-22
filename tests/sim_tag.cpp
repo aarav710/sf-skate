@@ -196,4 +196,24 @@ void testTag() {
     }
     check(distributed && cpuPasses > transfers * .7 && cpuPasses < transfers * .9,
           "tag distribution", TextFormat("%d/%d CPU-to-CPU", cpuPasses, transfers));
+
+    // CPU bot colliding with a traffic vehicle must not leak evHonk or evCrash to human audio.
+    {
+        tag.start(W, human, 12345u, 0);
+        Traffic tr;
+        Car c{};
+        c.type = CT_SEDAN;
+        c.placed = true;
+        c.pos = tag.bots[0].rider.pos;
+        c.yaw = 0.f; c.fwdX = 1.f; c.fwdZ = 0.f;
+        c.speed = 8.f;
+        tr.cars.push_back(c);
+        tr.evHonk = false;
+        tr.evCrash = false;
+        tag.update(1.f / 60.f, W, human, 0, &tr);
+        check(!tr.evHonk && !tr.evCrash, "tag bot traffic collision isolates evHonk/evCrash",
+              TextFormat("evHonk=%d evCrash=%d", (int)tr.evHonk, (int)tr.evCrash));
+        tag.reset();
+        check(!tag.active(), "tag reset clears active state", "");
+    }
 }

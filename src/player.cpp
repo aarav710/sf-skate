@@ -4,6 +4,15 @@
 static const Color C_GOLD = {255, 205, 60, 255};
 static const Color C_RED = {255, 80, 70, 255};
 
+// A sample past a drop edge is not a slope (a flat deck near its edge would pull the skater over it,
+// and a climb off a kicker is not a plunge): continue the surface under the board from the other sample.
+static inline void reflectDropEdge(float refY, float& hF, float& hB) {
+    bool edgeF = hF < refY - STEP_UP, edgeB = hB < refY - STEP_UP;
+    if (edgeF && edgeB) hF = hB = refY;
+    else if (edgeF) hF = 2 * refY - hB;
+    else if (edgeB) hB = 2 * refY - hF;
+}
+
 // How fast the surface a board at p (on ground height g) rolls on falls away (-) or rises (+) going along dir at
 // speed spd, m/s, measured the way a rolling board feels it: a ledge or stair it isn't on doesn't count (only what
 // it could roll onto from here, ROLL_UP measured at p), and a sample past a drop edge continues the surface instead
@@ -12,10 +21,7 @@ static float surfaceRate(World& w, Vector3 p, float g, Vector3 dir, float spd) {
     Vector2 at = {p.x, p.z};
     float hF = w.skaterGround(p.x + dir.x * 0.5f, p.z + dir.z * 0.5f, g, ROLL_UP, &at);
     float hB = w.skaterGround(p.x - dir.x * 0.5f, p.z - dir.z * 0.5f, g, ROLL_UP, &at);
-    bool edgeF = hF < g - STEP_UP, edgeB = hB < g - STEP_UP;
-    if (edgeF && edgeB) hF = hB = g;
-    else if (edgeF) hF = 2 * g - hB;
-    else if (edgeB) hB = 2 * g - hF;
+    reflectDropEdge(g, hF, hB);
     return clampf(spd * (hF - hB), -30, 30);
 }
 
@@ -39,12 +45,7 @@ static float rollReach(World& w, Vector3 p, Vector3 dir, float dist) {
 static float boardSlope(World& w, Vector3 p, Vector3 f) {
     float hF = w.skaterGround(p.x + f.x * 0.7f, p.z + f.z * 0.7f, p.y + 0.2f);
     float hB = w.skaterGround(p.x - f.x * 0.7f, p.z - f.z * 0.7f, p.y + 0.2f);
-    // a sample past a drop edge is not a slope (a flat deck near its edge would pull the skater over it):
-    // continue the surface under the board from the other sample instead
-    bool edgeF = hF < p.y - STEP_UP, edgeB = hB < p.y - STEP_UP;
-    if (edgeF && edgeB) hF = hB = p.y;
-    else if (edgeF) hF = 2 * p.y - hB;
-    else if (edgeB) hB = 2 * p.y - hF;
+    reflectDropEdge(p.y, hF, hB);
     return clampf((hF - hB) / 1.4f, -1.5f, 1.5f);
 }
 

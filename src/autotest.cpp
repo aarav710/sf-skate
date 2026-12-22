@@ -1,6 +1,7 @@
 #include "autotest.h"
 #include "world.h"
 #include "player.h"
+#include "tag_mode.h"
 #include "traffic.h"
 #include "models.h"
 #include "jetski.h"
@@ -9,14 +10,9 @@
 #include "weather.h"
 #include "fx.h"
 #include "rlgl.h"
+#include "gl_headers.h"
 #ifdef __APPLE__
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl3.h>
 #include <mach/mach.h>
-#else
-#define GL_GLEXT_PROTOTYPES
-#include <GL/gl.h>
-#include <GL/glext.h>
 #endif
 #include <algorithm>
 #include <cmath>
@@ -27,8 +23,8 @@
 #include <vector>
 
 // Raylib 6.2 applies the Retina scale twice in TakeScreenshot. Read native pixels once.
-static void captureFrame(const char* file) {
-    if (getenv("SFSKATE_NO_CAPTURE")) return;
+static void captureFrame(const char* file, bool noCapture) {
+    if (noCapture) return;
     int width = GetRenderWidth(), height = GetRenderHeight();
     if (width <= 0 || height <= 0) return;
     Image image{rlReadScreenPixels(width, height), width, height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
@@ -118,17 +114,17 @@ void writeBakeHash(const World& w, const char* path) {
     TraceLog(LOG_INFO, "SFSKATE: bake fingerprint %016llx (%zu chunks)", (unsigned long long)total, w.chunks.size());
 }
 
-void AutotestAction::initFromEnv() {
-    name = getenv("SFSKATE_ACTION");
-    if (!name || !*name) { mode = None; return; }
-    if (strcmp(name, "slide") == 0) mode = Slide;
-    else if (strcmp(name, "wet") == 0) mode = WetSlide;
-    else if (strcmp(name, "grind") == 0) mode = Grind;
-    else if (strcmp(name, "skitch") == 0) mode = Skitch;
+void AutotestAction::init(const std::string& actionName) {
+    name = actionName;
+    if (name.empty()) { mode = None; return; }
+    if (name == "slide") mode = Slide;
+    else if (name == "wet") mode = WetSlide;
+    else if (name == "grind") mode = Grind;
+    else if (name == "skitch") mode = Skitch;
     else mode = Other;
 }
 
-bool AutotestAction::step(int fr, World& w, Player& p, Traffic& t, Weather& wx,
+bool AutotestAction::step(int fr, World& w, Player& p, Traffic& t, Weather& wx, bool noCapture,
                           const std::function<void(Vector3, float)>& snapCameraAndFx) {
     if (fr == 0) {
         rail = -1; car = -1; grindStartFr = -1; skitchStartFr = -1;
@@ -163,16 +159,16 @@ bool AutotestAction::step(int fr, World& w, Player& p, Traffic& t, Weather& wx,
 
     if (mode == Slide || mode == WetSlide) {
         if (fr == 44) {
-            captureFrame(mode == WetSlide ? "action_wet_slide.png" : "action_slide.png");
+            captureFrame(mode == WetSlide ? "action_wet_slide.png" : "action_slide.png", noCapture);
             TraceLog(LOG_INFO, "SFSKATE: action %s fr=%d speed=%.1f slideAmt=%.2f wet=%.2f",
-                     name, fr, p.hspeed(), p.slide.amt, wx.wet);
+                     name.c_str(), fr, p.hspeed(), p.slide.amt, wx.wet);
         }
         return fr >= 75;
     }
     if (mode == Grind) {
         if (p.state == Player::GRIND && grindStartFr < 0) grindStartFr = fr;
         if (grindStartFr >= 0 && fr == grindStartFr + 18) {
-            captureFrame("action_grind.png");
+            captureFrame("action_grind.png", noCapture);
             TraceLog(LOG_INFO, "SFSKATE: action grind fr=%d speed=%.1f grindInt=%.2f", fr, p.hspeed(), p.grindIntensity);
         }
         return fr >= 140 || (grindStartFr >= 0 && fr >= grindStartFr + 30);
@@ -195,11 +191,11 @@ bool AutotestAction::step(int fr, World& w, Player& p, Traffic& t, Weather& wx,
         }
         if (p.state == Player::SKITCH && skitchStartFr < 0) skitchStartFr = fr;
         if (skitchStartFr >= 0 && fr == skitchStartFr + 45) {
-            captureFrame("action_skitch.png");
+            captureFrame("action_skitch.png", noCapture);
             TraceLog(LOG_INFO, "SFSKATE: action skitch fr=%d speed=%.1f bal=%.2f car=%d", fr, p.skitch.speed, p.balance, p.skitch.car);
         }
         if (skitchStartFr >= 0 && fr == skitchStartFr + 85) {
-            captureFrame("action_skitch_launch.png");
+            captureFrame("action_skitch_launch.png", noCapture);
             TraceLog(LOG_INFO, "SFSKATE: action skitch_launch fr=%d state=%d speed=%.1f", fr, (int)p.state, p.hspeed());
         }
         return fr >= 260 || (skitchStartFr >= 0 && fr >= skitchStartFr + 95);
@@ -230,57 +226,70 @@ void AutotestAction::applyInput(int fr, const Player& p, Input& in) const {
     }
 }
 
-void AutotestRunner::init(World& w) {
-    on = getenv("SFSKATE_AUTOTEST") != nullptr;
-    maxSpots = getenv("SFSKATE_SHOTS") ? atoi(getenv("SFSKATE_SHOTS")) : 1000;
+void AutotestRunner::init(World& w, const LaunchConfig& config) {
+    cfg = config;
+    on = cfg.autotest;
+    maxSpots = cfg.maxSpots;
     if (!on) return;
-    if (getenv("SFSKATE_VIEW")) {
+    if (!cfg.viewSpec.empty()) {
         float vx, vz, vy, yref = 500;
-        if (sscanf(getenv("SFSKATE_VIEW"), "%f,%f,%f,%f", &vx, &vz, &vy, &yref) >= 3)
+        if (sscanf(cfg.viewSpec.c_str(), "%f,%f,%f,%f", &vx, &vz, &vy, &yref) >= 3)
             w.spots[0] = {"View", {vx, w.ground(vx, vz, yref), vz}, vy};
     }
-    act.initFromEnv();
+    act.init(cfg.action);
 }
 
-bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, Seaplanes& sp, Weather& wx,
+bool AutotestRunner::beforeFrame(World& w, Player& p, TagMode& tag, Traffic& t, JetSkis& js, Seaplanes& sp, Weather& wx,
                                  CameraRig& cam, CaltrainRide& ride, int menloStation, bool& title, bool& picker,
-                                 int& preset, const std::function<void(Vector3, float)>& snapCameraAndFx) {
+                                 bool& showHelp, int& preset, const std::function<void(Vector3, float)>& snapCameraAndFx) {
     if (!on) return false;
-    if (getenv("SFSKATE_TAG")) {
+    if (cfg.tagZone >= 0) {
+        // Short deterministic rendering smoke test. Exercise real contact and expiry.
         ++frame;
-        if (frame == 3) captureFrame("tag_start.png");
-        if (frame == 6) captureFrame("tag_contact.png");
-        if (frame == 9) captureFrame("tag_results.png");
+        if (frame == 1) {
+            title = picker = showHelp = false;
+            tag.start(w, p, 42, cfg.tagZone == 1, false);
+            tag.it = 1;
+            snapCameraAndFx(p.pos, p.yaw);
+        }
+        if (frame == 3) {
+            captureFrame("tag_start.png", cfg.noCapture);
+            tag.bots[0].rider.pos = p.pos;
+        }
+        if (frame == 6) {
+            captureFrame("tag_contact.png", cfg.noCapture);
+            tag.remaining = .001;
+        }
+        if (frame == 9) captureFrame("tag_results.png", cfg.noCapture);
         return frame >= 9;
     }
     // Include streaming and teleports, but exclude loading and the title.
     if (frame > 61 || rideFrame > 5) frameTimesMs.push_back(GetFrameTime() * 1000.f);
-    if (getenv("SFSKATE_RIDE")) {
+    if (cfg.ride) {
         rideFrame++;
         if (rideFrame == 5) {
             title = false; picker = false;
             ride = {true, w.stations[0].s, w.stations[menloStation].s, 0.f, 1, menloStation};
         }
-        if (rideFrame == 900) captureFrame("ride_1.png");
-        if (rideFrame == 2400) captureFrame("ride_2.png");
-        if (rideFrame == 4200) { captureFrame("ride_3.png"); return true; }
+        if (rideFrame == 900) captureFrame("ride_1.png", cfg.noCapture);
+        if (rideFrame == 2400) captureFrame("ride_2.png", cfg.noCapture);
+        if (rideFrame == 4200) { captureFrame("ride_3.png", cfg.noCapture); return true; }
         return rideFrame > 4200;
     }
     frame++;
-    if (frame == 60) captureFrame("shot_title.png");
+    if (frame == 60) captureFrame("shot_title.png", cfg.noCapture);
     if (frame == 61) { title = false; picker = false; }
-    if (getenv("SFSKATE_FLY") && frame > 61) {
+    if (cfg.flyMode && frame > 61) {
         int fr = frame - 62;
-        bool runway = getenv("SFSKATE_FLY")[0] == '3';
-        bool gate = getenv("SFSKATE_FLY")[0] == '4';
+        bool runway = cfg.flyMode == '3';
+        bool gate = cfg.flyMode == '4';
         if (fr == 0) {
             p.spawn(sp.moored[0].pos, 0);
             sp.mount(0, p);
             if (gate) {
                 // Westbound over the Golden Gate with normal flight physics
                 // and chase camera. Set SFSKATE_FLY_HEIGHT in metres.
-                const char* height = getenv("SFSKATE_FLY_HEIGHT");
-                sp.pos = {-595, height ? (float)atof(height) : 106.f, -1713};
+                sp.pos = {-595, cfg.hasFlyHeight ? cfg.flyHeight : 106.f, -1713};
                 sp.onWater = false;
                 sp.setPose(PI - .255f, 0, 0);
                 sp.speed = 58;
@@ -297,7 +306,7 @@ bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, S
             cam.yaw = sp.yaw;
         }
         if (gate ? (fr == 150 || fr == 365 || fr == 480) : (fr == 90 || fr == 300 || fr == 600))
-            captureFrame(TextFormat("fly_%d.png", fr));
+            captureFrame(TextFormat("fly_%d.png", fr), cfg.noCapture);
         if (fr % 100 == 0)
             TraceLog(LOG_INFO, "SFSKATE: fly fr=%d riding=%d water=%d speed=%.1f alt=%.0f pitch=%.2f",
                      fr, (int)sp.riding, (int)sp.onWater, sp.speed, sp.altitude(w), sp.pitch);
@@ -305,18 +314,18 @@ bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, S
             TraceLog(LOG_INFO, "SFSKATE: runway landing riding=%d onLand=%d speed=%.1f", sp.riding, sp.onLand, sp.speed);
             return true;
         }
-        if (fr == (getenv("SFSKATE_FLY")[0] == '2' ? 1500 : 620)) return true;
-    } else if (getenv("SFSKATE_SKIRIDE") && frame > 61 && frame < 400) {
+        if (fr == (cfg.flyMode == '2' ? 1500 : 620)) return true;
+    } else if (cfg.skiRide && frame > 61 && frame < 400) {
         int fr = frame - 62;
         if (fr == 0) {
             p.spawn({js.skis[0].pos.x, 0, js.skis[0].pos.z}, 0);
             js.mount(0, p); js.yaw += PI; cam.yaw = js.yaw; cam.pos = {p.pos.x - 8, 3, p.pos.z};
         }
-        if (fr == 60 || fr == 140 || fr == 220) captureFrame(TextFormat("ski_%d.png", fr));
+        if (fr == 60 || fr == 140 || fr == 220) captureFrame(TextFormat("ski_%d.png", fr), cfg.noCapture);
         if (fr == 140) TraceLog(LOG_INFO, "SFSKATE: ski speed %.1f at %.0f,%.0f riding=%d", js.speed, p.pos.x, p.pos.z, (int)js.riding);
         if (fr == 250) return true;
     } else if (act.active() && frame > 61) {
-        if (act.step(frame - 62, w, p, t, wx, snapCameraAndFx)) return true;
+        if (act.step(frame - 62, w, p, t, wx, cfg.noCapture, snapCameraAndFx)) return true;
     } else if (frame > 61 && (frame - 62) % 150 == 0) {
         spot++;
         if (spot >= (int)w.spots.size() + 2 || spot >= maxSpots) return true;
@@ -330,7 +339,7 @@ bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, S
         }
     }
     if (!act.active() && frame > 61 && (frame - 62) % 150 == 140) {
-        captureFrame(TextFormat("shot_%02d.png", spot));
+        captureFrame(TextFormat("shot_%02d.png", spot), cfg.noCapture);
         TraceLog(LOG_INFO, "SFSKATE: spot %d fps=%.1f frame=%.2f ms pos=%.1f,%.1f,%.1f state=%d",
                  spot, spotMs > 0 ? 1000.0 * spotMsN / spotMs : 0.0, spotMsN ? spotMs / spotMsN : 0.0, p.pos.x, p.pos.y, p.pos.z, (int)p.state);
         spotMs = 0; spotMsN = 0;
@@ -342,35 +351,35 @@ bool AutotestRunner::beforeFrame(World& w, Player& p, Traffic& t, JetSkis& js, S
 
 void AutotestRunner::applyInput(Player& p, Input& in) const {
     if (!on) return;
-    if (getenv("SFSKATE_PUSH")) in.push = true;
-    if (getenv("SFSKATE_SKIRIDE")) { in.push = true; in.steer = (frame % 200) > 120 ? 0.6f : 0.f; in.tuck = frame > 160; }
+    if (cfg.push) in.push = true;
+    if (cfg.skiRide) { in.push = true; in.steer = (frame % 200) > 120 ? 0.6f : 0.f; in.tuck = frame > 160; }
     if (act.active() && frame > 61) act.applyInput(frame - 62, p, in);
-    if (getenv("SFSKATE_LAND")) {
+    if (cfg.land) {
         if (frame == 66) p.speed = 8.f;
         if (frame == 80) in.ollie = true;
-        if (getenv("SFSKATE_GRAB") && frame >= 83 && frame <= 115) in.grab = true;
+        if (cfg.grab && frame >= 83 && frame <= 115) in.grab = true;
         if (frame >= 66 && frame <= 160) p.speed = std::max(p.speed, 6.f);
         static const int shots[4] = {96, 118, 138, 143};
-        for (int k = 0; k < 4; k++) if (frame == shots[k]) captureFrame(TextFormat("land_%d.png", k));
+        for (int k = 0; k < 4; k++) if (frame == shots[k]) captureFrame(TextFormat("land_%d.png", k), cfg.noCapture);
         if (frame >= 80 && frame <= 160 && frame % 4 == 0)
             TraceLog(LOG_INFO, "LAND f=%d state=%d y=%.2f vy=%.2f", frame, (int)p.state, p.pos.y, p.vy);
     }
 }
 
 void AutotestRunner::applyFlyInput(const World& w, const Seaplanes& sp, Input& in, bool& climb, bool& dive) const {
-    if (!on || !getenv("SFSKATE_FLY")) return;
-    if (getenv("SFSKATE_FLY")[0] == '4') {
+    if (!on || !cfg.flyMode) return;
+    if (cfg.flyMode == '4') {
         in.push = in.brake = climb = dive = false;
         in.steer = 0;
         return;
     }
-    if (getenv("SFSKATE_FLY")[0] == '3') {
+    if (cfg.flyMode == '3') {
         in.brake = sp.onLand;
         in.push = climb = dive = false;
         in.steer = 0;
         return;
     }
-    bool land = getenv("SFSKATE_FLY")[0] == '2' && frame > 420;
+    bool land = cfg.flyMode == '2' && frame > 420;
     in.push = !land; in.brake = land;
     climb = sp.speed > 27 && sp.altitude(w) < 80 && sp.pitch < 0.25f && !land;
     if (land) { climb = sp.pitch < -0.12f; dive = sp.pitch > -0.08f && sp.altitude(w) > 6; }
@@ -435,19 +444,19 @@ void AutotestRunner::logSummary() const {
 
 void AutotestRunner::afterCamera(const World& w, const Player& p, Traffic& t, Camera3D& cam) {
     if (!on) return;
-    if (getenv("SFSKATE_CAM")) {
+    if (!cfg.camSpec.empty()) {
         float v[6];
-        if (sscanf(getenv("SFSKATE_CAM"), "%f,%f,%f,%f,%f,%f", v, v + 1, v + 2, v + 3, v + 4, v + 5) == 6) {
+        if (sscanf(cfg.camSpec.c_str(), "%f,%f,%f,%f,%f,%f", v, v + 1, v + 2, v + 3, v + 4, v + 5) == 6) {
             cam.position = {v[0], v[1], v[2]};
             cam.target = {v[3], v[4], v[5]};
         }
     }
-    if (getenv("SFSKATE_SIDE")) {
+    if (cfg.sideCam) {
         cam.position = {p.pos.x - sinf(p.yaw) * 3.2f, p.pos.y + 0.9f, p.pos.z + cosf(p.yaw) * 3.2f};
         cam.target = {p.pos.x, p.pos.y + 0.7f, p.pos.z};
     }
-    if (getenv("SFSKATE_PET")) {
-        bool cat = getenv("SFSKATE_PET")[0] == 'c';
+    if (cfg.petMode) {
+        bool cat = cfg.petMode == 'c';
         Vector3 at{}; float yw = 0;
         if (cat && !t.cats.empty()) { at = t.cats[40 % t.cats.size()].pos; yw = 0; }
         else for (const auto& pd : t.peds) if (pd.pet && pd.mode == 0) { at = pd.pos; yw = pd.yaw; break; }
@@ -455,8 +464,8 @@ void AutotestRunner::afterCamera(const World& w, const Player& p, Traffic& t, Ca
         cam.position = {at.x + cosf(yw + 1.1f) * dd, at.y + (cat ? 1.3f : 2.0f), at.z + sinf(yw + 1.1f) * dd};
         cam.target = {at.x + cosf(yw) * (cat ? 0 : 0.5f), at.y + (cat ? 0.2f : 0.6f), at.z + sinf(yw) * (cat ? 0 : 0.5f)};
     }
-    if (getenv("SFSKATE_DODGE")) {
-        char kc = getenv("SFSKATE_DODGE")[0];
+    if (cfg.dodgeMode) {
+        char kc = cfg.dodgeMode;
         if (frame == 100) {
             float bd = 1e9f;
             for (int i = 0; i < (int)t.peds.size(); i++) {
@@ -478,11 +487,11 @@ void AutotestRunner::afterCamera(const World& w, const Player& p, Traffic& t, Ca
             cam.fovy = 55;
             int f = frame - 100;
             if (f == 8 || f == 18 || f == 30 || f == 70 || f == 140 || f == 165)
-                captureFrame(TextFormat("dodge_%c_%03d.png", kc, f));
+                captureFrame(TextFormat("dodge_%c_%03d.png", kc, f), cfg.noCapture);
         }
     }
-    if (getenv("SFSKATE_SIT")) {
-        int k = atoi(getenv("SFSKATE_SIT")), seen = 0;
+    if (cfg.sitIdx >= 0) {
+        int k = cfg.sitIdx, seen = 0;
         for (const auto& pd : t.peds) {
             bool ok = k % 3 == 0 ? pd.mode == 3 && !pd.grass : k % 3 == 1 ? pd.mode == 3 && pd.grass : pd.mode == 0 && pd.carry == CARRY_LAPTOP;
             if (!ok || seen++ < k / 3) continue;
@@ -491,8 +500,8 @@ void AutotestRunner::afterCamera(const World& w, const Player& p, Traffic& t, Ca
             break;
         }
     }
-    if (getenv("SFSKATE_PED")) {
-        int k = atoi(getenv("SFSKATE_PED")), seen = 0;
+    if (cfg.pedIdx >= 0) {
+        int k = cfg.pedIdx, seen = 0;
         for (const auto& pd : t.peds) {
             if (pd.mode != (k % 2 ? 2 : 0) || pd.pos.x < -1300 || pd.pos.x > 1250 || pd.pos.z < -1000 || pd.pos.z > 1000) continue;
             if (seen++ < k / 2) continue;
@@ -501,13 +510,13 @@ void AutotestRunner::afterCamera(const World& w, const Player& p, Traffic& t, Ca
             break;
         }
     }
-    if (getenv("SFSKATE_STEAM") && !w.steamVents.empty()) {
+    if (cfg.steamCam && !w.steamVents.empty()) {
         Vector3 v = w.steamVents[0];
         for (const auto& q : w.steamVents) if (Vector3Distance(q, p.pos) < Vector3Distance(v, p.pos)) v = q;
         cam.position = {v.x + 7.f, v.y + 2.5f, v.z + 5.f};
         cam.target = {v.x, v.y + 1.5f, v.z};
     }
-    if (getenv("SFSKATE_PEDAL")) {
+    if (cfg.pedalCam) {
         for (const auto& c : t.cars)
             if (c.type == CT_PEDALBUS) {
                 float f = cosf(c.yaw), s = sinf(c.yaw);

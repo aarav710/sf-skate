@@ -1,14 +1,7 @@
 #include "instance_internal.h"
 #include "world_internal.h"
 #include "gfx_util.h"
-#ifdef __APPLE__
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl3.h>
-#else
-#define GL_GLEXT_PROTOTYPES
-#include <GL/gl.h>
-#include <GL/glext.h>
-#endif
+#include "gl_headers.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

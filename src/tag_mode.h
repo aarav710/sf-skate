@@ -33,6 +33,12 @@ struct TagMode {
     int rank(int id) const;
     int it = -1; // 0 is the local skater
     bool active() const { return it >= 0; }
+    void reset() {
+        it = -1; remaining = duration; target = -1; pursuit = 0;
+        lastTagger = -1; notice = 0; tagLock = 0;
+        immunity.fill(0); outside.fill(0); recent.fill(0);
+    }
+    const Player& rider(int i, const Player& human) const { return i ? bots[i - 1].rider : human; }
     void start(World& w, Player& human, uint32_t seed, int district = 0, bool shuffle = true);
     void update(float dt, World& w, Player& human, float wet, Traffic* traffic, Bot* autoPilot = nullptr);
     void resolveTags(float dt, const World& w, Player& human);
@@ -44,6 +50,6 @@ private:
     RNG rng;
     void selectTarget(const World& w, Player& human);
     void spawnRider(int id, Player& p, World& w);
-    Player& rider(int i, Player& human) { return i ? bots[i-1].rider : human; }
+    Player& rider(int i, Player& human) { return i ? bots[i - 1].rider : human; }
     Input drive(Bot& bot, int id, float dt, World& w, Player& human);
 };

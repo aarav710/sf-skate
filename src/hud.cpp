@@ -7,12 +7,7 @@
 #include "seaplane.h"
 #include "weather.h"
 #include "render.h"
-#ifdef __APPLE__
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl3.h>
-#else
-#include <GL/gl.h>
-#endif
+#include "gl_headers.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -168,11 +163,11 @@ void Hud::drawMinimap(int x, int y, int size, const World& w, const Player& p, c
             return Vector2Add(mid, Vector2ClampValue({(pos.x - c.x)*k, (pos.z - c.z)*k}, 0, size / 2.f - 6));
         };
         for (int i = 1; i < TagMode::count; ++i) {
-            Vector2 pt = project(tag->bots[i - 1].rider.pos);
+            Vector2 pt = project(tag->rider(i, p).pos);
             DrawCircleV(pt, 4, BLACK);
             DrawCircleV(pt, 3, tag->immunity[i] > 0 ? SKYBLUE : GOLD);
         }
-        Vector2 marker = project(tag->it ? tag->bots[tag->it - 1].rider.pos : p.pos);
+        Vector2 marker = project(tag->rider(tag->it, p).pos);
         DrawCircleV(marker, 8, MAROON);
         DrawCircleV(marker, 6, RED);
         DrawRing(marker, 8, 9, 0, 360, 32, WHITE);
@@ -325,6 +320,10 @@ void Hud::drawPicker(int sw, int sh, const HudParams& hp) const {
 }
 
 void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
+    char gfxLine[64], blurLine[64], capLine[64];
+    snprintf(gfxLine, sizeof(gfxLine), "V / U|graphics: %s / %d%%", Renderer::QUALITY_NAMES[hp.r.quality], hp.r.scalePercent);
+    snprintf(blurLine, sizeof(blurLine), "B / N|blur: %s / sharp: %s", hp.r.motionBlur ? "On" : "Off", Renderer::SHARP_NAMES[hp.r.sharpen]);
+    snprintf(capLine, sizeof(capLine), "Y / H|fps cap: %s / hide help", hp.cap60 ? "60" : "Max");
     const char* skateLines[] = {
         "CONTROLS", "W / Up|push", "S / Down|brake (+ A/D powerslide)", "Ctrl / X|powerslide / speed-check",
         "A / D|steer / spin / balance", "Shift|tuck (go faster)", "Space|ollie / jump / skitch launch",
@@ -332,9 +331,7 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
         "Land on rails & ledges to grind", "Right mouse|look around", "Wheel / C|zoom / camera",
         "Tab / Q|landmark / street tag", "M / 1-0|map / teleport", "T / F1-F3|time of day",
         "F / G / R / P|fog / rain / reset / pause",
-        TextFormat("V / U|graphics: %s / %d%%", Renderer::QUALITY_NAMES[hp.r.quality], hp.r.scalePercent),
-        TextFormat("B / N|blur: %s / sharp: %s", hp.r.motionBlur ? "On" : "Off", Renderer::SHARP_NAMES[hp.r.sharpen]),
-        TextFormat("Y / H|fps cap: %s / hide help", hp.cap60 ? "60" : "Max")};
+        gfxLine, blurLine, capLine};
     const char* skiLines[] = {"JET SKI", "W|go", "S|brake", "A D|steer", "Shift|boost", "E|hop off at the shore",
                               "Right mouse|look around", "H|hide controls"};
     const char* planeLines[] = {"SEAPLANE", "W / S|throttle (S also brakes on land)", "A D|steer or roll in flight",
@@ -356,12 +353,7 @@ void Hud::drawControlsHelp(int sw, int sh, const HudParams& hp) const {
     };
     const int headGap = 6;
     int mode = hp.tag ? 3 : hp.js.riding ? 1 : hp.sp.riding ? 2 : 0;
-    struct HelpLayoutCache {
-        int sw = -1, sh = -1, mode = -1, quality = -1, scale = -1, sharpen = -1;
-        bool blur = false, cap60 = false;
-        int fs = 18, hw = 0, hh = 0, kc = 0;
-    };
-    static HelpLayoutCache cache;
+    HelpLayoutCache& cache = helpCache;
     if (cache.sw != sw || cache.sh != sh || cache.mode != mode || cache.quality != hp.r.quality ||
         cache.scale != hp.r.scalePercent || cache.blur != hp.r.motionBlur ||
         cache.sharpen != hp.r.sharpen || cache.cap60 != hp.cap60) {

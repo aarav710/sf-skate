@@ -1,13 +1,6 @@
 // Dynamic foliage & house-interior streaming (CPU meshing + DynPool GPU slab reuse).
 #include "world_gpu_internal.h"
-#ifdef __APPLE__
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl3.h>
-#else
-#define GL_GLEXT_PROTOTYPES
-#include <GL/gl.h>
-#include <GL/glext.h>
-#endif
+#include "gl_headers.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>

@@ -1,13 +1,6 @@
 #include "instance_internal.h"
 #include "gfx_util.h"
-#ifdef __APPLE__
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl3.h>
-#else
-#define GL_GLEXT_PROTOTYPES
-#include <GL/gl.h>
-#include <GL/glext.h>
-#endif
+#include "gl_headers.h"
 #include <functional>
 #include <unordered_map>
 #include <algorithm>
@@ -361,6 +354,23 @@ void flush(const Shader& s) {
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     if (locVN >= 0) glUniform1i(locVN, 0);
     glUniform1i(locOn, 0);
+}
+
+void shutdown() {
+    for (int i = 0; i < DynRing::SEGS; i++) {
+        if (gDyn.fences[i]) { glDeleteSync(gDyn.fences[i]); gDyn.fences[i] = nullptr; }
+    }
+    if (gDyn.ibo) { glDeleteBuffers(1, &gDyn.ibo); gDyn.ibo = 0; }
+    gDyn.seg = 0;
+    gDyn.off = 0;
+    gDyn.stage.clear();
+    gDyn.spans.clear();
+    for (auto& K : kinds) {
+        if (K.vao) glDeleteVertexArrays(1, &K.vao);
+        if (K.vbo) glDeleteBuffers(1, &K.vbo);
+    }
+    kinds.clear();
+    top = 0;
 }
 
 } // namespace inst

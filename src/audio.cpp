@@ -154,7 +154,7 @@ struct Ambience {
         if (lvM > 0.002f) {   // pedal bus music: I-V-vi-IV at 112 bpm with bass, chord stabs, kick and hi-hat
             const float beat = 60.f / 112.f;
             float bt = (float)fmod(t, beat * 16.0);
-            int bar = (int)(bt / (beat * 4)), step = (int)(bt / (beat * 0.5f));
+            int bar = std::clamp((int)(bt / (beat * 4)), 0, 3), step = (int)(bt / (beat * 0.5f));
             float inBeat = fmodf(bt, beat), in8 = fmodf(bt, beat * 0.5f);
             static const float ROOT[4] = {130.81f, 98.0f, 110.0f, 87.31f};
             static const int MINOR[4] = {0, 0, 1, 0};

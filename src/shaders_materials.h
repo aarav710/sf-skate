@@ -57,9 +57,9 @@ vec3 groundDetail(bool street, vec3 baseLin, vec3 srgbBase, vec2 ls, vec2 p, flo
             baseLin = liftAsphalt(baseLin);
             float microVis = clamp(1.0 - fw * 16.0, 0.0, 1.0);
             vec2 pr = mat2(0.80, -0.60, 0.60, 0.80) * p;
-            vec3 stone = surfaceGrain(pr * 11.0);
+            vec3 stone = (microVis > 0.01 && wet < 0.5) ? surfaceGrain(pr * 11.0) : vec3(0.5, 0.0, 0.0);
             float agg = stone.x;
-            float grain = 0.84 + 0.24 * n + 0.10 * (vnoise(pr * 2.7) - 0.5) + 0.14 * (agg - 0.5) * microVis;
+            float grain = 0.84 + 0.26 * n + 0.14 * (agg - 0.5) * microVis;
             baseLin *= grain;
             vec2 pc = floor(p / vec2(2.7, 4.3));
             float repair = h21(pc);
@@ -83,23 +83,25 @@ vec3 groundDetail(bool street, vec3 baseLin, vec3 srgbBase, vec2 ls, vec2 p, flo
                 baseLin *= 1.0 + vis * (.28 * grit * dust - .19 * track * smoothstep(.38, .68, n));
                 gRough += vis * (.13 * dust - .10 * track);
             }
-            if (fw < 0.40) {
+            if (fw < 0.08 && wet < 0.75) {
                 float cr = abs(vnoise(p * 0.55 + vec2(17.0, 3.0)) - 0.5) + 0.5 * abs(vnoise(p * 2.2) - 0.5) * 0.25;
                 float line = 1.0 - smoothstep(0.003, 0.012 + fw * 0.3, cr);
                 if (line > 0.001) {
                     float mask = smoothstep(0.45, 0.75, vnoise(p * 0.07 + 9.0));
-                    float crackVis = line * mask * (1.0 - fw * 2.5);
+                    float crackVis = line * mask * (1.0 - fw * 12.5);
                     baseLin *= 1.0 - 0.52 * crackVis;
                 }
             }
-            float oil = smoothstep(0.6, 0.85, vnoise(p * 0.45 + 31.0)) * smoothstep(0.5, 0.8, n);
-            baseLin *= 1.0 - 0.20 * oil;
-            gRough = mix(gRough, 0.32, oil * 0.6);
+            if (fw < 0.18 && wet < 0.5) {
+                float oil = smoothstep(0.6, 0.85, vnoise(p * 0.45 + 31.0)) * smoothstep(0.5, 0.8, n);
+                baseLin *= 1.0 - 0.20 * oil;
+                gRough = mix(gRough, 0.32, oil * 0.6);
+            }
             if (qual >= 1 && microVis > 0.02) {
                 vec2 slope = stone.yz * 0.15;
                 gRough += (agg - 0.5) * 0.16 * microVis;
                 float fine = 1.0 - smoothstep(0.008, 0.025, fw);
-                if (qual == 2 && fine > 0.0) {
+                if (qual == 2 && fine > 0.0 && wet < 0.5) {
                     vec3 grit = surfaceGrain(pr * 32.0);
                     baseLin *= 1.0 + fine * 0.34 * (grit.x - 0.5);
                     slope += grit.yz * (0.09 * fine);
@@ -133,8 +135,8 @@ vec3 groundDetail(bool street, vec3 baseLin, vec3 srgbBase, vec2 ls, vec2 p, flo
                 baseLin *= vec3(1.0) - dust * vec3(0.19, 0.21, 0.26);
                 gRough += dust * 0.14;
                 vec2 bevel = vec2(bx, bz) * (0.22 * jVis);
-                float vis = 1.0 - smoothstep(0.012, 0.042, fw);
-                if (qual == 2 && vis > 0.0) {
+                float vis = 1.0 - smoothstep(0.008, 0.024, fw);
+                if (qual == 2 && vis > 0.0 && wet < 0.5) {
                     vec3 pores = surfaceGrain(p * 19.0);
                     baseLin *= 1.0 + (pores.x - 0.5) * 0.24 * vis;
                     gRough += (0.5 - pores.x) * 0.14 * vis;
@@ -156,15 +158,23 @@ vec3 groundDetail(bool street, vec3 baseLin, vec3 srgbBase, vec2 ls, vec2 p, flo
         gPuddleCap = wall ? 0.0 : 0.24;
         if (wall) {
             float wTri = smoothstep(0.32, 0.68, abs(N.x) / (abs(N.x) + abs(N.z) + 1e-4));
-            vec2 bqX = vec2(p.y / 0.22, wY / 0.085); bqX.x += 0.5 * mod(floor(bqX.y), 2.0);
-            vec2 bqZ = vec2(p.x / 0.22, wY / 0.085); bqZ.x += 0.5 * mod(floor(bqZ.y), 2.0);
-            vec2 bfX = fract(bqX), bfZ = fract(bqZ);
             float fwb = (mix(fwidth(p.x), fwidth(p.y), wTri) + fwidth(wY)) * 4.2;
             float bVis = clamp(1.0 - fwb * 1.6, 0.0, 1.0);
-            float mX = max(1.0 - smoothstep(0.0, 0.08 + fwb * 0.3, bfX.y), 1.0 - smoothstep(0.0, 0.05 + fwb * 0.2, bfX.x));
-            float mZ = max(1.0 - smoothstep(0.0, 0.08 + fwb * 0.3, bfZ.y), 1.0 - smoothstep(0.0, 0.05 + fwb * 0.2, bfZ.x));
-            vec3 cX = mix(baseLin * (0.76 + 0.42 * h21(floor(bqX))), vec3(0.18, 0.16, 0.14), mX * 0.68);
-            vec3 cZ = mix(baseLin * (0.76 + 0.42 * h21(floor(bqZ))), vec3(0.18, 0.16, 0.14), mZ * 0.68);
+            if (bVis <= 0.01) return baseLin * (0.90 + 0.20 * n);
+            vec2 bfX = vec2(0.0), bfZ = vec2(0.0);
+            vec3 cX = baseLin, cZ = baseLin;
+            if (wTri > 0.01) {
+                vec2 bqX = vec2(p.y / 0.22, wY / 0.085); bqX.x += 0.5 * mod(floor(bqX.y), 2.0);
+                bfX = fract(bqX);
+                float mX = max(1.0 - smoothstep(0.0, 0.08 + fwb * 0.3, bfX.y), 1.0 - smoothstep(0.0, 0.05 + fwb * 0.2, bfX.x));
+                cX = mix(baseLin * (0.76 + 0.42 * h21(floor(bqX))), vec3(0.18, 0.16, 0.14), mX * 0.68);
+            }
+            if (wTri < 0.99) {
+                vec2 bqZ = vec2(p.x / 0.22, wY / 0.085); bqZ.x += 0.5 * mod(floor(bqZ.y), 2.0);
+                bfZ = fract(bqZ);
+                float mZ = max(1.0 - smoothstep(0.0, 0.08 + fwb * 0.3, bfZ.y), 1.0 - smoothstep(0.0, 0.05 + fwb * 0.2, bfZ.x));
+                cZ = mix(baseLin * (0.76 + 0.42 * h21(floor(bqZ))), vec3(0.18, 0.16, 0.14), mZ * 0.68);
+            }
             baseLin = mix(baseLin * (0.90 + 0.20 * n), mix(cZ, cX, wTri), bVis);
             if (qual >= 1 && bVis > 0.05) {
                 vec2 bf = wTri > 0.5 ? bfX : bfZ;
@@ -175,11 +185,12 @@ vec3 groundDetail(bool street, vec3 baseLin, vec3 srgbBase, vec2 ls, vec2 p, flo
             }
             return baseLin;
         }
+        float fwb = fw * 4.2;
+        float bVis = clamp(1.0 - fwb * 1.6, 0.0, 1.0);
+        if (bVis <= 0.01) return baseLin * (0.90 + 0.20 * n);
         vec2 bq = vec2(p.x / 0.24, p.y / 0.12);
         bq.x += 0.5 * mod(floor(bq.y), 2.0);
         vec2 bf = fract(bq);
-        float fwb = fw * 4.2;
-        float bVis = clamp(1.0 - fwb * 1.6, 0.0, 1.0);
         float mortar = max(1.0 - smoothstep(0.0, 0.08 + fwb * 0.3, bf.y), 1.0 - smoothstep(0.0, 0.05 + fwb * 0.2, bf.x));
         vec3 brickC = mix(baseLin * (0.76 + 0.42 * h21(floor(bq))), vec3(0.18, 0.16, 0.14), mortar * 0.68);
         baseLin = mix(baseLin * (0.90 + 0.20 * n), brickC, bVis);
@@ -221,7 +232,8 @@ vec3 groundDetail(bool street, vec3 baseLin, vec3 srgbBase, vec2 ls, vec2 p, flo
     if (srgbBase.g > srgbBase.r * 1.1 && srgbBase.g > srgbBase.b * 1.15) {   // lush green grass
         gRough = 0.90;
         gPuddleCap = 0.0;
-        float g1 = vnoise(p * 0.12), g3 = vnoise(p * 5.0);
+        float g1 = vnoise(p * 0.12);
+        float g3 = near > 0.05 ? vnoise(p * 5.0) : 0.5;
         baseLin = mix(baseLin * vec3(0.86, 0.98, 0.84), baseLin * vec3(1.30, 1.12, 0.62), smoothstep(0.4, 0.85, g1) * 0.55);
         baseLin *= 0.78 + 0.32 * n + 0.22 * (g3 - 0.5) * near;
         if (qual >= 1 && near > 0.1) {
@@ -241,7 +253,8 @@ vec3 groundDetail(bool street, vec3 baseLin, vec3 srgbBase, vec2 ls, vec2 p, flo
     if (srgbBase.r > srgbBase.b * 1.3 && srgbBase.g > srgbBase.b * 1.12 && lum > 0.22 && lum < 0.66) { // golden hills
         gRough = 0.88;
         gPuddleCap = 0.0;
-        float h1 = vnoise(p * 0.06), h3 = vnoise(p * 2.8);
+        float h1 = vnoise(p * 0.06);
+        float h3 = near > 0.05 ? vnoise(p * 2.8) : 0.5;
         baseLin = mix(baseLin * vec3(1.18, 1.05, 0.74), baseLin * vec3(0.68, 0.84, 0.58), smoothstep(0.55, 0.82, h1) * 0.55);
         return baseLin * (0.80 + 0.30 * n + 0.16 * (h3 - 0.5) * near);
     }
@@ -278,7 +291,40 @@ void evalFacade(int m, vec3 srgbBase, vec3 Ng, vec3 V, inout vec3 N, inout vec3 
     float detail = clamp(m == MAT_HOUSE ? 1.6 - px * 7.0 : (house ? 1.45 - px * 8.5 : (m == MAT_GLASS ? 1.5 - px * 7.0 : 2.0 - px * 10.0)), 0.0, 1.0);
     vec3 plain = base;
     vec2 bld = floor(wPos.xz / 23.0);
-    float litP = 0.2 + 0.2 * h21(bld * 3.17 + 0.5);
+#if HAS_NIGHT_WET
+    float lon = lightsOn();
+    float litP = lon > 0.01 ? (0.2 + 0.2 * h21(bld * 3.17 + 0.5)) : 0.0;
+#else
+    const float lon = 0.0;
+    const float litP = 0.0;
+#endif
+#if FAR
+    // Distant facades where procedural cells are sub-pixel (detail == 0): bypass per-window math completely.
+    if (detail <= 0.001 && (lon <= 0.01 || (!house && px >= 0.14))) {
+        if (house) {
+            base = plain * 0.62 + vec3(0.0203, 0.0290, 0.0474) * 0.21 + vec3(0.8726, 0.8323, 0.7176) * 0.17;
+            envAmt = 0.0;
+            rough = 0.75;
+        } else {
+            float wf = m == MAT_OFFICE ? 0.496 : 0.88;
+            vec3 glassA = m == MAT_GLASS ? mix(plain * 0.32, vec3(0.035, 0.055, 0.075), 0.55) : vec3(0.025, 0.035, 0.048);
+            vec3 wall = m == MAT_GLASS ? plain * 0.82 : plain;
+            base = mix(wall, mix(plain, glassA, 0.92), wf);
+            envAmt = 0.85 * wf;
+            rough = mix(0.75, 0.12, wf);
+            F0 = vec3(0.05);
+#if HAS_NIGHT_WET
+            if (lon > 0.01) {
+                float l = log2(max(px / 0.2, 1.0)), s0 = exp2(floor(l));
+                vec3 blk = mix(litCell(floor(cell / s0), bld, litP), litCell(floor(cell / (2.0 * s0)), bld, litP), fract(l));
+                emis = blk * (wf * lon * (m == MAT_GLASS ? 0.85 : 1.0));
+                emisBloom = 0.55;
+            }
+#endif
+        }
+        return;
+    }
+#endif
     bool win;
     bool trimmed = false;
     if (house) {
@@ -291,20 +337,23 @@ void evalFacade(int m, vec3 srgbBase, vec3 Ng, vec3 V, inout vec3 N, inout vec3 
 #if !FAR
     vec3 Nwall = normalize(vec3(Ng.x, 0.0, Ng.z) + vec3(1e-5, 0.0, 0.0));
     vec3 tanU = cross(vec3(0.0, 1.0, 0.0), Nwall);
-    vec3 uRef = xAxis ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
-    if (dot(tanU, uRef) < 0.0) tanU = -tanU;
+    if (dot(tanU, xAxis ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)) < 0.0) tanU = -tanU;
 #endif
     if (win) {
         float ch = h21(cell + bld * 3.71);
         vec3 roomTint = mix(vec3(0.018, 0.024, 0.036), vec3(0.055, 0.048, 0.038), ch);
-        vec3 cellLit = litCell(cell, bld, litP) * lightsOn() * (m == MAT_GLASS ? 0.85 : 1.0);
+#if HAS_NIGHT_WET
+        vec3 cellLit = lon > 0.01 ? litCell(cell, bld, litP) * lon * (m == MAT_GLASS ? 0.85 : 1.0) : vec3(0.0);
+#else
+        vec3 cellLit = vec3(0.0);
+#endif
 #if !FAR
         vec2 wMin = house ? vec2(0.31, 0.27) : (m == MAT_OFFICE ? vec2(0.10, 0.30) : vec2(0.05, 0.07));
         vec2 wMax = house ? vec2(0.69, 0.83) : (m == MAT_OFFICE ? vec2(0.90, 0.92) : vec2(1.00, 1.00));
         vec2 wuv = clamp((f - wMin) / max(wMax - wMin, vec2(0.05)), 0.0, 1.0);
         float blindH = 0.28 + 0.84 * h21(cell * 2.3 + bld);
         cellLit *= 0.65 + 0.75 * ch;
-        if (qual >= 1 && detail > 0.08) {
+        if (qual >= 1 && detail > 0.40) {
             vec3 Vdir = -V;
             vec3 rd = vec3(dot(Vdir, tanU) / max(fw, 0.5), Vdir.y / max(fh, 0.5), max(-dot(Vdir, Nwall), 0.12));
             float depthR = 0.68 + 0.55 * ch;
@@ -335,6 +384,13 @@ void evalFacade(int m, vec3 srgbBase, vec3 Ng, vec3 V, inout vec3 N, inout vec3 
             if (dot(cellLit, vec3(1.0)) > 0.01) {
                 cellLit *= mix(1.0, 0.35 + 0.75 * surfLit + ceilLamp * 1.55, detail);
             }
+            float jitAmt = m == MAT_GLASS ? 0.030 : (m == MAT_OFFICE ? 0.022 : 0.012);
+            float pilAmt = m == MAT_GLASS ? 0.024 : (m == MAT_OFFICE ? 0.016 : 0.008);
+            vec2 paneJit = (vec2(h21(cell + bld * 11.3), h21(cell * 1.7 + bld * 5.9)) - 0.5) * jitAmt;
+            vec2 pillow = (wuv - 0.5) * 2.0 * pilAmt;
+            float bx = ((1.0 - smoothstep(0.0, 0.12, wuv.x)) - smoothstep(0.88, 1.0, wuv.x)) * 0.05;
+            float by = ((1.0 - smoothstep(0.0, 0.12, wuv.y)) - smoothstep(0.88, 1.0, wuv.y)) * 0.06;
+            N = normalize(N + (tanU * (paneJit.x + pillow.x + bx) + vec3(0.0, paneJit.y + pillow.y + by, 0.0)) * detail);
         }
         if (wuv.y > blindH) {
             float slat = 0.86 + 0.14 * sin(wuv.y * 65.0);
@@ -345,15 +401,6 @@ void evalFacade(int m, vec3 srgbBase, vec3 Ng, vec3 V, inout vec3 N, inout vec3 
             roomTint = mix(roomTint, vec3(0.06, 0.056, 0.052), curtain * 0.42 * detail);
             cellLit *= mix(1.0, 0.55, curtain * 0.42 * detail);
         }
-        if (qual >= 1 && detail > 0.08) {
-            float jitAmt = m == MAT_GLASS ? 0.030 : (m == MAT_OFFICE ? 0.022 : 0.012);
-            float pilAmt = m == MAT_GLASS ? 0.024 : (m == MAT_OFFICE ? 0.016 : 0.008);
-            vec2 paneJit = (vec2(h21(cell + bld * 11.3), h21(cell * 1.7 + bld * 5.9)) - 0.5) * jitAmt;
-            vec2 pillow = (wuv - 0.5) * 2.0 * pilAmt;
-            float bx = ((1.0 - smoothstep(0.0, 0.12, wuv.x)) - smoothstep(0.88, 1.0, wuv.x)) * 0.05;
-            float by = ((1.0 - smoothstep(0.0, 0.12, wuv.y)) - smoothstep(0.88, 1.0, wuv.y)) * 0.06;
-            N = normalize(N + (tanU * (paneJit.x + pillow.x + bx) + vec3(0.0, paneJit.y + pillow.y + by, 0.0)) * detail);
-        }
 #endif
         vec3 glassTint = m == MAT_GLASS ? mix(plain * 0.28, roomTint * 1.15 + vec3(0.022, 0.036, 0.052), 0.68) : roomTint;
         base = mix(base, glassTint, 0.92);
@@ -363,7 +410,7 @@ void evalFacade(int m, vec3 srgbBase, vec3 Ng, vec3 V, inout vec3 N, inout vec3 
         emis = cellLit;
         emisBloom = 0.55;
     } else if (trimmed) {
-        base = mix(base, toLin(vec3(0.94, 0.92, 0.86)), 0.88);
+        base = mix(base, vec3(0.8726, 0.8323, 0.7176), 0.88);
         rough = 0.62;
     } else if (m == MAT_GLASS) {
         base *= 0.82;
@@ -381,38 +428,44 @@ void evalFacade(int m, vec3 srgbBase, vec3 Ng, vec3 V, inout vec3 N, inout vec3 
                          smoothstep(0.045, 0.20, f.y) * (1.0 - step(0.20, f.y));
             base *= 1.0 + ((plank - 0.5) * 0.085 - drip * 0.24) * reveal;
         }
-        float sf = fract(sy);
         float sVis = clamp(1.0 - sw * 2.0, 0.0, 1.0);
-        base *= 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.28, sf)) * sVis;
-        if (qual >= 1 && sVis > 0.05) {
-            N = normalize(N + vec3(0.0, (smoothstep(0.0, 0.22, sf) - 0.85) * 0.26 * sVis, 0.0));
+        if (sVis > 0.01) {
+            float sf = fract(sy);
+            base *= 1.0 - 0.16 * (1.0 - smoothstep(0.0, 0.28, sf)) * sVis;
+            if (qual >= 1 && sVis > 0.05) {
+                N = normalize(N + vec3(0.0, (smoothstep(0.0, 0.22, sf) - 0.85) * 0.26 * sVis, 0.0));
+            }
         }
         rough = 0.64;
     } else if (srgbBase.r > srgbBase.g * 1.25 && srgbBase.r > srgbBase.b * 1.3) {
         vec2 bq = vec2(u / 0.24, y / 0.085);
-        bq.x += 0.5 * mod(floor(bq.y), 2.0);
-        vec2 bf = fract(bq);
         float fwb = max(fwidth(bq.x), fwidth(bq.y));
-        float mortar = max(1.0 - smoothstep(0.0, 0.1 + fwb, bf.y), 1.0 - smoothstep(0.0, 0.05 + fwb * 0.5, bf.x));
         float k = clamp(1.0 - fwb * 2.0, 0.0, 1.0);
-        vec3 brick = mix(base * (0.76 + 0.44 * h21(floor(bq))), toLin(vec3(0.60, 0.57, 0.52)), mortar * 0.72);
-        base = mix(base, brick, k);
-        if (qual >= 1 && k > 0.05) {
-            float ny = (smoothstep(0.04, 0.14, bf.y) - smoothstep(0.88, 0.98, bf.y)) * 0.22;
-            float nx = (smoothstep(0.02, 0.08, bf.x) - smoothstep(0.92, 0.98, bf.x)) * 0.18;
-            N = normalize(N + (tanU * nx + vec3(0.0, ny, 0.0)) * k);
+        if (k > 0.01) {
+            bq.x += 0.5 * mod(floor(bq.y), 2.0);
+            vec2 bf = fract(bq);
+            float mortar = max(1.0 - smoothstep(0.0, 0.1 + fwb, bf.y), 1.0 - smoothstep(0.0, 0.05 + fwb * 0.5, bf.x));
+            vec3 brick = mix(base * (0.76 + 0.44 * h21(floor(bq))), vec3(0.3250, 0.2901, 0.2370), mortar * 0.72);
+            base = mix(base, brick, k);
+            if (qual >= 1 && k > 0.05) {
+                float ny = (smoothstep(0.04, 0.14, bf.y) - smoothstep(0.88, 0.98, bf.y)) * 0.22;
+                float nx = (smoothstep(0.02, 0.08, bf.x) - smoothstep(0.92, 0.98, bf.x)) * 0.18;
+                N = normalize(N + (tanU * nx + vec3(0.0, ny, 0.0)) * k);
+            }
         }
         rough = 0.82;
     } else {
         float k = clamp(1.0 - fwidth(y / fh) * 6.0, 0.0, 1.0);
-        float seam = 1.0 - smoothstep(0.0, 0.04, f.y);
-        float weathering = vnoise(vec2(u * .7, y * .12));
-        float runoff = (1.0 - smoothstep(.015, .09, abs(abs(f.x - .5) - .4))) *
-                       smoothstep(.02, .30, f.y) * (1.0 - smoothstep(.29, .33, f.y)) * (.4 + 1.4 * weathering);
-        base *= (1.0 - (.18 * seam + .23 * runoff) * k) * (.90 + .18 * weathering);
-        if (qual >= 1 && k > 0.05) {
-            float groove = (smoothstep(0.01, 0.05, f.y) - smoothstep(0.96, 1.0, f.y)) * 0.18 * k;
-            N = normalize(N + vec3(0.0, groove, 0.0));
+        if (k > 0.01) {
+            float seam = 1.0 - smoothstep(0.0, 0.04, f.y);
+            float weathering = vnoise(vec2(u * .7, y * .12));
+            float runoff = (1.0 - smoothstep(.015, .09, abs(abs(f.x - .5) - .4))) *
+                           smoothstep(.02, .30, f.y) * (1.0 - smoothstep(.29, .33, f.y)) * (.4 + 1.4 * weathering);
+            base *= (1.0 - (.18 * seam + .23 * runoff) * k) * (.90 + .18 * weathering);
+            if (qual >= 1 && k > 0.05) {
+                float groove = (smoothstep(0.01, 0.05, f.y) - smoothstep(0.96, 1.0, f.y)) * 0.18 * k;
+                N = normalize(N + vec3(0.0, groove, 0.0));
+            }
         }
         rough = 0.78;
         float vis = 1.0 - smoothstep(0.002, 0.012, px);
@@ -425,7 +478,7 @@ void evalFacade(int m, vec3 srgbBase, vec3 Ng, vec3 V, inout vec3 N, inout vec3 
     }
 #endif
     if (house) {
-        vec3 avg = plain * 0.62 + toLin(vec3(0.17, 0.20, 0.25)) * 0.21 + toLin(vec3(0.94, 0.92, 0.86)) * 0.17;
+        vec3 avg = plain * 0.62 + vec3(0.0203, 0.0290, 0.0474) * 0.21 + vec3(0.8726, 0.8323, 0.7176) * 0.17;
         base = mix(avg, base, detail);
         envAmt *= detail;
         rough = mix(0.75, rough, detail);
@@ -439,15 +492,18 @@ void evalFacade(int m, vec3 srgbBase, vec3 Ng, vec3 V, inout vec3 N, inout vec3 
         rough = mix(mix(0.75, 0.12, wf), rough, detail);
         F0 = mix(vec3(0.05), F0, detail);
     }
-    if (!house && px > 0.08) {
+#if HAS_NIGHT_WET
+    if (!house && px > 0.08 && lon > 0.01) {
         float wf = m == MAT_OFFICE ? 0.496 : 0.88, l = log2(max(px / 0.2, 1.0)), s0 = exp2(floor(l));
         vec3 blk = mix(litCell(floor(cell / s0), bld, litP), litCell(floor(cell / (2.0 * s0)), bld, litP), fract(l));
-        blk *= wf * lightsOn() * (m == MAT_GLASS ? 0.85 : 1.0);
+        blk *= wf * lon * (m == MAT_GLASS ? 0.85 : 1.0);
         emis = mix(blk, emis, 1.0 - smoothstep(0.08, 0.14, px));
         emisBloom = 0.55;
     }
+#endif
 }
 
+#if SEA_SHADER
 // Intersect the reflected ray with the vertical plane of each suspension
 // span. Use the deck and tower coordinates from world_bridges.cpp.
 vec3 bridgeReflection(vec3 sky, vec3 ray, bool gate, float rough) {
@@ -471,15 +527,23 @@ vec3 bridgeReflection(vec3 sky, vec3 ray, bool gate, float rough) {
 }
 
 vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 ambL) {
+    vec3 fogC = fogColor(V);
+    float f = fogAmount(dist, fogC);
+    if (f > 0.992 && dist > 650.0) return vec4(encodeOut(fogC, outScale), 1.0);
     vec2 p = wPos.xz;
     float t = time;
     float fw = length(fwidth(p));
-    const vec4 W[6] = vec4[6](vec4(0.94, 0.34, 0.045, 0.9), vec4(0.70, -0.71, 0.09, 0.55), vec4(0.98, -0.2, 0.16, 0.38),
-                              vec4(-0.45, 0.89, 0.23, 0.26), vec4(0.31, 0.95, 0.41, 0.17), vec4(-0.87, -0.5, 0.67, 0.11));
-    const float SPD[6] = float[6](0.365226, 0.516507, 0.688677, 0.825695, 1.102482, 1.409285);
+    const vec4 W[4] = vec4[4](vec4(0.94, 0.34, 0.045, 0.9), vec4(0.70, -0.71, 0.09, 0.55),
+                              vec4(0.98, -0.2, 0.16, 0.38), vec4(-0.45, 0.89, 0.23, 0.26));
+    const float SPD[4] = float[4](0.365226, 0.516507, 0.688677, 0.825695);
     vec2 g = vec2(0.0);
     float crest = 0.0;
-    for (int i = 0; i < 6; i++) {
+#if FAR
+    const int W_CNT = 3;
+#else
+    const int W_CNT = 4;
+#endif
+    for (int i = 0; i < W_CNT; i++) {
         float k = W[i].z;
         float vis = clamp(1.6 - fw * k * 2.5, 0.0, 1.0);
         if (vis <= 0.0) break;
@@ -489,16 +553,10 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
         crest += W[i].w * sin(ph) * vis;
     }
     float vis1 = clamp(1.4 - fw * 0.10, 0.0, 1.0);
-    float vis2 = clamp(1.4 - fw * 0.24, 0.0, 1.0);
     if (vis1 > 0.01) {
         vec2 wp1 = mat2(0.80, -0.60, 0.60, 0.80) * p * 0.022 + vec2(t * 0.045, -t * 0.028);
         vec3 swell = surfaceGrain(wp1);
-        g += swell.yz * 0.06 * vis1;
-        if (vis2 > 0.01 && qual >= 1) {
-            vec2 warp = vec2(swell.x, vnoise(wp1 + vec2(5.2, 1.3))) * 1.5;
-            vec2 wp2 = mat2(0.54, 0.84, -0.84, 0.54) * (p * 0.055 + warp) + vec2(-t * 0.075, t * 0.055);
-            g += surfaceGrain(wp2).yz * 0.045 * vis2;
-        }
+        g += swell.yz * 0.075 * vis1;
     }
 #if !FAR
     float nearW = clamp(1.0 - fw * 3.0, 0.0, 1.0);
@@ -506,10 +564,11 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
         vec2 q = p * 1.6 + vec2(t * 0.9, t * 0.35);
         g += surfaceGrain(q).yz * .15 * nearW;
     }
-    if (wet > 0.0 && nearW > 0.02) g += rainRipples(p, t) * 0.14 * wet * nearW;
+    if (wet > 0.0 && nearW > 0.02) g += rainRipples(p, t, nearW) * 0.14 * wet * nearW;
 #endif
-    float slick = smoothstep(0.55, 0.78, vnoise(p * 0.0035 + vec2(t * 0.004, 0.0)));
-    float gust = smoothstep(0.4, 0.8, vnoise(p * 0.0021 + vec2(-t * 0.006, 3.0)));
+    vec3 sg = surfaceGrain(p * 0.0028 + vec2(t * 0.004, -t * 0.003));
+    float slick = smoothstep(0.55, 0.78, sg.x);
+    float gust = smoothstep(0.35, 0.75, 0.5 + sg.y * 0.6);
     g *= (1.0 - 0.62 * slick) * (0.85 + 0.35 * gust);
     vec3 N = normalize(vec3(-g.x, 1.0, -g.y));
     float ndv = max(dot(N, V), 0.0);
@@ -520,8 +579,10 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     float wRough = mix(0.038, 0.12, smoothstep(30.0, 1600.0, dist)) * (1.0 - 0.38 * slick);
     vec3 env = evalEnv(R, V, wRough);
     if (m == MAT_SEA && qual >= 1) {
-        env = bridgeReflection(env, R, true, wRough);
-        env = bridgeReflection(env, R, false, wRough);
+        if (abs(wPos.x + 1100.0) < 2200.0 && abs(wPos.z + 1690.0) < 2600.0)
+            env = bridgeReflection(env, R, true, wRough);
+        if (abs(wPos.z - 335.0) < 2200.0 && abs(wPos.x - 1925.0) < 2500.0)
+            env = bridgeReflection(env, R, false, wRough);
     }
     float depth = m == MAT_SEA ? max(vCol.r * 10.0 - 4.0, 0.0) : 2.2;
     vec3 absorb = exp(-depth * vec3(0.42, 0.16, 0.10));
@@ -547,7 +608,7 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     col += spec;
     float lon = lightsOn();
     if (lon > 0.01 && abs(R.y) < 0.34) {
-        float az = atan(R.z, R.x);
+        float az = fastAzimuth(R.xz);
         float cityBand = (1.0 - smoothstep(0.0, 0.34, abs(R.y))) * (0.45 + 0.55 * vnoise(vec2(az * 7.5, 1.3)));
         float shN = max(vnoise(vec2(az * 24.0 + g.x * 5.0, dist * 0.022 + g.y * 8.5 + t * 0.75)), 0.0);
         float shimmer = shN * shN * shN;
@@ -562,17 +623,18 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
         capGate = max(capGate, shore * smoothstep(-.55, .65, crest) * (1.0 - smoothstep(120.0, 480.0, dist)));
     }
     if (capGate > 0.005) {
-        float foamNoise = vnoise(p * 0.32 + vec2(t * 0.5, t * 0.2)) * 0.55 +
-                          vnoise(p * 1.35 + vec2(-t * 0.35, t * 0.45)) * 0.30 +
-                          vnoise(p * 3.1 + vec2(t * 0.6, -t * 0.25)) * 0.15;
+        float foamNoise = vnoise(p * 0.32 + vec2(t * 0.5, t * 0.2));
+#if !FAR
+        float fn2 = vnoise(p * 1.35 + vec2(-t * 0.35, t * 0.45));
+        float fn3 = fw < 0.18 ? vnoise(p * 3.1 + vec2(t * 0.6, -t * 0.25)) : 0.5;
+        foamNoise = foamNoise * 0.55 + fn2 * 0.30 + fn3 * 0.15;
+#endif
         cap = capGate * smoothstep(0.56, 0.84, foamNoise);
         col = mix(col, vec3(0.76, 0.82, 0.85) * (ambL * 1.1 + sunL * 0.58 * sh), cap * 0.62);
     }
-    vec3 fogC = fogColor(V);
 #if FAR
     col = aerial(col, dist, fogC);
 #endif
-    float f = fogAmount(dist, fogC);
     float a = mix(0.42 + 0.58 * fres, 1.0, smoothstep(220.0, 650.0, dist));
     a = max(a, cap * 0.9);
     if (m == MAT_SEA) {
@@ -581,6 +643,31 @@ vec4 evalWater(int m, vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 a
     }
     return vec4(encodeOut(mix(col, fogC, f), outScale), a);
 }
+#else
+// Lightweight inland pond/fountain evaluator for CITY_FS_MAIN (keeps ocean wave/bridge code out of city shaders).
+vec4 evalPondWater(vec3 base, vec3 V, float dist, float sh, vec3 sunL, vec3 ambL) {
+    vec3 fogC = fogColor(V);
+    float f = fogAmount(dist, fogC);
+#if FAR
+    vec3 N = vec3(0.0, 1.0, 0.0);
+#else
+    vec3 rip = surfaceGrain(wPos.xz * 0.45 + vec2(time * 0.22, -time * 0.16));
+    vec3 N = normalize(vec3(-rip.y * 0.12, 1.0, -rip.z * 0.12));
+#endif
+    float ndv = max(dot(N, V), 0.0);
+    float om = 1.0 - ndv; float om2 = om * om;
+    float fres = 0.02 + 0.98 * (om2 * om2 * om);
+    vec3 R = reflect(-V, N); R.y = abs(R.y);
+    vec3 env = evalEnv(R, V, 0.06);
+    vec3 waterBody = base * 0.42 * (ambL * 1.15 + sunL * 0.28);
+    vec3 col = mix(waterBody, env, clamp(fres, 0.0, 0.92));
+#if !FAR
+    if (sh > 0.001) col += sunL * evalPBRSpec(N, V, sunDir, 0.06, vec3(0.02)) * 2.0 * sh * (1.0 - wet * 0.65);
+#endif
+    float a = mix(0.48 + 0.52 * fres, 1.0, smoothstep(180.0, 450.0, dist));
+    return vec4(encodeOut(mix(col, fogC, f), outScale), a);
+}
+#endif
 
 void evalShopGlass(int m, vec3 Ng, vec3 V, inout vec3 N, inout vec3 base,
                    out float rough, out vec3 F0, out float envAmt, out vec3 emis, out float emisBloom) {
@@ -602,124 +689,56 @@ void evalShopGlass(int m, vec3 Ng, vec3 V, inout vec3 N, inout vec3 base,
     float uCoord = xAxis ? wPos.z : wPos.x;
     vec3 Nwall = normalize(vec3(Ng.x, 0.0, Ng.z) + vec3(1e-5, 0.0, 0.0));
     vec3 tanU = cross(vec3(0.0, 1.0, 0.0), Nwall);
-    vec3 uRef = xAxis ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
-    if (dot(tanU, uRef) < 0.0) tanU = -tanU;
+    if (dot(tanU, xAxis ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)) < 0.0) tanU = -tanU;
 
-    const float cellW = 3.2;
-    const float cellH = 2.75;
-    float uCell = floor(uCoord / cellW);
-    float uFrac = fract(uCoord / cellW);
+    float uFrac = fract(uCoord / 3.2);
     float yLoc = (vNH.w >= -0.2 && vNH.w <= 4.6) ? clamp((vNH.w - 0.55) / 2.55, 0.0, 1.0)
                                                  : clamp(fract((wPos.y - 2.02) / 3.0), 0.0, 1.0);
-    vec2 shopCell = vec2(uCell, floor(wPos.y * 0.25));
-    vec2 bldId = floor(wPos.xz / 18.0);
-    float sSeed = h21(shopCell + bldId * 4.31);
-    float sSeed2 = h21(shopCell * 2.13 + bldId * 7.19);
+    float sSeed = h21(vec2(floor(uCoord / 3.2), floor(wPos.y * 0.25)) + floor(wPos.xz / 18.0) * 4.31);
     float detail = clamp(1.4 - (fwidth(uFrac) + fwidth(yLoc)) * 4.5, 0.0, 1.0);
 
-    if (qual >= 1 && detail > 0.08) {
-        vec2 pil = (vec2(uFrac, yLoc) - 0.5) * 2.0 * 0.016;
-        N = normalize(N + (tanU * pil.x + vec3(0.0, pil.y, 0.0)) * detail);
-    }
-
-    vec3 Vdir = -V;
-    vec3 rd = vec3(dot(Vdir, tanU) / cellW, Vdir.y / cellH, max(-dot(Vdir, Nwall), 0.14));
+    vec3 rd = vec3(-dot(V, tanU) / 3.2, -V.y / 2.75, max(dot(V, Nwall), 0.14));
     float depthR = 1.15 + 0.35 * sSeed;
-    vec3 ro = vec3(uFrac, yLoc, 0.0);
-    float tx = (rd.x > 0.0 ? (1.0 - ro.x) : -ro.x) / (rd.x + (rd.x >= 0.0 ? 1e-4 : -1e-4));
-    float ty = (rd.y > 0.0 ? (1.0 - ro.y) : -ro.y) / (rd.y + (rd.y >= 0.0 ? 1e-4 : -1e-4));
+    float tx = (rd.x > 0.0 ? (1.0 - uFrac) : -uFrac) / (rd.x + (rd.x >= 0.0 ? 1e-4 : -1e-4));
+    float ty = (rd.y > 0.0 ? (1.0 - yLoc) : -yLoc) / (rd.y + (rd.y >= 0.0 ? 1e-4 : -1e-4));
     float tz = depthR / rd.z;
     float tHit = min(min(tx, ty), tz);
-    vec3 hit = ro + rd * tHit;
+    vec3 hit = vec3(uFrac, yLoc, 0.0) + rd * tHit;
     float dFade = 1.0 / (1.0 + hit.z * 0.85);
 
     vec3 wallCol = mix(vec3(0.76, 0.66, 0.54), vec3(0.56, 0.64, 0.60), sSeed);
-    wallCol = mix(wallCol, vec3(0.72, 0.50, 0.38), smoothstep(0.65, 0.95, sSeed2) * 0.6);
-    vec3 woodCol = mix(vec3(0.28, 0.16, 0.09), vec3(0.18, 0.13, 0.10), sSeed2);
+    vec3 woodCol = mix(vec3(0.28, 0.16, 0.09), vec3(0.18, 0.13, 0.10), fract(sSeed * 3.7));
     vec3 roomCol = wallCol * (0.68 * dFade);
     float lampGlow = 0.0;
 
     if (ty < tx && ty < tz) {
         if (rd.y > 0.0) {
             roomCol = vec3(0.72, 0.68, 0.62) * (0.78 * dFade);
-            float gxC = abs(fract(hit.x * 2.0) - 0.5);
-            float gzC = abs(fract(hit.z / depthR * 2.0) - 0.5);
-            lampGlow = max(lampGlow, (1.0 - smoothstep(0.05, 0.18, length(vec2(gxC, gzC)))) * 0.95);
+            vec2 cg = abs(fract(vec2(hit.x, hit.z / depthR) * 2.0) - 0.5);
+            lampGlow = (1.0 - smoothstep(0.05, 0.18, length(cg))) * 0.95;
         } else {
-            vec2 tf = floor(vec2(hit.x * 5.0, hit.z * 4.5));
-            float chk = mod(tf.x + tf.y, 2.0);
-            vec3 tileC = mix(vec3(0.18, 0.15, 0.13), vec3(0.54, 0.49, 0.43), chk);
-            roomCol = mix(woodCol * (0.85 + 0.25 * chk), tileC, step(0.45, sSeed)) * (0.52 * dFade);
+            float chk = mod(floor(hit.x * 5.0) + floor(hit.z * 4.5), 2.0);
+            roomCol = mix(woodCol * (0.85 + 0.25 * chk), mix(vec3(0.18, 0.15, 0.13), vec3(0.54, 0.49, 0.43), chk), step(0.45, sSeed)) * (0.52 * dFade);
         }
     } else if (tz <= tx && tz <= ty) {
         vec2 bgD = (hit.xy - vec2(0.5, 0.65)) * vec2(1.4, 2.0);
         float backGlow = exp(-dot(bgD, bgD));
         roomCol = wallCol * (0.58 + 0.52 * backGlow) * dFade;
-        if (hit.y < 0.36) {
-            roomCol = woodCol * (0.72 * dFade);
-            if (hit.y > 0.32) roomCol = vec3(0.68, 0.63, 0.56) * (0.82 * dFade);
-        } else if (hit.y > 0.44 && hit.y < 0.84) {
-            float sy = fract((hit.y - 0.44) * 7.5);
-            float rowId = floor((hit.y - 0.44) * 7.5);
-            float itemId = floor(hit.x * 11.0);
-            float itemH = h21(vec2(itemId + rowId * 13.0, sSeed * 29.0));
-            if (sy < 0.14) {
-                roomCol = woodCol * 0.62 * dFade;
-            } else if (itemH > 0.22 && sy < 0.35 + 0.55 * itemH && abs(fract(hit.x * 11.0) - 0.5) < 0.38) {
-                vec3 merch = mix(vec3(0.62, 0.22, 0.16), vec3(0.24, 0.46, 0.56), fract(itemH * 3.7));
-                merch = mix(merch, vec3(0.76, 0.60, 0.24), step(0.68, fract(itemH * 7.1)));
-                roomCol = merch * (0.62 + 0.38 * backGlow) * dFade;
-            }
-        }
-        if (sSeed > 0.35 && hit.x > 0.26 && hit.x < 0.74 && hit.y > 0.54 && hit.y < 0.82) {
-            bool border = hit.x < 0.29 || hit.x > 0.71 || hit.y < 0.57 || hit.y > 0.79;
-            roomCol = border ? woodCol * 0.65 * dFade : vec3(0.08, 0.09, 0.10) * dFade;
-            if (!border && fract(hit.y * 28.0) > 0.55 && hit.x > 0.32 && hit.x < 0.68)
-                roomCol += vec3(0.32, 0.30, 0.25) * dFade;
-        }
-    } else {
-        float sy = fract(hit.y * 5.0);
-        if (hit.y > 0.18 && hit.y < 0.80 && sy < 0.12) {
-            roomCol = woodCol * 0.60 * dFade;
-        } else if (hit.y > 0.18 && hit.y < 0.80 && hit.z > 0.15 && hit.z < depthR - 0.15) {
-            float bi = h21(vec2(floor(hit.z * 7.0), floor(hit.y * 5.0)) + shopCell * 3.1);
-            if (bi > 0.32 && sy < 0.72) {
-                vec3 mc = mix(vec3(0.55, 0.28, 0.18), vec3(0.30, 0.42, 0.36), fract(bi * 5.3));
-                roomCol = mix(roomCol, mc * (0.65 * dFade), 0.78);
-            }
-        }
+        if (hit.y < 0.36) roomCol = (hit.y > 0.32 ? vec3(0.68, 0.63, 0.56) * 0.82 : woodCol * 0.72) * dFade;
+        else if (hit.y > 0.44 && hit.y < 0.84 && fract((hit.y - 0.44) * 7.5) < 0.16) roomCol = woodCol * 0.62 * dFade;
     }
 
     float tMid = (0.38 * depthR) / rd.z;
     if (tMid < tHit && detail > 0.08) {
-        vec2 hm = ro.xy + rd.xy * tMid;
+        vec2 hm = vec2(uFrac, yLoc) + rd.xy * tMid;
         if (hm.x > 0.0 && hm.x < 1.0 && hm.y > 0.0 && hm.y < 1.0) {
             float mFade = 1.0 / (1.0 + 0.38 * depthR * 0.85);
-            if (hm.x > 0.12 && hm.x < 0.88 && hm.y < 0.31) {
-                vec3 cCol = hm.y > 0.27 ? vec3(0.74, 0.69, 0.62) : woodCol * 0.88;
-                roomCol = mix(roomCol, cCol * mFade, detail);
-            } else if (hm.x > 0.16 && hm.x < 0.84 && hm.y >= 0.31 && hm.y < 0.44) {
-                float ix = floor(hm.x * 7.0);
-                float ih = h21(vec2(ix, sSeed * 19.0));
-                if (ih > 0.42 && abs(fract(hm.x * 7.0) - 0.5) < 0.32 && hm.y < 0.31 + 0.12 * ih) {
-                    vec3 objC = mix(vec3(0.68, 0.56, 0.42), vec3(0.24, 0.25, 0.28), step(0.7, ih));
-                    roomCol = mix(roomCol, objC * (0.72 * mFade), detail);
-                }
-            }
-            for (int li = 0; li < 2; li++) {
-                float lxP = (li == 0) ? 0.30 : 0.70;
-                float dx = hm.x - lxP;
-                float dy = hm.y - 0.79;
-                if (abs(dx) < 0.008 && hm.y > 0.82) {
-                    roomCol = mix(roomCol, vec3(0.06, 0.06, 0.07), detail);
-                } else if (dy > 0.0 && dy < 0.055 && abs(dx) < mix(0.068, 0.022, dy / 0.055)) {
-                    roomCol = mix(roomCol, vec3(0.18, 0.14, 0.09), detail);
-                } else {
-                    float rBulb = length(vec2(dx, (dy + 0.018) * 1.35));
-                    float bulb = (1.0 - smoothstep(0.016, 0.044, rBulb));
-                    if (bulb > 0.01) lampGlow = max(lampGlow, bulb * 1.45 * detail);
-                }
-            }
+            if (hm.x > 0.12 && hm.x < 0.88 && hm.y < 0.31)
+                roomCol = mix(roomCol, (hm.y > 0.27 ? vec3(0.74, 0.69, 0.62) : woodCol * 0.88) * mFade, detail);
+            float dx = min(abs(hm.x - 0.30), abs(hm.x - 0.70));
+            float dy = hm.y - 0.79;
+            float bulb = 1.0 - smoothstep(0.016, 0.044, length(vec2(dx, (dy + 0.018) * 1.35)));
+            lampGlow = max(lampGlow, bulb * 1.45 * detail);
         }
     }
 

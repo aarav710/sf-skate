@@ -206,7 +206,7 @@ void buildDiningPrefabs(PrefabCtx& ctx) {
             pb.mb.vertNGiven(t1, valC, nx1, 0, nz1);
             pb.setTint(v0, tkVal);
         }
-        tbl.prefabs.push_back(bakePrefab(pb, verts, 450.f, true, false));
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 240.f, true, false));
     }
     endKind(SP_CAFETABLE);
 
@@ -338,7 +338,7 @@ void buildDiningPrefabs(PrefabCtx& ctx) {
         addStringStrand({-2.54f, 2.49f, 0.88f}, {2.54f, 2.49f, -0.88f}, 0.22f, 4);
         pb.sync();
 
-        tbl.prefabs.push_back(bakePrefab(pb, verts, 500.f, true, false));
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 245.f, true, false));
     }
     endKind(SP_PARKLET);
 }
@@ -545,7 +545,7 @@ void buildShopDecorPrefabs(PrefabCtx& ctx) {
         pb.mb.prism({0.f, -0.82f, 0.f}, 6, 0.044f, 0.018f, 0.155f, WHITE, WHITE);
         pb.setTint(v0, 0.82f);
 
-        tbl.prefabs.push_back(bakePrefab(pb, verts, 260.f, false, false, 4.0f));
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 180.f, false, false, 4.0f));
     }
     endKind(SP_LANTERN);
 

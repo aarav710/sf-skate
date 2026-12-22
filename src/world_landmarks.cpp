@@ -714,9 +714,9 @@ void World::generate(void (*progress)(const char*, float)) {
             cablePaths.push_back(P);
             Vector2 d = Vector2Normalize(Vector2Subtract(b, a)), r = {-d.y, d.x};
             Color steel = col(120, 122, 128, M_METAL), slot = col(30, 30, 32, M_GROUND);
-            roadStrip(*this, Vector2Add(a, Vector2Scale(r, 0.75f)), Vector2Add(b, Vector2Scale(r, 0.75f)), 0.06f, 0.06f, 0, 0.11f, steel, 6.f);
-            roadStrip(*this, Vector2Subtract(a, Vector2Scale(r, 0.75f)), Vector2Subtract(b, Vector2Scale(r, 0.75f)), 0.06f, 0.06f, 0, 0.11f, steel, 6.f);
-            roadStrip(*this, a, b, 0.03f, 0.03f, 0, 0.11f, slot, 6.f);
+            roadStrip(*this, Vector2Add(a, Vector2Scale(r, 0.75f)), Vector2Add(b, Vector2Scale(r, 0.75f)), 0.06f, 0.06f, 0, 0.11f, steel, 6.f, true);
+            roadStrip(*this, Vector2Subtract(a, Vector2Scale(r, 0.75f)), Vector2Subtract(b, Vector2Scale(r, 0.75f)), 0.06f, 0.06f, 0, 0.11f, steel, 6.f, true);
+            roadStrip(*this, a, b, 0.03f, 0.03f, 0, 0.11f, slot, 6.f, true);
         };
         cablePath({gx(19), gz(8)}, {gx(19), gz(1)});
         cablePath({gx(23), gz(6)}, {gx(14), gz(6)});

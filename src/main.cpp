@@ -28,6 +28,9 @@
 #include <cstdio>
 #include <memory>
 #include <thread>
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
 
 static Texture2D buildSoftShadowTex() {
     Image img = GenImageColor(32, 32, {0, 0, 0, 0});
@@ -163,8 +166,15 @@ struct App {
     }
 
     void startup() {
+#ifdef __APPLE__
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
         cfg = LaunchConfig::fromEnv();
-        SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
+        unsigned wcfg = FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI;
+#ifndef __APPLE__
+        if (!cfg.uncap) wcfg |= FLAG_VSYNC_HINT;
+#endif
+        SetConfigFlags(wcfg);
         InitWindow(1600, 900, "SF Skate");
         SetWindowFocused();
         if (GetRenderWidth() >= 2 * GetScreenWidth()) R.scalePercent = 75;
@@ -213,7 +223,9 @@ struct App {
         releaseMallocPages();
         S.finishInit();
         if (cfg.uncap) pacer.cap60 = false;
+#ifndef __APPLE__
         else SetWindowState(FLAG_VSYNC_HINT);
+#endif
         pacer.updatePeriod();
 
         TraceLog(LOG_INFO, "SFSKATE: %d seaplanes moored", (int)SP.moored.size());
@@ -515,9 +527,9 @@ struct App {
     }
 
     void drawMovers(const Camera3D& cam, Vector3 camFwd, float now, bool nearPass) {
-        BeginShaderMode(nearPass ? R.city : R.cityFar);
+        BeginShaderMode(nearPass ? R.activeCity() : R.activeCityFar());
         T.draw(cam.position, camFwd, nearPass);
-        if (nearPass) T.drawSignals(W, cam.position);
+        if (nearPass) T.drawSignals(W, cam.position, camFwd);
         BI.draw(cam.position, camFwd, nearPass);
         GO.draw(W, cam.position, nearPass ? 0.f : 240.f, nearPass ? 285.f : 2600.f);
         SP.draw(now, cam.position, nearPass);
@@ -575,30 +587,33 @@ struct App {
         // Near opaque writes [0.0, NEAR_SPLIT], Far opaque writes [NEAR_SPLIT, 1.0], Sky draws at 1.0.
         R.opaque(true);
         // 1. Near opaque pass
+        const bool airborne = SP.riding && !SP.onLand;
+        const Shader& nearSh = R.activeCity();
         R.beginNearPass(cam);
         R.staticNormals(true);
-        W.drawPass(cam, 0, Renderer::NEAR_FAR_BOUND, R.city, false);
-        inst::drawStaticPass(W, cam, 0, Renderer::NEAR_FAR_BOUND, R.city);
+        W.drawPass(cam, 0, Renderer::NEAR_FAR_BOUND, nearSh, false, false, airborne);
+        inst::drawStaticPass(W, cam, 0, Renderer::NEAR_FAR_BOUND, nearSh);
         R.staticNormals(false);
         drawMovers(cam, camFwd, now, true);
         if (skaterVisible()) P.draw(W);
         JS.draw(now, cam.position, 285.f);
         tag.draw(W, cam.position, camFwd, false, Renderer::NEAR_FAR_BOUND);
         drawTokens(cam.position, now);
-        inst::flush(R.city);
+        inst::flush(nearSh);
         EndShaderMode();
         R.endDepthPass();
 
         // 2. Far opaque pass (hardware early-Z rejected behind near opaque)
+        const Shader& farSh = R.activeCityFar();
         R.beginFarOpaquePass(cam);
         R.staticNormals(true);
-        W.drawPass(cam, Renderer::FAR_OVERLAP, Renderer::FAR_CLIP, R.cityFar, true);
-        inst::drawStaticPass(W, cam, Renderer::FAR_OVERLAP, Renderer::FAR_CLIP, R.cityFar);
+        W.drawPass(cam, Renderer::FAR_OVERLAP, Renderer::FAR_CLIP, farSh, true);
+        inst::drawStaticPass(W, cam, Renderer::FAR_OVERLAP, Renderer::FAR_CLIP, farSh);
         R.staticNormals(false);
         drawMovers(cam, camFwd, now, false);
         JS.draw(now, cam.position, 450.f, 235.f);
         tag.draw(W, cam.position, camFwd, false, 520.f, 240.f);
-        inst::flush(R.cityFar);
+        inst::flush(farSh);
         EndShaderMode();
         R.endDepthPass();
 
@@ -609,7 +624,7 @@ struct App {
         R.beginFarTranslucentPass(cam);
         R.staticNormals(true);
         R.opaque(false); W.drawWater(cam, Renderer::NEAR_FAR_BOUND, Renderer::FAR_CLIP, R.seaFar, true);
-        R.drawSigns(cam, Renderer::NEAR_FAR_BOUND, 480.f, true);
+        R.drawSigns(cam, Renderer::NEAR_FAR_BOUND, 330.f, true);
         R.endDepthPass();
 
         // 5. Near translucent water, signs, FX & contact shadows
@@ -651,7 +666,7 @@ struct App {
         }
         float blur = CAM.updateSpeedBlur(dt, title, paused, running, at.enabled(), P, in);
         Grade g = ae.buildGrade(atmo.sky, sl, blur);
-        R.endScene(g.sunScreen.z > .005f);
+        R.endScene(&g);
         R.present(g, captureCache);
         HUD.draw(dt, sw, sh, buildHudParams(skitchHint, vp, running));
         if (running || (tag.active() && !picker && !showMap)) tag.drawStatus(cam, sw, sh, P);
@@ -789,9 +804,12 @@ struct App {
             R.uploadNightLights(CAM.cam, camFwd, atmo.sky.night, title, W, T);
             W.pumpBackgroundUpload(title ? 0.02 : 0.002);
             W.updateRegions(CAM.cam.position, ride.on);
-            // Skip streaming uploads on Cascade 2 refresh frames to prevent stacked hitches.
+            // Skip streaming uploads on Cascade 2 refresh frames to prevent stacked hitches,
+            // and skip closed townhouse interior meshing while airborne in the seaplane.
             double roomBudget = R.farDirty ? 0.0 : 1.0e-3;
-            auto rooms = W.updateInteriors(CAM.cam.position, roomBudget);
+            InteriorStats rooms{};
+            if (!(SP.riding && !SP.onLand))
+                rooms = W.updateInteriors(CAM.cam.position, roomBudget);
             double leafBudget = R.farDirty ? 0.0 : std::clamp(.002 - rooms.ms * .001, .0005, .0015);
             at.onStreamStats(rooms, W.updateFoliage(CAM.cam.position, P.pos, leafBudget));
 

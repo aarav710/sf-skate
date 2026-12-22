@@ -83,6 +83,7 @@ namespace {
 
 struct BatchSpan {
     int prefab = 0;
+    int kind = -1;
     int firstInst = 0;
     int count = 0;
 };
@@ -150,7 +151,7 @@ static inline Inst propToInst(const StaticPropInst& p) {
 }
 
 static inline int staticCellKey(float x, float z) {
-    return (int)floorf((z - WZ0) / 400.f) * 1000 + (int)floorf((x - WX0) / 400.f);
+    return (int)floorf((z - WZ0) / 240.f) * 2000 + (int)floorf((x - WX0) / 240.f);
 }
 
 static int getInstOnLoc(const Shader& s) {
@@ -332,20 +333,32 @@ void uploadStatic(World& w) {
     allInst.reserve(nProps);
 
     gStatic.cells.reserve(cellMap.size());
+    std::vector<int> pids;
     for (auto& kv : cellMap) {
         StaticCell sc;
         sc.mn = kv.second.mn;
         sc.mx = kv.second.mx;
-        sc.spans.reserve(kv.second.byPref.size());
-        for (auto& pkv : kv.second.byPref) {
+        pids.clear();
+        pids.reserve(kv.second.byPref.size());
+        for (const auto& pkv : kv.second.byPref) pids.push_back(pkv.first);
+        std::sort(pids.begin(), pids.end());
+        sc.spans.reserve(pids.size());
+        for (int pid : pids) {
+            auto& vec = kv.second.byPref[pid];
             BatchSpan sp;
-            sp.prefab = pkv.first;
+            sp.prefab = pid;
+            sp.kind = -1;
+            for (int k = 0; k < SP_COUNT; k++) {
+                if (pid >= gStatic.tbl.kindOff[k] && pid < gStatic.tbl.kindOff[k] + gStatic.tbl.kindCnt[k]) {
+                    sp.kind = k;
+                    break;
+                }
+            }
             sp.firstInst = (int)allInst.size();
-            sp.count = (int)pkv.second.size();
-            allInst.insert(allInst.end(), pkv.second.begin(), pkv.second.end());
+            sp.count = (int)vec.size();
+            allInst.insert(allInst.end(), vec.begin(), vec.end());
             sc.spans.push_back(sp);
         }
-        std::sort(sc.spans.begin(), sc.spans.end(), [](const BatchSpan& a, const BatchSpan& b) { return a.prefab < b.prefab; });
         gStatic.cells.push_back(std::move(sc));
     }
     cellMap.clear();
@@ -484,13 +497,29 @@ void drawStaticPass(const World& w, const Camera3D& cam, float nearD, float farD
             if (nearest >= 0.f) gStatic.visCells.push_back({nearest, &cell});
         }
         std::sort(gStatic.visCells.begin(), gStatic.visCells.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        const bool isFar = nearD > 100.f;
         for (const auto& vc : gStatic.visCells) {
             float nearest = vc.first;
-            for (const auto& sp : vc.second->spans) {
-                const Prefab& pf = gStatic.tbl.prefabs[sp.prefab];
+            const auto& spans = vc.second->spans;
+            for (size_t si = 0; si < spans.size(); si++) {
+                const auto& sp = spans[si];
+                bool useFarLod = false;
+                if (sp.kind >= 0 && gStatic.tbl.kindFarLod[sp.kind] >= 0) {
+                    useFarLod = isFar || (sp.kind == SP_PALM ? nearest > 150.f : nearest > 110.f);
+                }
+                int farLodId = useFarLod ? gStatic.tbl.kindFarLod[sp.kind] : -1;
+                const Prefab& pf = gStatic.tbl.prefabs[farLodId >= 0 ? farLodId : sp.prefab];
                 if (nearest > pf.maxDist || nearD > pf.maxDist) continue;
-                bindInstAttribsBytes((size_t)sp.firstInst * sizeof(Inst));
-                glDrawArraysInstanced(GL_TRIANGLES, pf.firstVert, pf.vertCount, sp.count);
+                int firstInst = sp.firstInst, count = sp.count;
+                if (farLodId >= 0) {
+                    while (si + 1 < spans.size() && spans[si + 1].kind == sp.kind &&
+                           spans[si + 1].firstInst == firstInst + count) {
+                        count += spans[si + 1].count;
+                        si++;
+                    }
+                }
+                bindInstAttribsBytes((size_t)firstInst * sizeof(Inst));
+                glDrawArraysInstanced(GL_TRIANGLES, pf.firstVert, pf.vertCount, count);
             }
         }
     }
@@ -534,8 +563,6 @@ int drawStaticCasters(const World& w, Matrix lightView, float half, float zFar, 
         glBindVertexArray(gStatic.vao);
         glBindBuffer(GL_ARRAY_BUFFER, gStatic.ibo);
 
-        int palm0 = gStatic.tbl.kindOff[SP_PALM], palm1 = palm0 + gStatic.tbl.kindCnt[SP_PALM];
-        const bool mergePalms = coarse && gStatic.tbl.palmFarShadowPrefab >= 0;
         for (const auto& cell : gStatic.cells) {
             if (!inLightBox(lightView, half, zFar, cell.mn, cell.mx)) continue;
             const auto& spans = cell.spans;
@@ -543,18 +570,21 @@ int drawStaticCasters(const World& w, Matrix lightView, float half, float zFar, 
                 const auto& sp = spans[si];
                 const Prefab& pf = gStatic.tbl.prefabs[sp.prefab];
                 if (far ? !pf.castFar : !pf.castNear) continue;
-                if (mergePalms && sp.prefab >= palm0 && sp.prefab < palm1) {
+                int lodId = -1;
+                if (coarse && sp.kind >= 0) {
+                    if (sp.kind == SP_PALM && gStatic.tbl.palmFarShadowPrefab >= 0) lodId = gStatic.tbl.palmFarShadowPrefab;
+                    else if (gStatic.tbl.kindFarLod[sp.kind] >= 0) lodId = gStatic.tbl.kindFarLod[sp.kind];
+                }
+                if (lodId >= 0) {
                     int firstInst = sp.firstInst, count = sp.count;
-                    while (si + 1 < spans.size()) {
-                        const auto& nxt = spans[si + 1];
-                        if (nxt.prefab < palm0 || nxt.prefab >= palm1) break;
-                        const Prefab& npf = gStatic.tbl.prefabs[nxt.prefab];
+                    while (si + 1 < spans.size() && spans[si + 1].kind == sp.kind &&
+                           spans[si + 1].firstInst == firstInst + count) {
+                        const Prefab& npf = gStatic.tbl.prefabs[spans[si + 1].prefab];
                         if (far ? !npf.castFar : !npf.castNear) break;
-                        if (nxt.firstInst != firstInst + count) break;
-                        count += nxt.count;
+                        count += spans[si + 1].count;
                         si++;
                     }
-                    const Prefab& usePf = gStatic.tbl.prefabs[gStatic.tbl.palmFarShadowPrefab];
+                    const Prefab& usePf = gStatic.tbl.prefabs[lodId];
                     bindInstAttribsBytes((size_t)firstInst * sizeof(Inst));
                     glDrawArraysInstanced(GL_TRIANGLES, usePf.firstVert, usePf.vertCount, count);
                     drawn++;

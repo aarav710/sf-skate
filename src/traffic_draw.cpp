@@ -174,7 +174,7 @@ static void drawPerson(const Ped& p, float dist2, float now) {
     bool hop = p.evade == EV_HOP, dive = p.evade == EV_DIVE, inAir = (hop || dive) && p.evT < p.evMove;
     bool laptop = p.carry == CARRY_LAPTOP && p.knock <= 0;
     float sh = 0.19f * p.build;   // shoulder half-width
-    if (dist2 > 110 * 110) {      // far away: legs, body, head
+    if (dist2 > 75 * 75) {      // far away: legs, body, head
         float sw = standing ? 0.f : sinf(p.phase) * 0.5f;
         for (int side = -1; side <= 1; side += 2) {
             if (seated) {   // thighs forward along the seat, shins down (bench) or out along the lawn
@@ -194,7 +194,7 @@ static void drawPerson(const Ped& p, float dist2, float now) {
         inst::pop();
         return;
     }
-    bool close = dist2 < 35 * 35;
+    bool close = dist2 < 26 * 26;
     float t = now * 1.0f + p.phase * 3.1f;
     // pose: arm swing / out / elbow per side (-1 left, +1 right), head yaw and pitch, body sway
     float swing[2], out[2] = {0.06f, 0.06f}, elbow[2], headYaw = 0, headPitch = 0, sway = 0, bob = 0;
@@ -491,8 +491,9 @@ void Traffic::draw(Vector3 cam, Vector3 camFwd, bool nearPass) const {
         if (dist2 > 420 * 420) continue;
         float forward = Vector3DotProduct(d, camFwd);
         if (forward < -15.f || (nearPass && forward > 285.f) || (!nearPass && forward < 235.f)) continue;
-        drawCarModel(c.type, c.body, c.pos, c.yaw, c.pitch, c.brakeLight, c.roll, dist2 < 90 * 90,
-                     dist2 < 90 * 90 ? c.steering : 0.f, dist2 < 90 * 90 ? c.bodyPitch : 0.f);
+        if (forward > 14.f && dist2 > forward * forward * 2.85f) continue;
+        drawCarModel(c.type, c.body, c.pos, c.yaw, c.pitch, c.brakeLight, c.roll, dist2 < 85 * 85,
+                     dist2 < 85 * 85 ? c.steering : 0.f, dist2 < 85 * 85 ? c.bodyPitch : 0.f);
         if (c.type == CT_CABLECAR && dist2 < 170 * 170) drawCableRiders(c, (int)(&c - cars.data()));
         if (c.type == CT_PEDALBUS && dist2 < 140 * 140) drawPedalRiders(c, (int)(&c - cars.data()));
     }
@@ -501,14 +502,17 @@ void Traffic::draw(Vector3 cam, Vector3 camFwd, bool nearPass) const {
     for (auto& p : peds) {
         Vector3 d = Vector3Subtract(p.pos, cam);
         float dist2 = d.x * d.x + d.z * d.z;
-        if (dist2 > 230 * 230) continue;
-        if (Vector3DotProduct(d, camFwd) < -5) continue;
+        if (dist2 > 165 * 165) continue;
+        float forward = Vector3DotProduct(d, camFwd);
+        if (forward < -5.f || (forward > 10.f && dist2 > forward * forward * 2.85f)) continue;
         drawPerson(p, dist2, now);
-        if (p.pet && dist2 < 150 * 150) drawDog(p, now);
+        if (p.pet && dist2 < 120 * 120) drawDog(p, now);
     }
     for (auto& c : cats) {
         Vector3 d = Vector3Subtract(c.pos, cam);
-        if (d.x * d.x + d.z * d.z > 90 * 90 || Vector3DotProduct(d, camFwd) < -3) continue;
+        float dist2 = d.x * d.x + d.z * d.z;
+        float forward = Vector3DotProduct(d, camFwd);
+        if (dist2 > 80 * 80 || forward < -3.f || (forward > 8.f && dist2 > forward * forward * 2.85f)) continue;
         drawCat(c);
     }
 }
@@ -547,11 +551,15 @@ void Traffic::drawTrain(const World& w, float s, int dir, Vector3 cam, float min
     }
 }
 
-void Traffic::drawSignals(const World& w, Vector3 cam) const {
+void Traffic::drawSignals(const World& w, Vector3 cam, Vector3 camFwd) const {
     static const Color ON[3] = {{60, 255, 120, M_EMISSIVE}, {255, 190, 30, M_EMISSIVE}, {255, 40, 30, M_EMISSIVE}};
     static const Color OFF[3] = {{24, 44, 32, 255}, {54, 44, 20, 255}, {54, 22, 20, 255}};
     for (auto& h : w.signalHeads) {
-        if (sq(h.pos.x - cam.x) + sq(h.pos.z - cam.z) > 240.f * 240.f) continue;
+        Vector3 d = Vector3Subtract(h.pos, cam);
+        float dist2 = d.x * d.x + d.z * d.z;
+        if (dist2 > 220.f * 220.f) continue;
+        float forward = Vector3DotProduct(d, camFwd);
+        if (forward < -4.f || (forward > 12.f && dist2 > forward * forward * 2.85f)) continue;
         int st = signalState(h.node, h.axis, clock);
         bool x = fabsf(h.face.x) > 0.5f;
         float sx = x ? 0.04f : 0.22f, sz = x ? 0.22f : 0.04f;

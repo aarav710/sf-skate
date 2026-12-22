@@ -58,7 +58,7 @@ static void buildCoreAndTreePrefabs(PrefabCtx& ctx) {
         pb.mb.beam({0, 6.4f, 0}, {1.4f, 6.6f, 0}, 0.1f, 0.1f, pole);
         pb.mb.box({1.1f, 6.35f, -0.3f}, {1.7f, 6.65f, 0.3f}, col(255, 222, 160, M_EMISSIVE));
         pb.sync();
-        tbl.prefabs.push_back(bakePrefab(pb, verts, 550.f, true, false));
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 360.f, true, false));
     }
     endKind(SP_LAMP);
 
@@ -79,7 +79,7 @@ static void buildCoreAndTreePrefabs(PrefabCtx& ctx) {
             else pb.mb.box(Vector3Subtract(b.c, half), Vector3Add(b.c, half), k, k, 1.f, true);
             pb.setTint(v0, tk);
         }
-        tbl.prefabs.push_back(bakePrefab(pb, verts, 600.f, true, false));
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 420.f, true, false));
     }
     endKind(SP_CAR);
 
@@ -111,7 +111,7 @@ static void buildCoreAndTreePrefabs(PrefabCtx& ctx) {
             pb.mb.sphere({t.x + r.range(-0.3f, 0.3f), t.y - 0.5f - 0.05f * k, t.z + r.range(-0.3f, 0.3f)},
                          0.16f, 3, 4, col(176, 110, 40));
         pb.sync();
-        tbl.prefabs.push_back(bakePrefab(pb, verts, 2000.f, true, true));
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 1200.f, true, true));
     }
     endKind(SP_PALM);
 
@@ -139,7 +139,7 @@ static void buildCoreAndTreePrefabs(PrefabCtx& ctx) {
                 addTintedLimb(pb, {Vector3Add(limb.a, Vector3Scale(axis, 0.44f)), tip,
                                    limb.r0 * 0.49f, limb.r1 * 0.39f, 3});
             }
-            tbl.prefabs.push_back(bakePrefab(pb, verts, 900.f, true, false));
+            tbl.prefabs.push_back(bakePrefab(pb, verts, 500.f, true, false));
         }
         endKind(ts.kind);
     }
@@ -313,7 +313,7 @@ static void buildStreetClutterPrefabs(PrefabCtx& ctx) {
         pb.mb.beam(at(-L - 0.4f, -0.05f, 0.75f), at(-L - 0.4f, 2.9f, 0.75f), 0.06f, 0.06f, frame);
         pb.mb.obox(at(-L - 0.4f, 2.75f, 0.75f), {0.25f, 0.18f, 0.02f}, 0, 0, col(200, 40, 40));
         pb.sync();
-        tbl.prefabs.push_back(bakePrefab(pb, verts, 550.f, true, false));
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 240.f, true, false));
     }
     endKind(SP_SHELTER);
 
@@ -330,7 +330,7 @@ static void buildStreetClutterPrefabs(PrefabCtx& ctx) {
             pb.mb.obox({hp.x - 0.02f, hp.y, hp.z}, {0.17f, 0.6f, 0.24f}, 0, 0, col(30, 30, 30));
         }
         pb.sync();
-        tbl.prefabs.push_back(bakePrefab(pb, verts, 500.f, true, false));
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 240.f, true, false));
     }
     endKind(SP_SIGNAL);
 
@@ -413,13 +413,73 @@ static void buildStreetClutterPrefabs(PrefabCtx& ctx) {
         tbl.prefabs.push_back(pf);
     }
     endKind(SP_FAR_BLOB);
+
+    // Visual Far LOD prefabs (near > 110..150 m and far pass, merging all variants of a kind per cell into 1 draw call).
+    // SP_PALM far LOD (~144 verts vs 2,600 verts: 2-segment 5-sided curved trunk + 7 arched frond blades)
+    {
+        PrefBuilder pb;
+        Color tr = col(134, 108, 80);
+        pb.mb.limb({0, -0.2f, 0}, {0.10f, 4.2f, 0}, 0.26f, 0.22f, tr, 5);
+        pb.mb.limb({0.10f, 4.2f, 0}, {0.30f, 8.5f, 0}, 0.22f, 0.18f, scaleC(tr, 0.90f), 5);
+        Vector3 c = {0.30f, 8.35f, 0};
+        for (int k = 0; k < 7; k++) {
+            float a = TAU_F * k / 7.f + 0.21f;
+            float ca = cosf(a), sa = sinf(a);
+            Vector3 dir = {ca, 0.f, sa};
+            Vector3 side = {-sa, 0.f, ca};
+            Color lf = (k & 1) ? col(76, 134, 48, M_FOLIAGE) : col(66, 118, 44, M_FOLIAGE);
+            Vector3 p0 = c;
+            Vector3 p1 = {c.x + dir.x * 1.85f, c.y + 0.52f - (k & 1) * 0.22f, c.z + dir.z * 1.85f};
+            Vector3 p2 = {c.x + dir.x * 3.45f, c.y - 0.55f - (k & 1) * 0.35f, c.z + dir.z * 3.45f};
+            float w0 = 0.26f, w1 = 0.42f;
+            Vector3 a0 = Vector3Add(p0, Vector3Scale(side, -w0)), b0 = Vector3Add(p0, Vector3Scale(side, w0));
+            Vector3 a1 = Vector3Add(p1, Vector3Scale(side, -w1)), b1 = Vector3Add(p1, Vector3Scale(side, w1));
+            pb.mb.tri(a0, b0, b1, lf);
+            pb.mb.tri(a0, b1, a1, lf);
+            pb.mb.tri(a1, b1, p2, scaleC(lf, 0.92f));
+        }
+        pb.sync();
+        tbl.kindFarLod[SP_PALM] = (int)tbl.prefabs.size();
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 1200.f, true, true));
+    }
+
+    // SP_CAR far LOD (3 boxes = 108 verts vs ~900 verts, merges Sedan/SUV/Van into 1 draw per cell)
+    {
+        PrefBuilder pb;
+        size_t v0 = pb.mb.count();
+        pb.mb.box({-2.25f, 0.28f, -0.92f}, {2.25f, 1.05f, 0.92f}, withMat(WHITE, M_CARPAINT), withMat(WHITE, M_CARPAINT), 1.f, true);
+        pb.mb.box({-1.30f, 1.50f, -0.82f}, {0.95f, 1.62f, 0.82f}, withMat(WHITE, M_CARPAINT), withMat(WHITE, M_CARPAINT), 1.f, true);
+        pb.setTint(v0, 1.0f);
+        pb.mb.box({-1.32f, 1.05f, -0.83f}, {0.97f, 1.50f, 0.83f}, col(40, 50, 62, M_CARGLASS), col(40, 50, 62, M_CARGLASS), 1.f, true);
+        pb.sync();
+        tbl.kindFarLod[SP_CAR] = (int)tbl.prefabs.size();
+        tbl.prefabs.push_back(bakePrefab(pb, verts, 420.f, true, false));
+    }
+
+    // SP_TREE0..5 far LOD (single 4-sided tapered trunk = 24 verts, merges all 8 variants per species into 1 draw)
+    {
+        const struct { StaticPropKind kind; int type; } TREE_FAR[5] = {
+            {SP_TREE0, 0}, {SP_TREE1, 1}, {SP_TREE3, 3}, {SP_TREE4, 4}, {SP_TREE5, 5}};
+        for (const auto& tf : TREE_FAR) {
+            TreeSpec spec;
+            treeVariantLayout(tf.type, 0, spec);
+            PrefBuilder pb;
+            if (spec.nLimbs > 0) {
+                TreeLimb mainTrunk = spec.limbs[0];
+                mainTrunk.sides = 4;
+                addTintedLimb(pb, mainTrunk);
+            }
+            tbl.kindFarLod[tf.kind] = (int)tbl.prefabs.size();
+            tbl.prefabs.push_back(bakePrefab(pb, verts, tf.type == 5 ? 650.f : 480.f, true, false));
+        }
+    }
 }
 
 } // namespace
 
 void buildStaticPrefabs(PrefabTable& tbl, BigVec<PrefVert>& verts) {
     tbl.prefabs.clear();
-    for (int k = 0; k < SP_COUNT; k++) { tbl.kindOff[k] = 0; tbl.kindCnt[k] = 0; }
+    for (int k = 0; k < SP_COUNT; k++) { tbl.kindOff[k] = 0; tbl.kindCnt[k] = 0; tbl.kindFarLod[k] = -1; }
     PrefabCtx ctx{tbl, verts};
     buildCoreAndTreePrefabs(ctx);
     buildStreetClutterPrefabs(ctx);

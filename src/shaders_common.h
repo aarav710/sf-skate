@@ -32,7 +32,7 @@ int decodeMat(float a) {
 // fading out by ~37 degrees; 0 by day and at night
 #define GOLDEN_FN R"(
 float goldenK(float sunY, float nightK) { return (1.0 - smoothstep(0.32, 0.6, sunY)) * (1.0 - smoothstep(0.6, 0.9, nightK)); }
-vec3 toLin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+vec3 toLin(vec3 c) { vec3 m = max(c, vec3(0.0)); return m * (m * (m * 0.245 + 0.745) + 0.01); }
 vec3 encodeOut(vec3 c, float sc) { return sc < 0.99 ? sqrt(max(c * sc, vec3(0.0))) : max(c, vec3(0.0)); }
 )"
 
@@ -208,7 +208,7 @@ float vnoise(vec2 p) {
 // How far up or down the beach the water's edge has run, as a height: -0.32 (drawn back) to +0.08.
 float washLevel(vec2 p) { return -0.12 + 0.2 * sin(time * 0.8 + vnoise(p * 0.04) * 9.0); }
 
-#if !FAR
+#if !FAR && HAS_NIGHT_WET
 // Fast 2-layer staggered concentric raindrop ring normal perturbation (zero cell-edge clipping)
 vec2 rainRingLayer(vec2 p, float t, float scale, vec2 seedOff) {
     vec2 q = p * scale + seedOff;
@@ -221,12 +221,16 @@ vec2 rainRingLayer(vec2 p, float t, float scale, vec2 seedOff) {
     float lt = fract(t * (0.72 + 0.45 * h) + h * 9.17);
     float r = sqrt(r2);
     float ringR = lt * 0.29;
-    float env = exp(-abs(r - ringR) * 28.0) * (1.0 - smoothstep(0.22, 0.32, r)) * (1.0 - lt) * smoothstep(0.0, 0.08, lt);
-    float wave = sin((r - ringR) * 58.0) * env;
+    float dr = r - ringR;
+    if (abs(dr) > 0.16) return vec2(0.0);
+    float env = exp2(-abs(dr) * 40.395) * (1.0 - smoothstep(0.22, 0.32, r)) * (1.0 - lt) * smoothstep(0.0, 0.08, lt);
+    float wave = sin(dr * 58.0) * env;
     return (d / (r + 1e-4)) * wave;
 }
-vec2 rainRipples(vec2 p, float t) {
-    return rainRingLayer(p, t, 1.35, vec2(0.0, 0.0)) + rainRingLayer(p, t * 1.13, 2.05, vec2(0.5, 0.5)) * 0.75;
+vec2 rainRipples(vec2 p, float t, float vis) {
+    vec2 r = rainRingLayer(p, t, 1.35, vec2(0.0, 0.0));
+    if (vis > 0.30) r += rainRingLayer(p, t * 1.13, 2.05, vec2(0.5, 0.5)) * 0.75;
+    return r;
 }
 #endif
 
@@ -236,11 +240,9 @@ float D_GGX(float ndh, float a) {
     float d = ndh * ndh * (a2 - 1.0) + 1.0;
     return a2 / (PI_F * d * d + 1e-6);
 }
+// Hammon height-correlated Smith-GGX visibility approximation (eliminates 2 sqrts per light).
 float V_SmithGGX(float ndv, float ndl, float a) {
-    float a2 = a * a;
-    float gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
-    float gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
-    return 0.5 / (gv + gl + 1e-5);
+    return 0.5 / (mix(2.0 * ndl * ndv, ndl + ndv, a) + 1e-5);
 }
 vec3 F_Schlick(float cosT, vec3 F0) {
     float x = clamp(1.0 - cosT, 0.0, 1.0);
@@ -266,6 +268,7 @@ vec3 evalPBRSpec(vec3 N, vec3 V, vec3 L, float rough, vec3 F0) {
     return min(D * Vis, 22.0) * F * ndl;
 }
 
+#if HAS_SHADOWS
 // ---- IGN-rotated Vogel-disk Poisson PCF shadows
 const vec2 VOGEL4[4] = vec2[4](
     vec2(0.353553, 0.000000), vec2(-0.451544, 0.413652),
@@ -286,29 +289,11 @@ float farShadow(vec3 p, vec3 Ng) {
     float e = max(abs(l.x), abs(l.y));
     if (e >= 0.97) return 1.0;
     vec3 uvc = l.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00004);
-#if FAR
     float s = texture(shadowMap2, uvc);
-#else
-    float pcfElev = mix(1.45, 0.95, smoothstep(0.18, 0.75, sunDir.y));
-    float s = qual >= 1 ? tapsPoisson4(shadowMap2, uvc, shadowMisc.x * 1.25 * pcfElev) : texture(shadowMap2, uvc);
-#endif
     return mix(s, 1.0, smoothstep(0.8, 0.97, e));
 }
 
 #if !FAR
-const vec2 VOGEL8[8] = vec2[8](
-    vec2(0.250000, 0.000000), vec2(-0.319290, 0.292496),
-    vec2(0.048872, -0.556877), vec2(0.402444, 0.524918),
-    vec2(-0.738535, -0.130636), vec2(0.699605, -0.445031),
-    vec2(-0.234004, 0.870484), vec2(-0.446271, -0.859268));
-float tapsPoisson8(sampler2DShadow sm, vec3 c, float radius) {
-    float rot = ign(gl_FragCoord.xy) * 6.2831853;
-    float sr = sin(rot), cr = cos(rot);
-    mat2 R = mat2(cr, -sr, sr, cr);
-    float s = 0.0;
-    for (int i = 0; i < 8; i++) s += texture(sm, c + vec3((R * VOGEL8[i]) * radius, 0.0));
-    return s * 0.125;
-}
 vec3 shadowOffset(vec3 Ng, float k, float t) {
     return Ng * (min(2.0 * k, max(2.0, 0.14 / t)) * t) + sunDir * (0.75 * k * t);
 }
@@ -329,13 +314,12 @@ float sunShadow(vec3 p, vec3 Ng, float dist) {
             vec4 l1 = lightVP1 * vec4(p + shadowOffset(Ng, k, shadowInfo.z), 1.0);
             float e1 = max(abs(l1.x), abs(l1.y));
             if (e1 >= 0.98) return mix(1.0, farShadow(p, Ng), shadowInfo.w);
-            // Cascade 1 is half the resolution of Cascade 0 (shSize / 2), so uv texel is 2 * shadowMisc.x.
-            s = tapsPoisson4(shadowMap1, l1.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00004), shadowMisc.x * 2.2 * pcfElev);
+            // Cascade 1 covers 50..185 m: single-tap hardware 2x2 PCF matches Cascade 2 handoff seamlessly.
+            s = texture(shadowMap1, l1.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00004));
             fade = max(fade, smoothstep(0.88, 0.98, e1));
         } else if (e0 < 0.97) {
             vec3 c0 = l0.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00003);
-            s = qual >= 2 ? tapsPoisson8(shadowMap0, c0, shadowMisc.x * 1.6 * pcfElev)
-                          : tapsPoisson4(shadowMap0, c0, shadowMisc.x * 1.3 * pcfElev);
+            s = tapsPoisson4(shadowMap0, c0, shadowMisc.x * 1.45 * pcfElev);
             if (shadowInfo.x <= 1.5 && e0 > 0.90) fade = max(fade, smoothstep(0.9, 0.97, e0));
         } else {
             fade = 1.0;
@@ -344,11 +328,51 @@ float sunShadow(vec3 p, vec3 Ng, float dist) {
     float tail = fade > 0.0 ? farShadow(p, Ng) : 1.0;
     return mix(1.0, mix(s, tail, fade), shadowInfo.w);
 }
+#if SEA_SHADER
+// Fast water shadow lookup: rippling ocean waves need 4-tap PCF near piers/skis and 1-tap HW PCF farther out.
+float sunShadowWater(vec3 p, float dist) {
+    if (shadowInfo.x < 0.5) return 1.0;
+    const vec3 up = vec3(0.0, 1.0, 0.0);
+    float s = 1.0, fade = dist > 270.0 ? 1.0 : smoothstep(220.0, 265.0, dist);
+    if (dist <= 270.0) {
+        float pcfElev = mix(1.45, 0.95, smoothstep(0.18, 0.75, sunDir.y));
+        vec4 l0 = lightVP0 * vec4(p + shadowOffset(up, 1.0, shadowInfo.y), 1.0);
+        float e0 = max(abs(l0.x), abs(l0.y));
+        if (e0 < 0.96) {
+            vec3 c0 = l0.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00003);
+            s = dist < 35.0 ? tapsPoisson4(shadowMap0, c0, shadowMisc.x * 1.4 * pcfElev)
+                            : texture(shadowMap0, c0);
+            if (shadowInfo.x <= 1.5 && e0 > 0.90) fade = max(fade, smoothstep(0.9, 0.96, e0));
+        } else if (shadowInfo.x > 1.5) {
+            vec4 l1 = lightVP1 * vec4(p + shadowOffset(up, 1.0, shadowInfo.z), 1.0);
+            float e1 = max(abs(l1.x), abs(l1.y));
+            if (e1 >= 0.98) return mix(1.0, farShadow(p, up), shadowInfo.w);
+            s = texture(shadowMap1, l1.xyz * 0.5 + 0.5 - vec3(0.0, 0.0, 0.00004));
+            fade = max(fade, smoothstep(0.88, 0.98, e1));
+        } else {
+            fade = 1.0;
+        }
+    }
+    float tail = fade > 0.0 ? farShadow(p, up) : 1.0;
+    return mix(1.0, mix(s, tail, fade), shadowInfo.w);
+}
+#endif
+#endif
 #endif
 
 )" FOG_FN R"(
+#if FAR
+float fogAmount(float dist, inout vec3 mist) { return fogAmountAt(wPos, dist, false, mist); }
+#else
 float fogAmount(float dist, inout vec3 mist) { return fogAmountAt(wPos, dist, true, mist); }
+#endif
 vec3 fogColor(vec3 V) { return fogColorAt(wPos, V); }
+
+// Fast continuous azimuth in [-1.57, +4.71] without transcendental atan().
+float fastAzimuth(vec2 xz) {
+    float d = abs(xz.x) + abs(xz.y) + 1e-4;
+    return (xz.y >= 0.0 ? xz.x / d : 2.0 - xz.x / d) * 1.5707963;
+}
 
 #if !FAR
 // Project each downtown height envelope onto the reflected horizon. Lateral
@@ -358,9 +382,13 @@ vec3 reflectDistrict(vec3 sky, vec3 R, float rough, vec2 center, float radius, f
     vec2 delta = center - wPos.xz;
     float invLength = inversesqrt(max(dot(R.xz, R.xz), 1e-8));
     vec2 dir = R.xz * invLength;
-    float depth = max(dot(delta, dir), radius * 0.55);
+    float proj = dot(delta, dir);
+    float r2 = radius * radius;
+    if (proj < 0.0 && dot(delta, delta) > r2 * 1.8) return sky;
+    float depth = max(proj, radius * 0.55);
+    if (depth * fogDen > 4.5) return sky;
     vec2 offset = delta - dir * depth;
-    float weight = 1.0 - smoothstep(0.25, 1.8, dot(offset, offset) / (radius * radius));
+    float weight = 1.0 - smoothstep(0.25, 1.8, dot(offset, offset) / r2);
     float y = wPos.y + depth * R.y * invLength;
     if (weight <= 0.0 || y > height * 1.4 || y < -25.0) return sky;
     float x = dot(delta, vec2(-dir.y, dir.x)) / 38.0;
@@ -389,13 +417,30 @@ vec3 evalEnv(vec3 R, vec3 V, float rough) {
     float r2 = r * r;
     float up = max(R.y, 0.0);
     float sd = dot(R, sunDir);
+#if FAR && !SEA_SHADER
+    // Fast directional sky/horizon reflection for distant >250 m skyscraper facades (zero pow/exp/vnoise).
+    float away = golden * (1.0 - smoothstep(-0.3, 0.8, sd)) * clearK;
+    vec3 hor = mix(skyH, vec3(0.531, 0.302, 0.428), away * 0.85);
+    vec3 sky = mix(hor, skyT, clamp(up * 1.55, 0.0, 1.0));
+    if (clearK > 0.001 && sd > 0.65 && night < 0.95) {
+        float s2 = sd * sd; float s4 = s2 * s2; float s8 = s4 * s4;
+        sky += sunL * (s8 * (0.14 + 0.28 * golden)) * clearK * (1.0 - night * 0.82);
+    }
+    float gndBlend = 1.0 - smoothstep(-0.20 - 0.40 * r, 0.06 + 0.30 * r, R.y);
+    if (gndBlend > 0.001) {
+        vec3 gnd = mix(hor * 0.3, ambCol * 0.5 + vec3(0.038, 0.030, 0.024) * (1.0 - night * 0.75), clamp(-R.y * 3.0, 0.0, 1.0));
+        sky = mix(sky, gnd, gndBlend);
+    }
+    vec3 hemiIrrad = mix(skyH, skyT, 0.38) * 0.62 + ambCol * 0.42;
+    return mix(sky, hemiIrrad, r2 * 0.70);
+#else
     float away = golden * (1.0 - smoothstep(-0.3, 0.8, sd)) * clearK;
     const vec3 mauveL = vec3(0.531, 0.302, 0.428);
     vec3 hor = mix(skyH, mauveL, away * 0.85);
     vec3 sky = mix(hor, skyT, pow(clamp(up / (0.55 + 0.25 * r), 0.0, 1.0), mix(0.72, 1.0, r)));
     vec3 haze = fogCol * mix(vec3(1.0), vec3(0.76, 0.84, 1.18), away);
     sky = mix(sky, haze, exp(-up * mix(14.0, 4.5, r)) * 0.42);
-    if (clearK > 0.001 && sd > 0.0) {
+    if (clearK > 0.001 && sd > 0.0 && night < 0.95) {
         float mieBroadExp = mix(12.0, 2.5, r);
         float mieTightExp = mix(96.0, 6.0, r);
         float tightK = (1.0 - r) * (1.0 - r);
@@ -403,7 +448,8 @@ vec3 evalEnv(vec3 R, vec3 V, float rough) {
                      pow(sd, mieTightExp) * 0.42 * tightK) * clearK * (1.0 - night * 0.82);
         sky += sunL * mie;
     }
-    if (up > 0.025 && r < 0.72) {
+#if !FAR
+    if (up > 0.025 && r < 0.72 && night < 0.75) {
         vec2 cuv = R.xz / (up + 0.28) * 1.45 + time * vec2(0.005, 0.002);
         float cMask = smoothstep(0.48 - 0.14 * wet, 0.76 - 0.08 * wet, vnoise(cuv)) * smoothstep(0.025, 0.18, up);
         vec3 cTint = mix(vec3(0.90, 0.94, 0.98), vec3(1.08, 0.64, 0.36), golden);
@@ -411,18 +457,24 @@ vec3 evalEnv(vec3 R, vec3 V, float rough) {
         cTint = mix(cTint, vec3(0.015, 0.022, 0.038), smoothstep(0.5, 0.9, night));
         sky = mix(sky, cTint, cMask * (1.0 - r * 1.15) * (0.52 + 0.25 * wet));
     }
+#endif
+#if HAS_NIGHT_WET
     float lon = lightsOn();
     if (lon > 0.01) {
         float cityBand = exp(-abs(R.y) * mix(14.0, 4.5, r)) * lon;
-        float az = atan(R.z, R.x);
-        float winVar = 0.55 + 0.45 * vnoise(vec2(az * 9.0, 2.1));
-        vec3 cityC = mix(vec3(0.075, 0.042, 0.014), vec3(0.045, 0.058, 0.082), smoothstep(0.65, 0.85, vnoise(vec2(az * 16.0, 5.7))));
-        sky += cityC * winVar * cityBand * (1.15 - 0.45 * r);
+        if (cityBand > 0.004) {
+            float az = fastAzimuth(R.xz);
+            float nCity = vnoise(vec2(az * 10.0, 2.1));
+            float winVar = 0.55 + 0.45 * nCity;
+            vec3 cityC = mix(vec3(0.075, 0.042, 0.014), vec3(0.045, 0.058, 0.082), smoothstep(0.65, 0.85, nCity));
+            sky += cityC * winVar * cityBand * (1.15 - 0.45 * r);
+        }
     }
+#endif
 #if !FAR
-    if (qual >= 2 && r < 0.38 && abs(R.y) < 0.85) {
-        sky = reflectDistrict(sky, R, r, vec2(1050.0, -200.0), 420.0, 185.0);
-        sky = reflectDistrict(sky, R, r, vec2(4380.0, -60.0), 200.0, 100.0);
+    if (qual >= 2 && r < 0.16 && abs(R.y) < 0.45) {
+        if (wPos.x < 2800.0) sky = reflectDistrict(sky, R, r, vec2(1050.0, -200.0), 420.0, 185.0);
+        if (wPos.x > 1800.0) sky = reflectDistrict(sky, R, r, vec2(4380.0, -60.0), 200.0, 100.0);
     }
 #endif
     float gndBlend = 1.0 - smoothstep(-0.20 - 0.40 * r, 0.06 + 0.30 * r, R.y);
@@ -434,6 +486,7 @@ vec3 evalEnv(vec3 R, vec3 V, float rough) {
     vec3 hemiIrrad = mix(skyH, skyT, 0.38) * 0.62 + ambCol * 0.42;
     sky = mix(sky, hemiIrrad, r2 * 0.70);
     return sky;
+#endif
 }
 
 #if FAR
@@ -442,14 +495,13 @@ vec3 aerial(vec3 col, float dist, vec3 haze) {
     float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
     return mix(col, mix(vec3(l), haze, 0.6), k);
 }
-#else
+#elif HAS_NIGHT_WET
 // Shared anisotropic wet-road specular streak (used by street lamps, headlights, and taillights).
-float wetAnisoStreak(vec3 Ldir, vec3 V, vec3 Nw, vec3 sideXZ, vec3 viewXZ, float rx, float ry, float gain, float cap) {
+float wetAnisoStreak(vec3 Ldir, vec3 V, vec3 Nw, vec3 sideXZ, vec3 viewXZ, float invRx2, float invRy2, float invPiRxRyGain, float cap) {
     vec3 Hw = normalize(Ldir + V);
     float hs = dot(Hw, sideXZ), hf = dot(Hw, viewXZ), hy = max(dot(Hw, Nw), 1e-4);
-    float denom = hs * hs / (rx * rx) + hf * hf / (ry * ry) + hy * hy;
-    float anisoD = 1.0 / (PI_F * rx * ry * denom * denom + 1e-5);
-    return min(anisoD * gain, cap);
+    float denom = hs * hs * invRx2 + hf * hf * invRy2 + hy * hy;
+    return min(invPiRxRyGain / (denom * denom + 1e-5), cap);
 }
 
 void evalLamps(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, float puddle, vec3 Nw, out vec3 diffOut, out vec3 specOut) {
@@ -458,12 +510,15 @@ void evalLamps(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, float p
     const vec3 lampTintL = vec3(1.0, 0.56, 0.22);
     const float maxR2 = LAMP_REACH * LAMP_REACH;
     vec3 viewXZ = vec3(0.0), sideXZ = vec3(0.0);
-    float rx = 0.11, ry = 0.32;
+    float invRx2 = 0.0, invRy2 = 0.0, invPiRxRyGain = 0.0;
     if (wetS > 0.0) {
         viewXZ = normalize(vec3(V.x, 0.0, V.z) + vec3(1e-4, 0.0, 0.0));
         sideXZ = vec3(-viewXZ.z, 0.0, viewXZ.x);
-        rx = mix(0.11, 0.042, puddle);
-        ry = mix(0.32, 0.16, puddle);
+        float rx = mix(0.11, 0.042, puddle);
+        float ry = mix(0.32, 0.16, puddle);
+        invRx2 = 1.0 / (rx * rx);
+        invRy2 = 1.0 / (ry * ry);
+        invPiRxRyGain = 0.08 / (PI_F * rx * ry);
     }
     ivec2 bin = clamp(ivec2((p.xz - lampBMin.xz) / 16.0), ivec2(0), ivec2(23));
     uvec2 candidates = lampBins[bin.x].xy & lampBins[bin.y].zw;
@@ -486,12 +541,14 @@ void evalLamps(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, float p
         diffOut += lampTintL * (atten * ndl * (1.0 + .52 * smoothstep(.55, .98, Ldir.y)));
         // Warm spill from the illuminated pavement onto lower walls and undersides.
         diffOut += lampTintL * (atten * 0.11 * max(Ldir.y, 0.0) * max(0.0, 0.5 - 0.5 * N.y));
-        if (ndl > 0.0 && rough < 0.75) {
-            specOut += lampTintL * evalPBRSpec(N, V, Ldir, rough, F0) * atten * 0.85;
-        }
-        if (wetS > 0.0 && Ldir.y > 0.02) {
-            float streak = wetAnisoStreak(Ldir, V, Nw, sideXZ, viewXZ, rx, ry, 0.08, 12.0) * smoothstep(0.0, 0.22, Ldir.y);
-            specOut += lampTintL * streak * atten * wetS * (0.45 + 0.85 * puddle);
+        if (atten > 0.02) {
+            if (ndl > 0.0 && rough < 0.75 && wetS <= 0.0) {
+                specOut += lampTintL * evalPBRSpec(N, V, Ldir, rough, F0) * atten * 0.85;
+            }
+            if (wetS > 0.0 && Ldir.y > 0.02) {
+                float streak = wetAnisoStreak(Ldir, V, Nw, sideXZ, viewXZ, invRx2, invRy2, invPiRxRyGain, 12.0) * smoothstep(0.0, 0.22, Ldir.y);
+                specOut += lampTintL * streak * atten * wetS * (0.45 + 0.85 * puddle);
+            }
         }
     }
 }
@@ -508,12 +565,17 @@ void evalCarLights(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, flo
     const float headR2 = 26.0 * 26.0;
     const float tailR2 = 9.5 * 9.5;
     vec3 viewXZ = vec3(0.0), sideXZ = vec3(0.0);
-    float rx = 0.09, ry = 0.34;
+    float invRx2 = 0.0, invRy2 = 0.0, invPiRxRyH = 0.0, invPiRxRyT = 0.0;
     if (wetS > 0.0) {
         viewXZ = normalize(vec3(V.x, 0.0, V.z) + vec3(1e-4, 0.0, 0.0));
         sideXZ = vec3(-viewXZ.z, 0.0, viewXZ.x);
-        rx = mix(0.09, 0.038, puddle);
-        ry = mix(0.34, 0.16, puddle);
+        float rx = mix(0.09, 0.038, puddle);
+        float ry = mix(0.34, 0.16, puddle);
+        invRx2 = 1.0 / (rx * rx);
+        invRy2 = 1.0 / (ry * ry);
+        float invPiRxRy = 1.0 / (PI_F * rx * ry);
+        invPiRxRyH = 0.075 * invPiRxRy;
+        invPiRxRyT = 0.09 * invPiRxRy;
     }
     while (cmask != 0u) {
         uint bit = cmask & (0u - cmask);
@@ -534,12 +596,14 @@ void evalCarLights(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, flo
                 float ndl = max(dot(N, Ldir), 0.0);
                 float roadN = max(ndl, max(N.y, 0.0) * 0.42);
                 diffOut += headTint * (atten * roadN * 2.2);
-                if (ndl > 0.0 && rough < 0.72) {
-                    specOut += headTint * evalPBRSpec(N, V, Ldir, rough, F0) * atten * 0.95;
-                }
-                if (wetS > 0.0 && Ldir.y > -0.15) {
-                    float streak = wetAnisoStreak(Ldir, V, Nw, sideXZ, viewXZ, rx, ry, 0.075, 10.0);
-                    specOut += headTint * streak * atten * wetS * (0.55 + 0.95 * puddle);
+                if (atten > 0.02) {
+                    if (ndl > 0.0 && rough < 0.72) {
+                        specOut += headTint * evalPBRSpec(N, V, Ldir, rough, F0) * atten * 0.95;
+                    }
+                    if (wetS > 0.0 && Ldir.y > -0.15) {
+                        float streak = wetAnisoStreak(Ldir, V, Nw, sideXZ, viewXZ, invRx2, invRy2, invPiRxRyH, 10.0);
+                        specOut += headTint * streak * atten * wetS * (0.55 + 0.95 * puddle);
+                    }
                 }
             }
         }
@@ -554,8 +618,8 @@ void evalCarLights(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, flo
                 float ndl = max(dot(N, Ldir), 0.0);
                 float roadN = max(ndl, max(N.y, 0.0) * 0.45);
                 diffOut += tailTint * (atten * roadN * 1.45);
-                if (wetS > 0.0 && Ldir.y > -0.15) {
-                    float streak = wetAnisoStreak(Ldir, V, Nw, sideXZ, viewXZ, rx, ry, 0.09, 10.0);
+                if (wetS > 0.0 && Ldir.y > -0.15 && atten > 0.02) {
+                    float streak = wetAnisoStreak(Ldir, V, Nw, sideXZ, viewXZ, invRx2, invRy2, invPiRxRyT, 10.0);
                     specOut += tailTint * streak * atten * wetS * (0.55 + 0.95 * puddle);
                 }
             }
@@ -564,10 +628,9 @@ void evalCarLights(vec3 p, vec3 N, vec3 V, float rough, vec3 F0, float wetS, flo
 }
 #endif
 
-// night-lit windows: warm lamps, neutral and cool office light (linear)
+// night-lit windows: warm lamps, neutral and cool office light (pre-linearized)
 vec3 lampTint(float tone) {
-    vec3 c = tone < 0.55 ? vec3(1.0, 0.76, 0.46) : (tone < 0.8 ? vec3(0.96, 0.88, 0.74) : vec3(0.72, 0.86, 1.0));
-    return toLin(c);
+    return tone < 0.55 ? vec3(1.0, 0.5469, 0.1812) : (tone < 0.8 ? vec3(0.9140, 0.7548, 0.5157) : vec3(0.4856, 0.7176, 1.0));
 }
 
 vec3 litCell(vec2 cl, vec2 bld, float litP) {

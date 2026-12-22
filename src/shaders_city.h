@@ -95,9 +95,14 @@ void main() {
             v.xz = (1.0 - abs(v.zx)) * s;
         }
         nrm = normalize(v);
+#if FAR
+        int aDiff = int(floor(255.0 - vCol.a * 255.0 + 0.5));
+        isGiven = (aDiff - (aDiff / int(MAT_STRIDE)) * int(MAT_STRIDE)) >= 2;
+#else
         float hRaw = texelFetch(hBuf, gl_VertexID).r;
         isGiven = (hRaw > 0.998);
         hGnd = isGiven ? 100.0 : hRaw * (255.0 / 40.0);
+#endif
     } else {
         vCol = vertexColor;
     }
@@ -133,9 +138,9 @@ void main() {
     vec3 V = -vRel / max(dist, 1e-3);
     const vec3 up = vec3(0.0, 1.0, 0.0);
 #if FAR
-    float sh = mix(1.0, farShadow(wPos, up), shadowInfo.w);
+    float sh = dist < 2250.0 ? mix(1.0, farShadow(wPos, up), shadowInfo.w) : 1.0;
 #else
-    float sh = sunShadow(wPos, up, dist);
+    float sh = sunShadowWater(wPos, dist);
 #endif
     finalColor = evalWater(MAT_SEA, vec3(0.0), V, dist, sh, sunLin(), ambLin());
 }
@@ -233,20 +238,35 @@ void main() {
 #if !FAR
     float near = clamp(1.0 - dist / 260.0, 0.0, 1.0);
     float puddleCap = (m == MAT_GROUND) ? 0.25 : 0.45;
+    float gndNoise = 0.5;
 #endif
     bool isWater = (m == MAT_WATER || m == MAT_SEA);
     float sh = 1.0;
+    vec3 col;
+
+    // Bay seabed deeper than 3.5 m is strongly attenuated by Beer-Lambert absorption under the bay water pass;
+    // skip groundDetail, sun shadows, caustics, specular, and night lights (shares the single fog tail below).
+    if (m == MAT_GROUND && wPos.y < -3.5) {
+        float depth = -wPos.y;
+        vec3 lit = ambL * 1.15 + sunL * 0.35;
+        vec3 deepLit = vec3(0.012, 0.048, 0.056) * lit;
+        col = mix(deepLit, base * lit * 0.65, exp(-depth * vec3(0.42, 0.16, 0.10)));
+    } else {
 
     // ---------------------------------------------------------------- materials
     if (m == MAT_GROUND) {
-        float n = vnoise(wPos.xz * 0.8) * 0.5 + vnoise(wPos.xz * 0.11) * 0.5;
-        vec2 ls = srgbLumSat(srgbBase);
 #if FAR
+        float n = dist < 500.0 ? (vnoise(wPos.xz * 0.8) * 0.5 + vnoise(wPos.xz * 0.11) * 0.5)
+                               : (0.25 + vnoise(wPos.xz * 0.11) * 0.5);
+        vec2 ls = srgbLumSat(srgbBase);
         bool asph = isAsphaltColor(ls, 0.06);
         base = (asph ? liftAsphalt(base) : base) * mix(1.0, 0.78 + 0.44 * n, 0.35);
         rough = asph ? 0.52 : 0.84;
 #else
-        float gk = 1.0 - smoothstep(170.0, 250.0, dist);
+        float n = vnoise(wPos.xz * 0.8) * 0.5 + vnoise(wPos.xz * 0.11) * 0.5;
+        gndNoise = n;
+        vec2 ls = srgbLumSat(srgbBase);
+        float gk = wPos.y < -0.5 ? 0.0 : (1.0 - smoothstep(105.0, 155.0, dist));
         bool asph = isAsphaltColor(ls, 0.09);
         if (gk > 0.0) {
             vec3 Nd = N;
@@ -271,12 +291,14 @@ void main() {
     } else if (m == MAT_OFFICE || m == MAT_HOUSE || m == MAT_GLASS || (m >= MAT_HOUSE1 && m <= MAT_HOUSE3)) {
         evalFacade(m, srgbBase, Ng, V, N, base, rough, metallic, envAmt, F0, emis, emisBloom);
     } else if (isWater) {
+#if HAS_SHADOWS
 #if FAR
-        sh = mix(1.0, farShadow(wPos, vec3(0.0, 1.0, 0.0)), shadowInfo.w);
+        if (dist < 2250.0) sh = mix(1.0, farShadow(wPos, vec3(0.0, 1.0, 0.0)), shadowInfo.w);
 #else
         sh = sunShadow(wPos, vec3(0.0, 1.0, 0.0), dist);
 #endif
-        finalColor = evalWater(m, base, V, dist, sh, sunL, ambL);
+#endif
+        finalColor = evalPondWater(base, V, dist, sh, sunL, ambL);
         return;
     } else if (m == MAT_EMISSIVE) {
 #if SIGN
@@ -320,7 +342,7 @@ void main() {
 
     F0 = mix(F0, base, metallic);
 
-#if !FAR
+#if !FAR && HAS_NIGHT_WET
     float wetS = 0.0, reflK = 0.0, puddle = 0.0;
     vec3 Nw = N;
     if (wet > 0.0 && Ng.y > 0.55 && m != MAT_INTERIOR && m != MAT_EMISSIVE && m != MAT_FOLIAGE) {
@@ -329,19 +351,31 @@ void main() {
             rough = mix(rough, mix(0.62, 0.42, puddleCap * 5.0), wet * 0.65);
         } else {
             float pScale = (m == MAT_GROUND) ? puddleCap : 0.45;
-            vec2 pw1 = wPos.xz * 0.22;
-            vec2 pw2 = mat2(0.80, -0.60, 0.60, 0.80) * wPos.xz * 0.62 + vec2(3.7, 9.1);
-            vec2 pw3 = mat2(0.54, 0.84, -0.84, 0.54) * wPos.xz * 1.45 + vec2(14.3, 2.9);
-            float pNoise = vnoise(pw1) * 0.62 + vnoise(pw2) * 0.26 + vnoise(pw3) * 0.12;
-            puddle = smoothstep(0.54, 0.72, pNoise) * pScale;
+            float fwP = fwidth(wPos.x) + fwidth(wPos.z);
+            if (dist < 110.0) {
+                float pNoise;
+                if (m == MAT_GROUND) {
+                    pNoise = vnoise(wPos.xz * 0.22) * 0.68 + gndNoise * 0.32;
+                } else {
+                    vec2 pw1 = wPos.xz * 0.22;
+                    vec2 pw2 = mat2(0.80, -0.60, 0.60, 0.80) * wPos.xz * 0.62 + vec2(3.7, 9.1);
+                    pNoise = vnoise(pw1) * 0.68 + vnoise(pw2) * 0.32;
+                }
+                puddle = smoothstep(0.54, 0.72, pNoise) * pScale;
+            } else {
+                puddle = 0.35 * pScale;
+            }
             wetS = wet * (m == MAT_GROUND ? (0.75 * pScale + 0.25 * puddle) : 0.45);
             reflK = wet * (m == MAT_GROUND ? (0.24 * pScale + 0.62 * puddle) : 0.22);
             base *= 1.0 - 0.48 * wetS;
             rough = mix(rough, mix(0.24, 0.055, puddle), wetS);
-            float fwP = fwidth(wPos.x) + fwidth(wPos.z);
-            float rVis = clamp(1.0 - fwP * 2.5, 0.0, 1.0);
-            vec2 rip = rVis > 0.0 ? rainRipples(wPos.xz, time) * 0.14 * rVis * (0.35 + 0.65 * puddle) : vec2(0);
-            Nw = normalize(vec3(-rip.x, 1.0, -rip.y));
+            if (m == MAT_GROUND) {
+                float rVis = clamp(1.0 - fwP * 5.0, 0.0, 1.0);
+                vec2 rip = rVis > 0.0 ? rainRipples(wPos.xz, time, rVis) * 0.14 * rVis * (0.35 + 0.65 * puddle) : vec2(0);
+                Nw = normalize(vec3(-rip.x, 1.0, -rip.y));
+            } else {
+                Nw = vec3(0.0, 1.0, 0.0);
+            }
         }
     }
 #else
@@ -352,13 +386,15 @@ void main() {
     // Deferred shadow lookup: skip 8-tap PCF on back-facing dry pixels (saves ~40% of shadow taps).
     float nl = dot(N, sunDir);
     float diff = (m == MAT_FOLIAGE) ? max(nl * 0.68 + 0.32, 0.0) : max(nl, 0.0) * smoothstep(0.0, 0.08, nl);
-    if (m != MAT_INTERIOR && (nl > 0.0 || wetS > 0.0 || m == MAT_FOLIAGE)) {
+#if HAS_SHADOWS
+    if (m != MAT_INTERIOR && (nl > 0.0 || wetS > 0.0 || m == MAT_FOLIAGE) && !(m == MAT_GROUND && wPos.y < -1.5)) {
 #if FAR
-        sh = mix(1.0, farShadow(wPos, Ng), shadowInfo.w);
+        if (dist < 2250.0) sh = mix(1.0, farShadow(wPos, Ng), shadowInfo.w);
 #else
         sh = sunShadow(wPos, Ng, dist);
 #endif
     }
+#endif
     if (diff <= 0.0 && wetS <= 0.0 && m != MAT_FOLIAGE) sh = 1.0;
     float hemi = useVN == 1 ? 0.58 + 0.42 * N.y : 0.68 + 0.32 * N.y;
     vec3 skyZen = mix(ambL, skyTop * 0.50 + ambL * 0.62, 0.42 * clearK);
@@ -370,16 +406,19 @@ void main() {
     sh = mix(1.0, sh, (1.0 - 0.7 * smoothstep(120.0, 2200.0, dist)) * (1.0 - 0.3 * lowSun * smoothstep(100.0, 1400.0, dist)));
     vec3 fill = vec3(0.62, 0.82, 1.25) * dot(ambL, vec3(0.333)) * (0.16 + 0.22 * lowSun);
     vec3 light = hemiAmb * ao * 1.04 + (sunL * sh + fill * (1.0 - sh)) * diff * (0.62 + 0.38 * ao);
-    light += fill * (0.14 * lowSun) * (0.55 + 0.45 * N.y) * ao;
-    vec2 sunXZ = normalize(sunDir.xz + vec2(1e-4));
-    light += sunL * (0.095 * lowSun) * (0.5 + 0.5 * dot(N.xz, sunXZ)) * ao;
+    if (lowSun > 0.001) {
+        vec2 sunXZ = normalize(sunDir.xz + vec2(1e-4));
+        light += fill * (0.14 * lowSun) * (0.55 + 0.45 * N.y) * ao;
+        light += sunL * (0.095 * lowSun) * (0.5 + 0.5 * dot(N.xz, sunXZ)) * ao;
+    }
 #if !FAR
     // A low, broad bounce lobe opposite the sun. Use the baked height above
     // grade only for walls, since instanced meshes use a sentinel there.
-    if (qual >= 1 && !given && useVN == 1) {
+    if (qual >= 1 && !given && useVN == 1 && abs(Ng.y) < 0.85 && vNH.w < 6.0) {
         float lowWall = (1.0 - abs(Ng.y)) * (1.0 - smoothstep(0.0, 6.0, vNH.w));
         if (m == MAT_OFFICE || m == MAT_HOUSE || (m >= MAT_HOUSE1 && m <= MAT_HOUSE3))
             base *= 1.0 - vec3(.15, .18, .21) * lowWall * lowWall * near;
+        vec2 sunXZ = normalize(sunDir.xz + vec2(1e-4));
         float bounce = lowWall * (0.5 - 0.5 * dot(N.xz, sunXZ)) * near * ao;
         light += sunL * vec3(0.13, 0.098, 0.070) * bounce * clearK * (1.0 - night);
     }
@@ -390,17 +429,18 @@ void main() {
         light = mix(dayIn, vec3(0.95, 0.68, 0.36) * (0.86 + 0.14 * hemi), lightsOn());
     }
 
-#if !FAR
+#if !FAR && HAS_NIGHT_WET
     vec3 Nspec = wetS > 0.0 ? normalize(mix(N, Nw, puddle * 0.85 + 0.15)) : N;
     vec3 lampSpec = vec3(0.0);
-    if (lampN > 0 && m != MAT_EMISSIVE && m != MAT_INTERIOR &&
+    bool wantNightLit = m != MAT_EMISSIVE && m != MAT_INTERIOR && !(m == MAT_ROOF && Ng.y > 0.6);
+    if (lampN > 0 && wantNightLit &&
         all(greaterThanEqual(wPos, lampBMin)) && all(lessThanEqual(wPos, lampBMax))) {
         vec3 lDiff, lSpec;
         evalLamps(wPos, Nspec, V, rough, F0, wetS, puddle, Nw, lDiff, lSpec);
         light += lDiff * (0.6 + 0.4 * ao);
         lampSpec += lSpec;
     }
-    if (carLightN > 0 && m != MAT_EMISSIVE && m != MAT_INTERIOR &&
+    if (carLightN > 0 && wantNightLit &&
         all(greaterThanEqual(wPos, carLightMin)) && all(lessThanEqual(wPos, carLightMax))) {
         vec3 cDiff, cSpec;
         evalCarLights(wPos, Nspec, V, rough, F0, wetS, puddle, Nw, cDiff, cSpec);
@@ -411,7 +451,7 @@ void main() {
     vec3 Nspec = N;
 #endif
 
-    vec3 col = base * (1.0 - metallic * 0.82) * light;
+    col = base * (1.0 - metallic * 0.82) * light;
 
     if (m == MAT_FOLIAGE) {
         float bl = max(dot(-V, sunDir), 0.0);
@@ -420,13 +460,13 @@ void main() {
     }
 
     vec3 sunSpec = vec3(0.0);
-    if (m != MAT_INTERIOR && sh > 0.001 && (nl > 0.0 || wetS > 0.0)) {
+    if (m != MAT_INTERIOR && sh > 0.001 && (nl > 0.0 || wetS > 0.0) && dot(sunL, vec3(1.0)) > 0.015) {
         float specScale = sh * (1.0 - wet * 0.55);
         sunSpec = sunL * evalPBRSpec(Nspec, V, sunDir, rough, F0) * specScale;
         if (clearcoat > 0.0)
             sunSpec += sunL * evalPBRSpec(N, V, sunDir, 0.14, vec3(0.04)) * clearcoat * 1.15 * specScale;
     }
-#if !FAR
+#if !FAR && HAS_NIGHT_WET
     vec3 totalSpec = sunSpec + lampSpec;
 #else
     vec3 totalSpec = sunSpec;
@@ -442,22 +482,44 @@ void main() {
     envWet = wetS;
     envAo = 0.58 + 0.42 * ao;
 #endif
+#if !FAR
     if (rough < envCutoff || envAmt > 0.02 || metallic > 0.02 || clearcoat > 0.0 || envWet > 0.0) {
-        vec3 Nr = N;
-        float envR = clearcoat > 0.0 ? 0.10 : rough;
-#if !FAR
-        if (wetS > 0.0) { Nr = Nw; envR = mix(0.20, 0.04, puddle); }
+#else
+    if (envAmt > 0.25 || metallic > 0.02 || clearcoat > 0.0) {
 #endif
-        vec3 R = reflect(-V, Nr);
-        vec3 env = evalEnv(R, V, envR) * envAo;
-        float ndv = max(dot(Nr, V), 0.0);
-#if !FAR
+#if !FAR && HAS_NIGHT_WET
         if (wetS > 0.0) {
-            float om = 1.0 - ndv; float om2 = om * om;
+            float ndvW = max(dot(Nw, V), 0.0);
+            float om = 1.0 - ndvW; float om2 = om * om;
             float fresW = 0.04 + 0.96 * (om2 * om2 * om);
-            col = mix(col, env * (0.70 + 0.30 * sh), clamp(fresW * reflK, 0.0, 0.82));
-        } else
-#endif
+            float reflBlend = clamp(fresW * reflK, 0.0, 0.82);
+            if (reflBlend > 0.025) {
+                vec3 R = reflect(-V, Nw);
+                vec3 env = evalEnv(R, V, mix(0.20, 0.04, puddle)) * envAo;
+                col = mix(col, env * (0.70 + 0.30 * sh), reflBlend);
+            }
+        } else {
+            float envR = clearcoat > 0.0 ? 0.10 : rough;
+            vec3 R = reflect(-V, N);
+            vec3 env = evalEnv(R, V, envR) * envAo;
+            float ndv = max(dot(N, V), 0.0);
+            if (clearcoat > 0.0) {
+                vec3 baseEnv = env * F_SchlickRough(ndv, F0, rough) * 0.55;
+                vec3 ccF = F_Schlick(ndv, vec3(0.04));
+                col = col * (1.0 - ccF * 0.45) + baseEnv + env * ccF * 1.05;
+            } else {
+                vec3 Fenv = F_SchlickRough(ndv, F0, rough);
+                float dGain = envAmt > 0.5 ? envAmt : (1.0 - smoothstep(0.05, envCutoff, rough)) * 0.72;
+                vec3 dielectricRefl = mix(col, env, clamp(Fenv.r * dGain, 0.0, 0.92));
+                vec3 metalRefl = col + env * Fenv * max(metallic * 0.88, envAmt);
+                col = mix(dielectricRefl, metalRefl, metallic);
+            }
+        }
+#else
+        float envR = clearcoat > 0.0 ? 0.10 : rough;
+        vec3 R = reflect(-V, N);
+        vec3 env = evalEnv(R, V, envR) * envAo;
+        float ndv = max(dot(N, V), 0.0);
         if (clearcoat > 0.0) {
             vec3 baseEnv = env * F_SchlickRough(ndv, F0, rough) * 0.55;
             vec3 ccF = F_Schlick(ndv, vec3(0.04));
@@ -469,18 +531,16 @@ void main() {
             vec3 metalRefl = col + env * Fenv * max(metallic * 0.88, envAmt);
             col = mix(dielectricRefl, metalRefl, metallic);
         }
+#endif
     }
 
-    vec3 fogC = fogColor(V);
-#if FAR
-    col = aerial(col, dist, fogC);
-#endif
     col += emis;
     bloom += clamp(dot(emis, vec3(0.33)) * emisBloom, 0.0, emisBloom);
 
     // Bay floor seen through shallow water: caustics, wash foam, and Beer-Lambert absorption
     if (m == MAT_GROUND && wPos.y < 0.35) {
         float depth = max(-wPos.y, 0.0);
+#if !FAR
         vec2 p = wPos.xz;
         if (depth > 0.05 && depth < 12.0 && dist < 700.0) {
             float fade = 1.0 - dist / 700.0;
@@ -498,10 +558,16 @@ void main() {
             if (wPos.y > surge && wPos.y < surge + 0.35) col *= 0.72;
             col = mix(col, vec3(0.84, 0.90, 0.90) * light, foam * 0.8);
         }
+#endif
         vec3 deepLit = vec3(0.012, 0.048, 0.056) * (ambL * 1.2 + sunL * 0.3);
         col = mix(deepLit, col, exp(-depth * vec3(0.42, 0.16, 0.10)));
     }
+    } // end non-deep-seabed
 
+    vec3 fogC = fogColor(V);
+#if FAR
+    col = aerial(col, dist, fogC);
+#endif
     float f = fogAmount(dist, fogC);
     if (dot(emis, emis) > 0.0025) f *= 0.75;
     col = mix(col, fogC, f);

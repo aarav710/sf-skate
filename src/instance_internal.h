@@ -44,6 +44,7 @@ struct PrefabTable {
     std::vector<Prefab> prefabs;
     int kindOff[SP_COUNT]{};
     int kindCnt[SP_COUNT]{};
+    int kindFarLod[SP_COUNT]{};
     int farBlobPrefab = -1;
     int palmFarShadowPrefab = -1;
 };

@@ -454,6 +454,8 @@ void bakeChunk(const World& w, MeshBuilder& mb, std::vector<Baked>& outs, BakeSc
             memcpy(v.b.c, q.c, 4);
             if (q.n[3] == NRM_EXPLICIT) {
                 v.h = U8_EXPLICIT_SENTINEL;
+                // Tag the unused low sub-stride bits of material alpha so cityFar skips hBuf texelFetch completely.
+                if (v.b.c[3] >= 2) v.b.c[3] = (unsigned char)(v.b.c[3] - 2);
             } else {
                 float hg = std::clamp(q.y - q.gy, 0.f, H_MAX);
                 v.h = (uint8_t)std::clamp((int)lroundf(hg * 40.f), 0, 254);

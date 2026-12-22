@@ -345,7 +345,11 @@ static uint8_t shopKindToCat(ShopKind shopKind) {
 struct ShopBayCtx {
     World& w;
     MeshBuilder& m;
+    MeshBuilder& mDet;
+    MeshBuilder& mNoSh;
     const Facade& F;
+    const Facade& FD;
+    const Facade& FN;
     const ShopfrontSpec& spec;
     ShopDistrict dist;
     RNG& sr;
@@ -370,39 +374,39 @@ static void emitShopDoorAndWindows(ShopBayCtx& c) {
     auto emitWindow = [&](float wa, float wb) {
         if (wb - wa < 0.9f) return;
         if (wb - wa > c.mainWb - c.mainWa) { c.mainWa = wa; c.mainWb = wb; }
-        c.F.frontBox(wa - 0.04f, wb + 0.04f, c.yLow, c.y0 + 0.62f, 0, 0.15f, scaleC(c.acc, 0.68f));
-        c.F.frontBox(wa - 0.05f, wb + 0.05f, c.y0 + 0.62f, c.y0 + 0.70f, 0, 0.19f, c.stone);
-        c.F.panel(wa, wb, c.y0 + 0.70f, c.y0 + 2.50f, 0.055f, c.glassCol);
-        c.F.frontBox(wa, wb, c.y0 + 2.50f, c.y0 + 2.58f, 0, 0.13f, c.frameCol);
-        c.F.panel(wa, wb, c.y0 + 2.58f, c.y0 + 3.04f, 0.055f, c.glassCol);
-        c.F.frontBox(wa, wb, c.y0 + 3.04f, c.y0 + 3.14f, 0, 0.14f, c.frameCol);
+        c.FN.frontBox(wa - 0.04f, wb + 0.04f, c.yLow, c.y0 + 0.62f, 0, 0.15f, scaleC(c.acc, 0.68f));
+        c.FN.frontBox(wa - 0.05f, wb + 0.05f, c.y0 + 0.62f, c.y0 + 0.70f, 0, 0.19f, c.stone);
+        c.FN.panel(wa, wb, c.y0 + 0.70f, c.y0 + 2.50f, 0.055f, c.glassCol);
+        c.FN.frontBox(wa, wb, c.y0 + 2.50f, c.y0 + 2.58f, 0, 0.13f, c.frameCol);
+        c.FN.panel(wa, wb, c.y0 + 2.58f, c.y0 + 3.04f, 0.055f, c.glassCol);
+        c.FN.frontBox(wa, wb, c.y0 + 3.04f, c.y0 + 3.14f, 0, 0.14f, c.frameCol);
         for (float u = wa + 1.35f; u < wb - 0.55f; u += 1.35f)
-            c.F.frontBox(u, u + 0.065f, c.y0 + 0.70f, c.y0 + 3.04f, 0, 0.115f, c.frameCol, false);
+            c.FN.frontBox(u, u + 0.065f, c.y0 + 0.70f, c.y0 + 3.04f, 0, 0.115f, c.frameCol, false);
     };
     emitWindow(c.a + 0.48f, c.du0 - 0.14f);
     emitWindow(c.du1 + 0.14f, c.b - c.rightInset - 0.08f);
 
     if (c.isOpenBay) {
-        c.F.frontBox(c.du0 - 0.16f, c.du0, c.y0, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
-        c.F.frontBox(c.du1, c.du1 + 0.16f, c.y0, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
-        c.F.frontBox(c.du0 - 0.16f, c.du1 + 0.16f, c.y0 + OPEN_H, c.y0 + OPEN_H + 0.10f, 0, 0.19f, c.frameCol);
-        c.F.panel(c.du0, c.du1, c.y0 + OPEN_H + 0.10f, c.y0 + 3.04f, 0.07f, c.glassCol);
-        c.F.frontBox(c.du0 - 0.16f, c.du1 + 0.16f, c.y0 + 3.04f, c.y0 + 3.14f, 0, 0.19f, c.frameCol);
+        c.FN.frontBox(c.du0 - 0.16f, c.du0, c.y0, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
+        c.FN.frontBox(c.du1, c.du1 + 0.16f, c.y0, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
+        c.FN.frontBox(c.du0 - 0.16f, c.du1 + 0.16f, c.y0 + OPEN_H, c.y0 + OPEN_H + 0.10f, 0, 0.19f, c.frameCol);
+        c.FN.panel(c.du0, c.du1, c.y0 + OPEN_H + 0.10f, c.y0 + 3.04f, 0.07f, c.glassCol);
+        c.FN.frontBox(c.du0 - 0.16f, c.du1 + 0.16f, c.y0 + 3.04f, c.y0 + 3.14f, 0, 0.19f, c.frameCol);
     } else {
-        c.F.frontBox(c.du0, c.du0 + 0.12f, c.y0, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
-        c.F.frontBox(c.du1 - 0.12f, c.du1, c.y0, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
-        c.F.frontBox(c.du0, c.du1, c.y0 + 2.46f, c.y0 + 2.56f, 0, 0.19f, c.frameCol);
-        c.F.frontBox(c.du0, c.du1, c.y0 + 3.02f, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
-        c.F.panel(c.du0 + 0.12f, c.du1 - 0.12f, c.y0 + 2.56f, c.y0 + 3.02f, 0.075f, c.glassCol);
+        c.FN.frontBox(c.du0, c.du0 + 0.12f, c.y0, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
+        c.FN.frontBox(c.du1 - 0.12f, c.du1, c.y0, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
+        c.FN.frontBox(c.du0, c.du1, c.y0 + 2.46f, c.y0 + 2.56f, 0, 0.19f, c.frameCol);
+        c.FN.frontBox(c.du0, c.du1, c.y0 + 3.02f, c.y0 + 3.12f, 0, 0.19f, c.frameCol);
+        c.FN.panel(c.du0 + 0.12f, c.du1 - 0.12f, c.y0 + 2.56f, c.y0 + 3.02f, 0.075f, c.glassCol);
         if (!c.spec.hasFixedFloorY && c.gHi - c.gLo > 0.2f)
-            c.F.frontBox(c.du0 - 0.08f, c.du1 + 0.08f, c.yLow, c.y0, 0, 0.32f, c.stone);
+            c.FD.frontBox(c.du0 - 0.08f, c.du1 + 0.08f, c.yLow, c.y0, 0, 0.32f, c.stone);
         Color leafWood = c.isBank ? col(38, 40, 46) : scaleC(c.acc, 0.55f);
-        c.F.panel(c.du0 + 0.12f, c.du1 - 0.12f, c.y0, c.y0 + 2.46f, 0.06f, leafWood);
-        c.F.frontBox(c.du0 + 0.16f, c.du1 - 0.16f, c.y0 + 0.02f, c.y0 + 0.34f, 0.06f, 0.105f, c.metalCol);
-        c.F.panel(c.du0 + 0.20f, c.du1 - 0.20f, c.y0 + 0.42f, c.y0 + 2.34f, 0.085f, c.glassCol);
-        c.F.frontBox(c.du0 + 0.22f, c.du1 - 0.22f, c.y0 + 1.02f, c.y0 + 1.08f, 0.09f, 0.155f, c.metalCol);
-        c.F.frontBox(c.du0 + 0.22f, c.du0 + 0.27f, c.y0 + 0.99f, c.y0 + 1.11f, 0.085f, 0.155f, c.metalCol);
-        c.F.frontBox(c.du1 - 0.27f, c.du1 - 0.22f, c.y0 + 0.99f, c.y0 + 1.11f, 0.085f, 0.155f, c.metalCol);
+        c.FN.panel(c.du0 + 0.12f, c.du1 - 0.12f, c.y0, c.y0 + 2.46f, 0.06f, leafWood);
+        c.FN.frontBox(c.du0 + 0.16f, c.du1 - 0.16f, c.y0 + 0.02f, c.y0 + 0.34f, 0.06f, 0.105f, c.metalCol);
+        c.FN.panel(c.du0 + 0.20f, c.du1 - 0.20f, c.y0 + 0.42f, c.y0 + 2.34f, 0.085f, c.glassCol);
+        c.FN.frontBox(c.du0 + 0.22f, c.du1 - 0.22f, c.y0 + 1.02f, c.y0 + 1.08f, 0.09f, 0.155f, c.metalCol);
+        c.FN.frontBox(c.du0 + 0.22f, c.du0 + 0.27f, c.y0 + 0.99f, c.y0 + 1.11f, 0.085f, 0.155f, c.metalCol);
+        c.FN.frontBox(c.du1 - 0.27f, c.du1 - 0.22f, c.y0 + 0.99f, c.y0 + 1.11f, 0.085f, 0.155f, c.metalCol);
     }
 }
 
@@ -411,8 +415,8 @@ static void emitShopAwningAndSigns(ShopBayCtx& c) {
     if (c.y0 + 4.14f <= c.spec.maxTopY + 0.05f) {
         c.F.frontBox(sb0, sb1, c.y0 + 3.20f, c.y0 + 4.14f, 0, 0.28f, c.acc);
         Color mold = (c.dist == SD_CHINATOWN || c.entry.style == SIGN_SERIF) ? c.goldTrim : c.dark;
-        c.F.frontBox(sb0, sb1, c.y0 + 4.12f, c.y0 + 4.19f, 0, 0.33f, mold);
-        c.F.frontBox(sb0, sb1, c.y0 + 3.15f, c.y0 + 3.21f, 0, 0.32f, mold);
+        c.FN.frontBox(sb0, sb1, c.y0 + 4.12f, c.y0 + 4.19f, 0, 0.33f, mold);
+        c.FN.frontBox(sb0, sb1, c.y0 + 3.15f, c.y0 + 3.21f, 0, 0.32f, mold);
         Color lc = c.let; lc.a = M_EMISSIVE;
         facadeText(c.w, c.F, c.entry.name, (sb0 + sb1) * 0.5f, c.y0 + 3.38f, 0.31f, 0.58f, sb1 - sb0 - 0.85f, lc, c.entry.style);
     }
@@ -437,30 +441,30 @@ static void emitShopAwningAndSigns(ShopBayCtx& c) {
         float hem = (fabric & 8) ? .29f : .19f;
         int ns = std::max(2, (int)((ub1 - ua0) / width));
         float sw = (ub1 - ua0) / ns;
-        signed char was = c.m.smooth;
-        if (c.m.smooth == SMOOTH_CRISP) c.m.smooth = SMOOTH_FLAT;
+        signed char was = c.mDet.smooth;
+        if (c.mDet.smooth == SMOOTH_CRISP) c.mDet.smooth = SMOOTH_FLAT;
         for (int k = 0; k < ns; k++) {
             float ua = ua0 + k * sw, ub = ua + sw;
             Color sc = !solid && (k & 1) ? c2 : c1;
-            c.m.quad(c.F.P(ua, yT, oT), c.F.P(ub, yT, oT), c.F.P(ub, c.yB, oB), c.F.P(ua, c.yB, oB), sc);
-            c.F.frontBox(ua, ub, c.yB - hem, c.yB, oB - 0.045f, oB, scaleC(sc, solid ? .76f : .91f), false);
+            c.mDet.quad(c.FD.P(ua, yT, oT), c.FD.P(ub, yT, oT), c.FD.P(ub, c.yB, oB), c.FD.P(ua, c.yB, oB), sc);
+            c.FD.frontBox(ua, ub, c.yB - hem, c.yB, oB - 0.045f, oB, scaleC(sc, solid ? .76f : .91f), false);
         }
-        c.m.quad(c.F.P(ua0, c.yB, oB - 0.04f), c.F.P(ub1, c.yB, oB - 0.04f),
-                 c.F.P(ub1, yT - 0.03f, oT), c.F.P(ua0, yT - 0.03f, oT), scaleC(c1, 0.52f));
+        c.mDet.quad(c.FD.P(ua0, c.yB, oB - 0.04f), c.FD.P(ub1, c.yB, oB - 0.04f),
+                    c.FD.P(ub1, yT - 0.03f, oT), c.FD.P(ua0, yT - 0.03f, oT), scaleC(c1, 0.52f));
         Color gus = scaleC(c1, 0.82f);
-        c.m.tri(c.F.P(ua0, yT, oT), c.F.P(ua0, c.yB, oB), c.F.P(ua0, c.yB, oT), gus);
-        c.m.tri(c.F.P(ub1, yT, oT), c.F.P(ub1, c.yB, oT), c.F.P(ub1, c.yB, oB), gus);
-        c.m.smooth = was;
+        c.mDet.tri(c.FD.P(ua0, yT, oT), c.FD.P(ua0, c.yB, oB), c.FD.P(ua0, c.yB, oT), gus);
+        c.mDet.tri(c.FD.P(ub1, yT, oT), c.FD.P(ub1, c.yB, oT), c.FD.P(ub1, c.yB, oB), gus);
+        c.mDet.smooth = was;
         Color rodC = col(46, 48, 54, M_METAL);
-        c.m.beam(c.F.P(ua0 + 0.04f, c.yB - 0.46f, 0.08f), c.F.P(ua0 + 0.04f, c.yB - 0.03f, oB - 0.14f), 0.032f, 0.032f, rodC);
-        c.m.beam(c.F.P(ub1 - 0.04f, c.yB - 0.46f, 0.08f), c.F.P(ub1 - 0.04f, c.yB - 0.03f, oB - 0.14f), 0.032f, 0.032f, rodC);
+        c.mDet.beam(c.FD.P(ua0 + 0.04f, c.yB - 0.46f, 0.08f), c.FD.P(ua0 + 0.04f, c.yB - 0.03f, oB - 0.14f), 0.032f, 0.032f, rodC);
+        c.mDet.beam(c.FD.P(ub1 - 0.04f, c.yB - 0.46f, 0.08f), c.FD.P(ub1 - 0.04f, c.yB - 0.03f, oB - 0.14f), 0.032f, 0.032f, rodC);
     }
     if (c.sr.chance(c.dist == SD_CHINATOWN ? 0.50f : 0.36f)) {
         float uBlade = c.a + 0.20f;
         Color rodC = col(40, 42, 48, M_METAL);
-        c.m.beam(c.F.P(uBlade, c.y0 + 3.68f, 0.18f), c.F.P(uBlade, c.y0 + 3.68f, 1.24f), 0.035f, 0.035f, rodC);
-        c.m.beam(c.F.P(uBlade, c.y0 + 2.94f, 0.18f), c.F.P(uBlade, c.y0 + 2.94f, 1.24f), 0.035f, 0.035f, rodC);
-        c.F.box(uBlade - 0.05f, uBlade + 0.05f, c.y0 + 2.96f, c.y0 + 3.66f, 0.40f, 1.22f, c.acc);
+        c.mDet.beam(c.FD.P(uBlade, c.y0 + 3.68f, 0.18f), c.FD.P(uBlade, c.y0 + 3.68f, 1.24f), 0.035f, 0.035f, rodC);
+        c.mDet.beam(c.FD.P(uBlade, c.y0 + 2.94f, 0.18f), c.FD.P(uBlade, c.y0 + 2.94f, 1.24f), 0.035f, 0.035f, rodC);
+        c.FD.box(uBlade - 0.05f, uBlade + 0.05f, c.y0 + 2.96f, c.y0 + 3.66f, 0.40f, 1.22f, c.acc);
         Color bc = c.let; bc.a = M_EMISSIVE;
         bladeText(c.w, c.F, c.entry.blade, uBlade, 0.05f, c.y0 + 3.31f, 0.81f, 0.72f, 0.32f, bc, c.entry.style);
     }
@@ -487,7 +491,7 @@ static void emitShopOutdoorProps(ShopBayCtx& c) {
             float lu = lerpf(c.a + 1.2f, c.b - 1.2f, nl == 1 ? 0.5f : (k == 0 ? 0.22f : 0.78f));
             float lo = c.hasAwning ? (c.awnProj - 0.18f) : 1.12f;
             float ly = c.hasAwning ? (c.yB - 0.02f) : (c.y0 + 3.02f);
-            if (!c.hasAwning) c.m.beam(c.F.P(lu, ly, 0.08f), c.F.P(lu, ly, lo + 0.06f), 0.03f, 0.03f, col(42, 40, 44, M_METAL));
+            if (!c.hasAwning) c.mDet.beam(c.FD.P(lu, ly, 0.08f), c.FD.P(lu, ly, lo + 0.06f), 0.03f, 0.03f, col(42, 40, 44, M_METAL));
             Vector3 lp = c.F.P(lu, ly, lo);
             Color lTint = ((c.bayIdx + k) & 1) ? col(244, 126, 32) : col(238, 44, 26);
             c.w.addStaticProp({inst::SP_LANTERN, (uint8_t)((c.bayIdx + k) & 1), 0, lp.x, lp.y, lp.z, 0.f, 0.f, 1.f, lTint});
@@ -550,7 +554,11 @@ void addShopfront(World& w, MeshBuilder& m, const ShopfrontSpec& spec) {
     const float x0 = spec.x0, z0 = spec.z0, x1 = spec.x1, z1 = spec.z1;
     const int facing = spec.facing;
     ShopDistrict dist = spec.dist;
+    MeshBuilder& mDet = spec.detailM ? *spec.detailM : m;
+    MeshBuilder& mNoSh = spec.noShadowM ? *spec.noShadowM : m;
     Facade F{m, x0, z0, x1, z1, facing};
+    Facade FD{mDet, x0, z0, x1, z1, facing};
+    Facade FN{mNoSh, x0, z0, x1, z1, facing};
     float u0 = facing < 2 ? x0 : z0, u1 = facing < 2 ? x1 : z1, len = u1 - u0;
     if (len < 5.0f) return;
     if (dist == SD_AUTO) dist = shopDistrictAt((x0 + x1) * 0.5f, (z0 + z1) * 0.5f);
@@ -606,7 +614,7 @@ void addShopfront(World& w, MeshBuilder& m, const ShopfrontSpec& spec) {
     float propYawAlong = (facing < 2) ? 0.f : (PI * 0.5f);
 
     for (int i = 0; i < nb; i++) {
-        ShopBayCtx c{w, m, F, spec, dist, sr, pal, palN, stone, dark, brass, steel, goldTrim,
+        ShopBayCtx c{w, m, mDet, mNoSh, F, FD, FN, spec, dist, sr, pal, palN, stone, dark, brass, steel, goldTrim,
                      i, u0 + i * bw, u0 + (i + 1) * bw, (i == nb - 1) ? 0.30f : 0.f,
                      0, 0, 0, 0, 0, 0, 0, 0, propYawAlong,
                      i == openBay, false, false, false, false, 0, 0, {}, {}, {}, {}, {}, {}};

@@ -31,7 +31,7 @@ void Renderer::ensureShadows() {
             glBindTexture(GL_TEXTURE_2D, 0);
             glDeleteTextures(1, &shTex[k]); shTex[k] = 0;
         } else if (want[k] && !shTex[k]) {
-            int sz = (k == 1) ? (shSize / 2) : shSize;
+            int sz = (k == 0) ? shSize : (shSize / 2);
             glActiveTexture(GL_TEXTURE0 + TEX_SHADOW_0 + k);
             glGenTextures(1, &shTex[k]);
             glBindTexture(GL_TEXTURE_2D, shTex[k]);
@@ -79,7 +79,7 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
     bool farRefreshed = false;
     if (farCasc) {
         const float FH = 1450.f, FD = 2200.f;
-        float tex = 2 * FH / shSize;
+        float tex = 2 * FH / (shSize / 2);
         bool moved = sq(camPos.x - farAt.x) + sq(camPos.z - farAt.z) > 550.f * 550.f;
         bool turned = Vector3DotProduct(farSun, sunDir) < 0.999999f;
         farWait++;
@@ -112,11 +112,11 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
                 casc1Wait = std::max(casc1Wait, 1);
                 continue;
             }
-            bool jump = d2 > 6.f * 6.f;
-            bool turned = Vector3DotProduct(flat, casc1Fwd) < 0.94f;
+            bool jump = d2 > 8.f * 8.f;
+            bool turned = Vector3DotProduct(flat, casc1Fwd) < 0.90f;
             bool sunMoved = Vector3DotProduct(sunDir, casc1Sun) < 0.99999f;
             casc1Wait++;
-            if (!casc1Dirty && !jump && !turned && !sunMoved && casc1Wait < 2) continue;
+            if (!casc1Dirty && !jump && !turned && !sunMoved && casc1Wait < 5) continue;
             casc1Dirty = true;
             casc1Wait = 0;
             casc1At = camPos;
@@ -134,11 +134,11 @@ int Renderer::planShadows(Vector3 camPos, Vector3 camFwd, Vector3 sunDir, float 
         lightVP[k] = MatrixMultiply(lightView[k], shProj[k]);
     }
     float info[4] = {(float)nCasc, 2 * half[0] / shSize, 2 * half[1] / (shSize / 2), shStrength};
-    float far[4] = {farCasc ? 1.f : 0.f, 2 * half[2] / shSize, 0, 0};
+    float far[4] = {farCasc ? 1.f : 0.f, 2 * half[2] / (shSize / 2), 0, 0};
     struct ShPass { const Shader* s; const CityLocs* loc; bool farOnly; };
     const ShPass passes[] = {
         {&sea, &locSea, false}, {&seaFar, &locSeaFar, true},
-        {&city, &locCity, false}, {&cityFar, &locFar, true},
+        {&city, &locCity, false}, {&cityDay, &locCityDay, false}, {&cityFar, &locFar, true}, {&cityFarDay, &locFarDay, true},
         {&citySign, &locSign, false}, {&citySignFar, &locSignFar, true}
     };
     for (const auto& p : passes) {
@@ -154,7 +154,7 @@ void Renderer::beginCascade(int k) {
     rlDrawRenderBatchActive();
     savedP = rlGetMatrixProjection();
     savedMV = rlGetMatrixModelview();
-    int sz = (k == 1) ? (shSize / 2) : shSize;
+    int sz = (k == 0) ? shSize : (shSize / 2);
     glBindFramebuffer(GL_FRAMEBUFFER, shFbo[k]);
     glViewport(0, 0, sz, sz);
     rlEnableDepthTest();   // off outside BeginMode3D, and without it nothing is written

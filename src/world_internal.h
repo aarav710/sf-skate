@@ -12,7 +12,7 @@ constexpr float WALL_T = 0.35f, CEIL_H = 3.6f, DOOR_HW = 0.6f, OPEN_H = 2.65f, C
 void beginCityBatch();
 void endCityBatch(World& w);
 void drapePoly(const World& w, MeshBuilder& m, const Vector2* q, int nq, float off, Color c);
-bool cityBatchRoad(World& w, Vector2 mid, const Vector2 q[4], float off, Color c);
+bool cityBatchRoad(World& w, Vector2 mid, const Vector2 q[4], float off, Color c, bool noShadow = false);
 
 // Boxes on the street-facing side of a lot. u = along the facade, o = outward distance.
 inline void facadeBox(MeshBuilder& m, float x0, float z0, float x1, float z1, int facing, float u0, float u1,
@@ -116,6 +116,8 @@ struct ShopfrontSpec {
     ShopKind openShopKind = SHOP_NONE;
     std::vector<Platform>* deferPlats = nullptr;
     std::vector<Seat>* deferSeats = nullptr;
+    MeshBuilder* detailM = nullptr;
+    MeshBuilder* noShadowM = nullptr;
 };
 void addShopfront(World& w, MeshBuilder& m, const ShopfrontSpec& spec);
 void emitCafeTable(World& w, Vector3 pos, float yaw, uint8_t var, Color umb, float halfBox, float boxH, float boxBot,
@@ -155,5 +157,5 @@ bool groundMeshGrid(float x, float z, float* ox, float* oz, float* S);
 void groundPad(World& w, float x0, float z0, float x1, float z1, float off, Color c);
 // A flat strip from a to b (halfL / halfR either side, ext past each end) laid `off` above the ground mesh, cut to its
 // triangles. step is the longest piece the strip is split into for the mesh chunks (never under 30 m).
-void roadStrip(World& w, Vector2 a, Vector2 b, float halfL, float halfR, float ext, float off, Color c, float step = 5.f);
+void roadStrip(World& w, Vector2 a, Vector2 b, float halfL, float halfR, float ext, float off, Color c, float step = 5.f, bool noShadow = false);
 extern const Color PASTEL[12];

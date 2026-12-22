@@ -27,7 +27,7 @@ inline void emitLeafCloudFast(MeshBuilder& m, Vector3 c, Vector3 rad, int count,
     }
 }
 
-struct RoadJob { Vector2 q[4]; float off; Color c; };
+struct RoadJob { Vector2 q[4]; float off; Color c; bool noShadow; };
 struct ShopJob { float x0, z0, x1, z1, top; int facing; };
 struct TreeJob {
     float x, y, z, s, rot;
@@ -53,6 +53,8 @@ enum JobKind : uint32_t {
 
 struct CellBucket {
     MeshBuilder* m = nullptr;
+    MeshBuilder* mDet = nullptr;
+    MeshBuilder* mNoSh = nullptr;
     size_t estMainVerts = 0, estLeafSrcs = 0;
     std::vector<uint32_t> order;
     std::vector<RoadJob> roads;
@@ -82,10 +84,14 @@ struct CityBatch {
             return buckets[it->second];
         }
         MeshBuilder& mbRef = w.mb(x, z);
+        MeshBuilder& detRef = w.builders[key + LAYER_DETAIL_STATIC * LAYER_STRIDE];
+        MeshBuilder& noShRef = w.builders[key + LAYER_DETAIL_NOSHADOW * LAYER_STRIDE];
         int idx = (int)buckets.size();
         keyToIdx.emplace(key, idx);
         buckets.emplace_back();
         buckets.back().m = &mbRef;
+        buckets.back().mDet = &detRef;
+        buckets.back().mNoSh = &noShRef;
         lastKey = key; lastIdx = idx;
         return buckets.back();
     }
@@ -150,17 +156,18 @@ static void runBucket(World& w, CellBucket& bk) {
     for (uint32_t tag : bk.order) {
         uint32_t kind = tag >> 28, idx = tag & 0x0FFFFFFFu;
         switch (kind) {
-        case JK_ROAD:  drapePoly(w, m, bk.roads[idx].q, 4, bk.roads[idx].off, bk.roads[idx].c); break;
+        case JK_ROAD:  drapePoly(w, bk.roads[idx].noShadow ? *bk.mNoSh : m, bk.roads[idx].q, 4, bk.roads[idx].off, bk.roads[idx].c); break;
         case JK_SHOP: {
             const ShopJob& sj = bk.shops[idx];
             ShopfrontSpec sp;
             sp.x0 = sj.x0; sp.z0 = sj.z0; sp.x1 = sj.x1; sp.z1 = sj.z1;
             sp.facing = sj.facing; sp.maxTopY = sj.top;
             sp.deferPlats = &bk.outPlats; sp.deferSeats = &bk.outSeats;
+            sp.detailM = bk.mDet; sp.noShadowM = bk.mNoSh;
             addShopfront(w, m, sp);
             break;
         }
-        case JK_BLDG:  emitBuildingMesh(w, m, bk.bldgs[idx], &bk.outPlats, &bk.outSeats); break;
+        case JK_BLDG:  emitBuildingMesh(w, m, bk.mDet, bk.mNoSh, bk.bldgs[idx], &bk.outPlats, &bk.outSeats); break;
         case JK_TREE:  emitTreeMesh(m, bk.trees[idx]); break;
         case JK_SHRUB: emitShrubMesh(m, bk.shrubs[idx]); break;
         case JK_BOX:   m.box(bk.boxes[idx].mn, bk.boxes[idx].mx, bk.boxes[idx].side, bk.boxes[idx].top, bk.boxes[idx].ao); break;
@@ -223,14 +230,14 @@ void endCityBatch(World& w) {
     batch.lastIdx = -1;
 }
 
-bool cityBatchRoad(World& w, Vector2 mid, const Vector2 q[4], float off, Color c) {
+bool cityBatchRoad(World& w, Vector2 mid, const Vector2 q[4], float off, Color c, bool noShadow) {
     if (gBatch.depth <= 0 || w.layer != LAYER_MAIN) return false;
     CellBucket& bk = gBatch.bucket(w, mid.x, mid.y);
     uint32_t idx = (uint32_t)bk.roads.size();
-    RoadJob rj{{q[0], q[1], q[2], q[3]}, off, c};
+    RoadJob rj{{q[0], q[1], q[2], q[3]}, off, c, noShadow};
     bk.roads.push_back(rj);
     bk.order.push_back((JK_ROAD << 28) | idx);
-    bk.estMainVerts += 12;
+    bk.estMainVerts += noShadow ? 0 : 12;
     return true;
 }
 

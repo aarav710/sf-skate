@@ -5,6 +5,9 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#endif
 
 struct FramePacer {
     bool cap60 = true;
@@ -31,10 +34,23 @@ struct FramePacer {
         if (now >= next + period * .5) { next = now; return; }
         if (now >= next) return;
         if (next - now > wakeMargin) {
+#ifdef __APPLE__
+            static const mach_timebase_info_data_t tb = [] {
+                mach_timebase_info_data_t info{};
+                mach_timebase_info(&info);
+                return info;
+            }();
+            double wake = next - wakeMargin;
+            uint64_t ns = (uint64_t)std::max(0.0, (wake - now) * 1e9);
+            uint64_t ticks = (uint64_t)(((__uint128_t)ns * tb.denom) / tb.numer);
+            mach_wait_until(mach_absolute_time() + ticks);
+            wakeMargin = std::clamp(std::max(wakeMargin * .95, GetTime() - wake + .00005), .00010, .00150);
+#else
             double wake = next - wakeMargin;
             std::this_thread::sleep_for(std::chrono::duration<double>(wake - now));
             // Respond to scheduler jitter quickly, then taper the short spin window (<= 350 us).
             wakeMargin = std::clamp(std::max(wakeMargin * .95, GetTime() - wake + .00004), .00005, .00035);
+#endif
         }
         while (GetTime() < next) {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -48,10 +64,15 @@ struct FramePacer {
     }
     void afterSwap() {
         if (nativeVSync()) return;
-        // Gently phase-lock next to post-swap vblank so 120 Hz ProMotion VSync never beats into 25 ms stutters.
         double post = GetTime();
         double drift = post - next;
+#ifdef __APPLE__
+        // WindowServer composites tear-free without swapInterval=1; only resync on real hitches (> half period).
+        if (fabs(drift) > period * 0.5) next = post;
+#else
+        // Gently phase-lock next to post-swap vblank so 120 Hz ProMotion VSync never beats into 25 ms stutters.
         if (fabs(drift) > period * 0.45) next = post;
         else next += drift * 0.25;
+#endif
     }
 };

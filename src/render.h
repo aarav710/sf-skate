@@ -58,7 +58,18 @@ struct Renderer {
     static constexpr float FAR_CLIP = 40000.f;
 
     Shader sea{}, seaFar{};
-    Shader city{}, cityFar{}, citySign{}, citySignFar{}, depth{}, fx{}, rainSh{}, post{}, upscale{}, extract{}, bloomDown{}, bloomUp{}, sky{}, cloud{}, depthLin{}, ssao{}, aoBlur{};
+    Shader city{}, cityDay{}, cityNight{}, cityFar{}, cityFarDay{}, cityFarNight{}, citySign{}, citySignFar{}, depth{}, fx{}, rainSh{}, post{}, upscale{}, extract{}, bloomDown{}, bloomUp{}, sunShaftsSh{}, sky{}, skyFast{}, cloud{}, depthLin{}, ssao{}, aoBlur{};
+    // Selects the slimmest near/far city shader variant for the current lighting/weather state to minimize GPU register pressure.
+    const Shader& activeCity() const {
+        if (lastNight < 0.38f && lastWet < 0.005f) return cityDay;
+        if (nCasc == 0) return cityNight;
+        return city;
+    }
+    const Shader& activeCityFar() const {
+        if (lastNight < 0.38f && lastWet < 0.005f) return cityFarDay;
+        if (!farCasc) return cityFarNight;
+        return cityFar;
+    }
     // 2 high (two shadow cascades + a wide far one, ambient occlusion, HDR), 1 medium (one cascade + the far one), 0 low
     // (no shadows or bloom). 4x MSAA and bloom on all but low.
     int quality = 2;
@@ -149,8 +160,8 @@ struct Renderer {
     // shader-decoded multi-style SDF facade text signs (1 instanced quad per sign; releases World::signs/signChars)
     void uploadSigns(World& w);
     void drawSigns(const Camera3D& cam, float nearD, float farD, bool farPass);
-    void endScene(bool sunShafts);  // resolve, AO, bloom
-    void present(const Grade& g, bool captureCache = false); // direct FBO 0 at 100%, fused quad upscale <100%
+    void endScene(const Grade* shaftGrade = nullptr);  // resolve, AO, bloom (+ quarter-res sun shafts)
+    void present(const Grade& g, bool captureCache = false); // direct FBO 0 during gameplay; caches to postOut on freeze frames
     bool hasCachedFrame() const { return postOutValid && postOut.id != 0; }
     void invalidateCachedFrame() { postOutValid = false; }
     void presentCached();           // draw last tonemapped frame to screen (zero 3D/shader cost on pause/map/unfocused)
@@ -171,21 +182,25 @@ private:
         int res = -1, camF = -1, camR = -1, camU = -1, lens = -1;
         int sunDir = -1, sunCol = -1, top = -1, horizon = -1, fogCol = -1;
         int misc = -1, cloudK = -1, outScale = -1, qual = -1, skyK = -1;
-        int useCloudTex = -1, cloudRgbTex = -1, cloudAlphaTex = -1;
+        int useCloudTex = -1, cloudUVScale = -1, cloudRgbTex = -1, cloudAlphaTex = -1;
     };
     struct PostLocs {
         int gain = -1, lift = -1, params = -1, blur = -1, sharpness = -1, bloomTex = -1;
         int aoInfo = -1, aoTexel = -1, hdrOn = -1, roll = -1, inScale = -1, aoTex = -1, aoDepthTex = -1, depthTex = -1;
-        int sceneTexel = -1, sunScreen = -1, shaftCol = -1;
+        int sceneTexel = -1;
+    };
+    struct ShaftLocs {
+        int sunScreen = -1, shaftCol = -1, hdrOn = -1, inScale = -1, aoOn = -1, aoTex = -1, depthTex = -1;
     };
 
     Matrix savedP{}, savedMV{};
-    CityLocs locCity{}, locFar{}, locSign{}, locSignFar{};
+    CityLocs locCity{}, locCityDay{}, locCityNight{}, locFar{}, locFarDay{}, locFarNight{}, locSign{}, locSignFar{};
     CityLocs locSea{}, locSeaFar{};
-    SkyLocs locSky{}, locCloud{};
+    SkyLocs locSky{}, locSkyFast{}, locCloud{};
     LookLocs locFx{}, locRain{};
     int locFxMode = -1, locRainMvp = -1, locRainFwd = -1, locRainParams = -1, locRainFxMode = -1;
     PostLocs locPost{};
+    ShaftLocs locShaft{};
     unsigned skyVao = 0;
     unsigned skyLattice = 0;
     int locDepthLinDepth = -1, locDepthLinProj = -1, locDepthLinMask = -1;
@@ -194,7 +209,7 @@ private:
     int locSignAtlas = -1, locSignAtlasFar = -1;
     std::vector<SignCell> signCells;
     unsigned signVao = 0, signQuadVbo = 0, signInstVbo = 0, signCharBuf = 0, signCharTex = 0, signAtlasTex = 0;
-    float lastNight = 0.f;
+    float lastNight = 0.f, lastWet = 0.f;
     float lastSunPeak = 1.f;
     int lastLampN = -1, lastCarLightN = -1;
     int locExtTexel = -1, locExtHdr = -1, locExtScale = -1;

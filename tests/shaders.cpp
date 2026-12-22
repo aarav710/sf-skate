@@ -57,13 +57,26 @@ int main() {
         auto head = cityShaderPrefix(variant & 1, variant & 2);
         const char* names[] = {"city", "far city", "sign", "far sign"};
         ok &= check(names[variant], head + CITY_VS, head + CITY_FS_COMMON + CITY_FS_MATERIALS + CITY_FS_MAIN);
-        if (variant < 2)
-            ok &= check("sea", head + CITY_VS, head + CITY_FS_COMMON + CITY_FS_MATERIALS + SEA_FS_MAIN);
+        if (variant < 2) {
+            auto seaHead = cityShaderPrefix(variant & 1, false, true);
+            ok &= check("sea", seaHead + CITY_VS, seaHead + CITY_FS_COMMON + CITY_FS_MATERIALS + SEA_FS_MAIN);
+        }
+    }
+    {
+        auto dayHead = cityShaderPrefix(false, false, false, false, true);
+        ok &= check("city day", dayHead + CITY_VS, dayHead + CITY_FS_COMMON + CITY_FS_MATERIALS + CITY_FS_MAIN);
+        auto nightHead = cityShaderPrefix(false, false, false, true, false);
+        ok &= check("city night", nightHead + CITY_VS, nightHead + CITY_FS_COMMON + CITY_FS_MATERIALS + CITY_FS_MAIN);
+        auto farDayHead = cityShaderPrefix(true, false, false, false, true);
+        ok &= check("far city day", farDayHead + CITY_VS, farDayHead + CITY_FS_COMMON + CITY_FS_MATERIALS + CITY_FS_MAIN);
+        auto farNightHead = cityShaderPrefix(true, false, false, true, false);
+        ok &= check("far city night", farNightHead + CITY_VS, farNightHead + CITY_FS_COMMON + CITY_FS_MATERIALS + CITY_FS_MAIN);
     }
     ok &= check("depth", DEPTH_VS, DEPTH_FS);
     ok &= check("effects", FX_VS, FX_FS);
     ok &= check("rain", RAIN_VS, FX_FS);
-    ok &= check("sky", SKY_VS, SKY_FS);
+    ok &= check("sky", SKY_VS, std::string("#version 330\n#define USE_CLOUD_TEX 0\n") + SKY_FS);
+    ok &= check("sky fast", SKY_VS, std::string("#version 330\n#define USE_CLOUD_TEX 1\n") + SKY_FS);
     ok &= check("cloud", SKY_VS, CLOUD_FS);
     ok &= check("depthLin", SKY_VS, DEPTH_LIN_FS);
     ok &= check("upscale", UPSCALE_VS, UPSCALE_FS);
@@ -77,11 +90,12 @@ int main() {
     ok &= check("extract", quad, EXTRACT_FS);
     ok &= check("downsample", quad, BLOOM_DOWN_FS);
     ok &= check("upsample", quad, BLOOM_UP_FS);
+    ok &= check("sun shafts", quad, SUN_SHAFTS_FS);
     ok &= check("post", quad, POST_FS);
     ok &= check("SSAO", quad, SSAO_FS);
     ok &= check("AO blur", quad, AOBLUR_FS);
     CGLSetCurrentContext(nullptr);
     CGLReleaseContext(ctx);
-    if (ok) puts("All 19 shader programs compiled and linked.");
+    if (ok) puts("All 25 shader programs compiled and linked.");
     return ok ? 0 : 1;
 }

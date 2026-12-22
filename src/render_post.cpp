@@ -64,9 +64,7 @@ void Renderer::ensureTargets() {
     allocQuality = quality;
     unsigned sceneFmt = hdr ? GL_R11F_G11F_B10F : GL_RGBA8;
     scene = makeTarget(w, h, sceneFmt, true);
-    // Scene-resolution graded output: runs POST_FS at scene res (saving 44-75% fragments on Retina)
-    // and caches the tonemapped image for zero-cost pause/map/menu/unfocused redraws.
-    postOut = makeTarget(w, h, GL_RGBA8, true);
+    // postOut is allocated lazily only when capturing a freeze frame (pause/map/picker/unfocused).
     glGenFramebuffers(1, &msFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, msFbo);
     if (msSamples > 1) {
@@ -97,9 +95,9 @@ void Renderer::ensureTargets() {
         bloomE = makeTarget(std::max(1, w / 16), std::max(1, h / 16), GL_R11F_G11F_B10F, true);
     }
     if (quality == 2) {
-        // half-res AO (.r) + SSCS contact shadow (.g) + shaft mask (.a) in RGBA8, plus R16F linear depth
+        // Linear filtering on aoA gives hardware 1-tap bilinear AO upsample on smooth surfaces and smooth quarter-res cloud alpha.
         int aw = std::max(1, w / 2), ah = std::max(1, h / 2);
-        aoA = makeTarget(aw, ah, GL_RGBA8, false);
+        aoA = makeTarget(aw, ah, GL_RGBA8, true);
         aoB = makeTarget(aw, ah, GL_RGBA8, false);
         aoDepth = makeTarget(aw, ah, GL_R16F, false);
         const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
@@ -129,8 +127,9 @@ static void blit(RenderTexture2D& dst, Texture2D src, Shader& sh) {
     EndTextureMode();
 }
 
-void Renderer::endScene(bool sunShafts) {
+void Renderer::endScene(const Grade* shaftGrade) {
     cloudsPrecomputed = false;
+    bool sunShafts = shaftGrade && shaftGrade->sunScreen.z > 0.005f;
     rlDrawRenderBatchActive();
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -173,7 +172,48 @@ void Renderer::endScene(bool sunShafts) {
         blit(dst, src.texture, bloomUp);
     };
     up(bloomD, bloomE, 0.72f);
-    up(bloomB, bloomD, 0.72f);
+    // Fuse bloomD->bloomB tent upsample and quarter-res sun shafts into ONE unbroken bloomB render pass
+    // (both draw additively with GL_ONE, GL_ONE). Avoiding a separate bloomB FBO pass prevents crossing
+    // macOS AGXGLDriver's per-command-buffer pass threshold (~7 ms frame stall during sunset).
+    {
+        float st[2] = {1.f / bloomD.texture.width, 1.f / bloomD.texture.height};
+        float g = 0.72f;
+        SetShaderValue(bloomUp, locUpTexel, st, SHADER_UNIFORM_VEC2);
+        SetShaderValue(bloomUp, locUpGain, &g, SHADER_UNIFORM_FLOAT);
+        BeginTextureMode(bloomB);
+        BeginShaderMode(bloomUp);
+        DrawTexturePro(bloomD.texture, {0, 0, (float)bloomD.texture.width, -(float)bloomD.texture.height},
+                       {0, 0, (float)bloomB.texture.width, (float)bloomB.texture.height}, {0, 0}, 0, WHITE);
+        EndShaderMode();
+        if (sunShafts && shaftGrade->bloom > 0.001f && bloomB.texture.id) {
+            float aoOn = (quality == 2 && aoA.texture.id) ? 1.f : 0.f;
+            Vector4 sunScr = {shaftGrade->sunScreen.x, shaftGrade->sunScreen.y, shaftGrade->sunScreen.z,
+                              1.f / (0.52f * shaftGrade->bloom * 1.19f)};
+            SetShaderValue(sunShaftsSh, locShaft.sunScreen, &sunScr, SHADER_UNIFORM_VEC4);
+            SetShaderValue(sunShaftsSh, locShaft.shaftCol, &shaftGrade->shaftCol, SHADER_UNIFORM_VEC3);
+            SetShaderValue(sunShaftsSh, locShaft.hdrOn, &hdrF, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sunShaftsSh, locShaft.inScale, &inSc, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sunShaftsSh, locShaft.aoOn, &aoOn, SHADER_UNIFORM_FLOAT);
+            if (aoOn > 0.5f) {
+                SetShaderValueTexture(sunShaftsSh, locShaft.aoTex, aoA.texture);
+            }
+            if (msDepthTex) {
+                glActiveTexture(GL_TEXTURE0 + TEX_MS_DEPTH);
+                glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
+                glActiveTexture(GL_TEXTURE0);
+            }
+            BeginShaderMode(sunShaftsSh);
+            DrawTexturePro(scene.texture, {0, 0, (float)scene.texture.width, -(float)scene.texture.height},
+                           {0, 0, (float)bloomB.texture.width, (float)bloomB.texture.height}, {0, 0}, 0, WHITE);
+            EndShaderMode();
+            if (msDepthTex) {
+                glActiveTexture(GL_TEXTURE0 + TEX_MS_DEPTH);
+                glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+                glActiveTexture(GL_TEXTURE0);
+            }
+        }
+        EndTextureMode();
+    }
     // Fold the former bloomB contribution (0.28 / 0.52 = 0.54) into bloomA so POST_FS needs only 1 bloom fetch.
     up(bloomA, bloomB, 1.19f);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -244,13 +284,17 @@ void Renderer::present(const Grade& g, bool captureCache) {
     rlDrawRenderBatchActive();
     glDisable(GL_BLEND);
     int rw = GetRenderWidth(), rh = GetRenderHeight();
-    bool directFbo0 = (w == rw && h == rh && !captureCache);
+    // Present POST_FS directly to FBO 0 during live gameplay at all render scales (scene.texture is GL_LINEAR
+    // and CAS/AO/bloom/tonemap/dither all operate in UV space). Avoiding the extra postOut FBO round-trip +
+    // upscale pass saves ~7-11 ms/frame on macOS Retina TBDR; postOut is only used when caching freeze frames.
+    bool directFbo0 = !captureCache;
     if (directFbo0) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, rw, rh);
         rlSetMatrixProjection(savedP);
         rlSetMatrixModelview(savedMV);
     } else {
+        if (!postOut.id) postOut = makeTarget(w, h, GL_RGBA8, true);
         BeginTextureMode(postOut);
     }
     BeginShaderMode(post);
@@ -268,28 +312,25 @@ void Renderer::present(const Grade& g, bool captureCache) {
     if (quality >= 1 && bloomA.texture.id) {
         SetShaderValueTexture(post, locPost.bloomTex, bloomA.texture);
     }
-    float aoInfo[4] = {quality == 2 ? 1.f : 0.f, viewNear, viewFar, 0};
+    float aoOn = (quality == 2 && aoA.texture.id) ? 1.f : 0.f;
+    float aoInfo[4] = {aoOn, viewNear, viewFar, 0};
     float aoTx[2] = {1.f / std::max(1, aoA.texture.width), 1.f / std::max(1, aoA.texture.height)};
     float sceneTx[2] = {1.f / std::max(1, w), 1.f / std::max(1, h)};
     float hdrOn = hdr ? 1.f : 0.f;
-    Vector4 sunScr = g.sunScreen;
-    if (quality == 0) sunScr.z = 0.f;   // shafts need depthTex (Medium/High)
     SetShaderValue(post, locPost.aoInfo, aoInfo, SHADER_UNIFORM_VEC4);
     SetShaderValue(post, locPost.aoTexel, aoTx, SHADER_UNIFORM_VEC2);
     SetShaderValue(post, locPost.sceneTexel, sceneTx, SHADER_UNIFORM_VEC2);
-    SetShaderValue(post, locPost.sunScreen, &sunScr, SHADER_UNIFORM_VEC4);
-    SetShaderValue(post, locPost.shaftCol, &g.shaftCol, SHADER_UNIFORM_VEC3);
     SetShaderValue(post, locPost.hdrOn, &hdrOn, SHADER_UNIFORM_FLOAT);
     SetShaderValue(post, locPost.roll, &g.roll, SHADER_UNIFORM_FLOAT);
     float inScale = 1.f / outScale;
     SetShaderValue(post, locPost.inScale, &inScale, SHADER_UNIFORM_FLOAT);
-    if (quality == 2 && aoA.texture.id) {
+    if (aoOn > 0.5f) {
         SetShaderValueTexture(post, locPost.aoTex, aoA.texture);
         glActiveTexture(GL_TEXTURE0 + TEX_AO_DEPTH);
         glBindTexture(GL_TEXTURE_2D, aoDepth.texture.id);
         glActiveTexture(GL_TEXTURE0);
     }
-    if (quality >= 1 && msDepthTex) {
+    if (aoOn > 0.5f && msDepthTex) {
         glActiveTexture(GL_TEXTURE0 + TEX_MS_DEPTH);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msDepthTex);
         glActiveTexture(GL_TEXTURE0);
@@ -304,20 +345,24 @@ void Renderer::present(const Grade& g, bool captureCache) {
         EndTextureMode();
         postOutValid = true;
     }
-    if (quality == 2 && aoDepth.texture.id) {
+    if (aoOn > 0.5f && aoDepth.texture.id) {
         glActiveTexture(GL_TEXTURE0 + TEX_AO_DEPTH);
         glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0);
     }
-    if (quality >= 1 && msDepthTex) {
+    if (aoOn > 0.5f && msDepthTex) {
         glActiveTexture(GL_TEXTURE0 + TEX_MS_DEPTH);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
         glActiveTexture(GL_TEXTURE0);
     }
     if (!directFbo0) {
-        drawUpscaleQuad(rw, rh);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, rw, rh);
         rlSetMatrixProjection(savedP);
         rlSetMatrixModelview(savedMV);
+        DrawTexturePro(postOut.texture, {0, 0, (float)w, -(float)h},
+                       {0, 0, (float)GetScreenWidth(), (float)GetScreenHeight()}, {0, 0}, 0, WHITE);
+        rlDrawRenderBatchActive();
     }
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);

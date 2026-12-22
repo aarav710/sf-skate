@@ -24,7 +24,7 @@ struct BuildingJob {
 };
 
 extern const Color STONE[8];
-void emitBuildingMesh(World& w, MeshBuilder& m, const BuildingJob& j,
+void emitBuildingMesh(World& w, MeshBuilder& m, MeshBuilder* mDet, MeshBuilder* mNoSh, const BuildingJob& j,
                       std::vector<Platform>* deferPlats, std::vector<Seat>* deferSeats);
 bool cityBatchBuilding(World& w, float x, float z, const BuildingJob& bj, size_t estMainVerts);
 bool cityBatchShop(World& w, float x0, float z0, float x1, float z1, float top, int facing);

@@ -194,7 +194,7 @@ void evalVolumetricClouds(vec3 dir, float e, float sd, vec3 haze, vec3 topL, vec
         float d = clamp(((billow - (thr - 0.06)) / soft) * (0.65 + 0.55 * hProf), 0.0, 1.5) * horFade;
         if (d > 0.004) {
             vec2 sUV = uv + sunStepUV * (0.65 + 0.55 * (1.0 - hFrac));
-            float sN = cloudShape(sUV, 2) - (worley2(sUV * 2.2) - 0.35) * 0.12 * (1.0 - 0.55 * rain);
+            float sN = cloudShape(sUV, 2);
             float sD = clamp((sN - (thr - 0.06)) / soft, 0.0, 1.5);
             float tau = sD * (0.95 + 0.75 * (1.0 - hFrac)) + (1.0 - hFrac) * 0.40 * d;
             float transmission = exp(-tau);
@@ -262,7 +262,9 @@ void main() {
     outCloudAlpha = vec4(cloud, totalTrans, 0.0, 1.0);
 })";
 
-static const char* SKY_FS = "#version 330\n" SKY_NOISE GOLDEN_FN R"(
+// Compiled twice with USE_CLOUD_TEX=1 (High: samples quarter-res cloud prepass, zero inline raymarcher)
+// and USE_CLOUD_TEX=0 (Medium/Low fallback: inline 2/3-step raymarcher).
+static const char* SKY_FS = SKY_NOISE GOLDEN_FN R"(
 uniform vec2 res;
 uniform vec3 camF, camR, camU;
 uniform vec2 lens;         // tan(fovy / 2) * aspect, tan(fovy / 2)
@@ -272,9 +274,11 @@ uniform vec3 cloudK;       // coverage threshold, opacity, drift time
 uniform vec3 skyK;         // golden, clearSky, marine layer
 uniform float outScale;    // as in the city shader
 uniform int qual;          // 0 Low, 1 Medium, 2 High
-uniform int useCloudTex;   // 1 on High: sample half-res prepass from bloomA + aoA (0 B extra VRAM)
+#if USE_CLOUD_TEX
+uniform vec4 cloudUVScale; // xy = subrect scale, zw = half-texel clamp inset
 uniform sampler2D cloudRgbTex;
 uniform sampler2D cloudAlphaTex;
+#endif
 out vec4 finalColor;
 )" EVAL_CLOUDS_FN R"(
 // Cubed-sphere procedural multi-temperature twinkling starfield (zero polar pinching)
@@ -370,21 +374,24 @@ void main() {
     float cloud = 0.0;
     vec3 cloudPremul = vec3(0.0);
     float totalTrans = 1.0;
-    if (useCloudTex > 0) {
-        if (e > 0.010 && cloudK.y > 0.0) {
-            cloudPremul = texture(cloudRgbTex, scrUV).rgb;
-            vec2 cAl = texture(cloudAlphaTex, scrUV).rg;
-            cloud = cAl.x;
-            totalTrans = cAl.y;
-        }
-    } else if (e > 0.018 && cloudK.y > 0.0) {
+#if USE_CLOUD_TEX
+    if (e > 0.010 && cloudK.y > 0.0) {
+        vec2 cUV = clamp(scrUV * cloudUVScale.xy, cloudUVScale.zw, cloudUVScale.xy - cloudUVScale.zw);
+        cloudPremul = texture(cloudRgbTex, cUV).rgb;
+        vec2 cAl = texture(cloudAlphaTex, cUV).rg;
+        cloud = cAl.x;
+        totalTrans = cAl.y;
+    }
+#else
+    if (e > 0.018 && cloudK.y > 0.0) {
         // Inline fallback for Medium / Low quality
         evalVolumetricClouds(dir, e, sd, haze, topL, horL, sunL, night, rain, fogK, golden, cloudPremul, cloud, totalTrans);
     }
+#endif
 
     // Procedural multi-temperature twinkling stars on clear nights (masked behind clouds & horizon)
     float starVis = smoothstep(0.45, 0.85, night) * clearSky * (1.0 - cloud * 0.95);
-    col += evalStars(dir, t, starVis);
+    if (starVis > 0.01) col += evalStars(dir, t, starVis);
 
     // Smooth sun occlusion behind clouds with glowing forward-scattered rim
     float sunTrans = (1.0 - cloud) * (1.0 - cloud);
@@ -467,14 +474,7 @@ void main() {
     ivec2 sz = textureSize(depthMS);
     ivec2 p = clamp(ivec2(gl_FragCoord.xy) * 2, ivec2(0), sz - 1);
     float d0 = texelFetch(depthMS, p, 0).r;
-    float mask = 0.0;
-    if (makeShaftMask && all(lessThan(p + 1, sz))) {
-        vec4 depths = vec4(d0,
-                           texelFetch(depthMS, p + ivec2(1, 0), 0).r,
-                           texelFetch(depthMS, p + ivec2(0, 1), 0).r,
-                           texelFetch(depthMS, p + ivec2(1, 1), 0).r);
-        mask = dot(vec4(greaterThan(depths, vec4(0.9999))), vec4(1, 2, 4, 8)) * (1.0 / 255.0);
-    }
+    float mask = (makeShaftMask && d0 > 0.9999) ? (15.0 / 255.0) : 0.0;
     outMask = vec4(1.0, 1.0, 1.0, mask);
     outDepth = (d0 >= NEAR_SPLIT - 1e-5) ? 1e4 : linz(d0);
 })";
@@ -507,7 +507,7 @@ void main() {
     ivec2 p0 = clamp(ivec2(gl_FragCoord.xy), ivec2(0), sz - 1);
     float mask = texelFetch(texture0, p0, 0).a;
     float z = texelFetch(aoDepthTex, p0, 0).r;
-    if (z >= 190.0) { finalColor = vec4(1.0, 1.0, 1.0, mask); return; }
+    if (z >= 130.0) { finalColor = vec4(1.0, 1.0, 0.0, mask); return; }
 
     vec2 uv = (vec2(p0) + 0.5) * texel;
     vec3 P = vec3((uv * 2.0 - 1.0) * proj.xy, -1.0) * z;
@@ -530,10 +530,10 @@ void main() {
     float sumNear = 0.0, sumWide = 0.0;
     const float ga = 2.39996323;
     const mat2 stepRot = mat2(cos(ga), sin(ga), -sin(ga), cos(ga));
-    const mat2 wideRot = mat2(cos(5.0 * ga), sin(5.0 * ga), -sin(5.0 * ga), cos(5.0 * ga));
+    const mat2 wideRot = mat2(cos(3.0 * ga), sin(3.0 * ga), -sin(3.0 * ga), cos(3.0 * ga));
     vec2 axis = vec2(cos(ang), sin(ang));
-    for (int i = 0; i < 5; i++) {
-        float t = (float(i) + 0.55) / 5.0;
+    for (int i = 0; i < 3; i++) {
+        float t = (float(i) + 0.55) / 3.0;
         vec3 v1 = viewPosUV(uv + axis * rad1 * t, sz) - P;
         float vv1 = dot(v1, v1);
         sumNear += max(dot(v1, N) - 0.018 - 0.0018 * z, 0.0) / (vv1 + 0.025) * (1.0 - smoothstep(R1 * R1, 4.0 * R1 * R1, vv1));
@@ -543,16 +543,16 @@ void main() {
         float vv2 = dot(v2, v2);
         sumWide += max(dot(v2, N) - 0.045 - 0.003 * z, 0.0) / (vv2 + 0.14) * (1.0 - smoothstep(R2 * R2, 3.8 * R2 * R2, vv2));
     }
-    float ao = clamp(1.0 - 0.24 * sumNear - 0.34 * sumWide, 0.0, 1.0);
-    ao = mix(ao, 1.0, smoothstep(80.0, 190.0, z));
+    float ao = clamp(1.0 - 0.40 * sumNear - 0.567 * sumWide, 0.0, 1.0);
+    ao = mix(ao, 1.0, smoothstep(65.0, 130.0, z));
 
     // Short-range Screen-Space Contact Shadows (SSCS): 0.02..0.35 m thickness window, softly floored at 0.55
     float cs = 1.0;
-    if (sunV.w > 0.01 && z < 45.0 && dot(N, sunV.xyz) > 0.08) {
-        float maxD = mix(0.42, 0.80, clamp(z / 24.0, 0.0, 1.0));
+    if (sunV.w > 0.01 && z < 34.0 && dot(N, sunV.xyz) > 0.08) {
+        float maxD = mix(0.42, 0.76, clamp(z / 22.0, 0.0, 1.0));
         float hit = 0.0;
-        for (int i = 0; i < 6; i++) {
-            float frac = (float(i) + 0.35 + 0.65 * ignV) / 6.0;
+        for (int i = 0; i < 3; i++) {
+            float frac = (float(i) + 0.35 + 0.65 * ignV) / 3.0;
             vec3 Q = P + sunV.xyz * (frac * maxD);
             if (Q.z >= -proj.z) break;
             vec2 suv = (Q.xy / (-Q.z * proj.xy)) * 0.5 + 0.5;
@@ -566,13 +566,14 @@ void main() {
                 }
             }
         }
-        float fade = (1.0 - smoothstep(28.0, 45.0, z)) * sunV.w;
+        float fade = (1.0 - smoothstep(20.0, 34.0, z)) * sunV.w;
         cs = mix(0.55, 1.0, 1.0 - hit * fade);
     }
-    finalColor = vec4(ao, cs, 1.0, mask);
+    finalColor = vec4(ao, cs, 0.0, mask);
 })";
 
-// separable bilateral blur for AO (.r) and SSCS (.g) that stops cleanly at R16F depth edges (aoDepthTex.r)
+// separable bilateral blur for AO (.r) and SSCS (.g) that stops cleanly at R16F depth edges (aoDepthTex.r),
+// and propagates a 3x3 depth-discontinuity flag into .b so full-res POST_FS finishes smooth regions in 1 fetch.
 static const char* AOBLUR_FS = R"(#version 330
 in vec2 fragTexCoord;
 uniform sampler2D texture0;
@@ -582,23 +583,38 @@ out vec4 finalColor;
 void main() {
     vec4 c = texture(texture0, fragTexCoord);
     float cz = texture(aoDepthTex, fragTexCoord).r;
-    if (cz >= 190.0) { finalColor = c; return; }
+    float edge = c.b;
+    vec2 uvp1 = fragTexCoord + dir;
+    vec2 uvm1 = fragTexCoord - dir;
+    float az1 = texture(aoDepthTex, uvp1).r;
+    float bz1 = texture(aoDepthTex, uvm1).r;
+    float dMin = min(cz, min(az1, bz1));
+    float dMax = max(cz, max(az1, bz1));
+    if (dMin < 120.0 && dMax - dMin >= 0.10 * dMin + 0.22) edge = 1.0;
+    if (cz >= 130.0) { finalColor = vec4(c.rg, edge, c.a); return; }
+    vec2 a1 = texture(texture0, uvp1).rg;
+    vec2 b1 = texture(texture0, uvm1).rg;
     vec2 sum = c.rg;
     float ws = 1.0;
-    float falloff = -1.0 / (0.03 * cz + 0.05);
-    const vec3 weights = vec3(.88249690, .60653066, .32465247);
-    for (int i = 1; i <= 3; i++) {
-        vec2 uvp = fragTexCoord + dir * float(i);
-        vec2 uvm = fragTexCoord - dir * float(i);
-        vec2 a = texture(texture0, uvp).rg;
-        vec2 b = texture(texture0, uvm).rg;
-        float az = texture(aoDepthTex, uvp).r;
-        float bz = texture(aoDepthTex, uvm).r;
-        vec2 w = weights[i-1] * exp(abs(vec2(az, bz) - cz) * falloff);
-        sum += a * w.x + b * w.y;
+    float falloff2 = -1.44269504 / (0.03 * cz + 0.05);
+    const vec2 weights = vec2(.84, .46);
+    {
+        vec2 w = weights.x * exp2(abs(vec2(az1, bz1) - cz) * falloff2);
+        sum += a1 * w.x + b1 * w.y;
         ws += w.x + w.y;
     }
-    finalColor = vec4(sum / ws, 1.0, c.a);
+    {
+        vec2 uvp2 = fragTexCoord + dir * 2.0;
+        vec2 uvm2 = fragTexCoord - dir * 2.0;
+        vec2 a2 = texture(texture0, uvp2).rg;
+        vec2 b2 = texture(texture0, uvm2).rg;
+        float az2 = texture(aoDepthTex, uvp2).r;
+        float bz2 = texture(aoDepthTex, uvm2).r;
+        vec2 w = weights.y * exp2(abs(vec2(az2, bz2) - cz) * falloff2);
+        sum += a2 * w.x + b2 * w.y;
+        ws += w.x + w.y;
+    }
+    finalColor = vec4(sum / ws, edge, c.a);
 })";
 
 // ---------------------------------------------------------------- 4-level Karis/Tent bloom pyramid & post
@@ -648,28 +664,28 @@ float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 float karisW(vec3 c) { return 1.0 / (1.0 + luma(c)); }
 void main() {
     vec2 t = texel;
-    vec3 a = texture(texture0, fragTexCoord + vec2(-2.0,  2.0) * t).rgb;
-    vec3 b = texture(texture0, fragTexCoord + vec2( 0.0,  2.0) * t).rgb;
-    vec3 c = texture(texture0, fragTexCoord + vec2( 2.0,  2.0) * t).rgb;
-    vec3 d = texture(texture0, fragTexCoord + vec2(-2.0,  0.0) * t).rgb;
-    vec3 e = texture(texture0, fragTexCoord).rgb;
-    vec3 f = texture(texture0, fragTexCoord + vec2( 2.0,  0.0) * t).rgb;
-    vec3 g = texture(texture0, fragTexCoord + vec2(-2.0, -2.0) * t).rgb;
-    vec3 h = texture(texture0, fragTexCoord + vec2( 0.0, -2.0) * t).rgb;
-    vec3 i = texture(texture0, fragTexCoord + vec2( 2.0, -2.0) * t).rgb;
-    vec3 j = texture(texture0, fragTexCoord + vec2(-1.0,  1.0) * t).rgb;
-    vec3 k = texture(texture0, fragTexCoord + vec2( 1.0,  1.0) * t).rgb;
-    vec3 l = texture(texture0, fragTexCoord + vec2(-1.0, -1.0) * t).rgb;
-    vec3 m = texture(texture0, fragTexCoord + vec2( 1.0, -1.0) * t).rgb;
-
-    vec3 g0 = (j + k + l + m) * 0.25;
-    vec3 g1 = (a + b + d + e) * 0.25;
-    vec3 g2 = (b + c + e + f) * 0.25;
-    vec3 g3 = (d + e + g + h) * 0.25;
-    vec3 g4 = (e + f + h + i) * 0.25;
-
     vec3 outC;
     if (firstPass == 1) {
+        vec3 a = texture(texture0, fragTexCoord + vec2(-2.0,  2.0) * t).rgb;
+        vec3 b = texture(texture0, fragTexCoord + vec2( 0.0,  2.0) * t).rgb;
+        vec3 c = texture(texture0, fragTexCoord + vec2( 2.0,  2.0) * t).rgb;
+        vec3 d = texture(texture0, fragTexCoord + vec2(-2.0,  0.0) * t).rgb;
+        vec3 e = texture(texture0, fragTexCoord).rgb;
+        vec3 f = texture(texture0, fragTexCoord + vec2( 2.0,  0.0) * t).rgb;
+        vec3 g = texture(texture0, fragTexCoord + vec2(-2.0, -2.0) * t).rgb;
+        vec3 h = texture(texture0, fragTexCoord + vec2( 0.0, -2.0) * t).rgb;
+        vec3 i = texture(texture0, fragTexCoord + vec2( 2.0, -2.0) * t).rgb;
+        vec3 j = texture(texture0, fragTexCoord + vec2(-1.0,  1.0) * t).rgb;
+        vec3 k = texture(texture0, fragTexCoord + vec2( 1.0,  1.0) * t).rgb;
+        vec3 l = texture(texture0, fragTexCoord + vec2(-1.0, -1.0) * t).rgb;
+        vec3 m = texture(texture0, fragTexCoord + vec2( 1.0, -1.0) * t).rgb;
+
+        vec3 g0 = (j + k + l + m) * 0.25;
+        vec3 g1 = (a + b + d + e) * 0.25;
+        vec3 g2 = (b + c + e + f) * 0.25;
+        vec3 g3 = (d + e + g + h) * 0.25;
+        vec3 g4 = (e + f + h + i) * 0.25;
+
         float w0 = karisW(g0) * 0.5;
         float w1 = karisW(g1) * 0.125;
         float w2 = karisW(g2) * 0.125;
@@ -677,7 +693,12 @@ void main() {
         float w4 = karisW(g4) * 0.125;
         outC = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-4);
     } else {
-        outC = g0 * 0.5 + (g1 + g2 + g3 + g4) * 0.125;
+        // 4 bilinear taps sample the full 4x4 neighborhood cleanly on lower bloom mips (-69% taps).
+        vec3 a = texture(texture0, fragTexCoord + vec2(-1.0,  1.0) * t).rgb;
+        vec3 b = texture(texture0, fragTexCoord + vec2( 1.0,  1.0) * t).rgb;
+        vec3 c = texture(texture0, fragTexCoord + vec2(-1.0, -1.0) * t).rgb;
+        vec3 d = texture(texture0, fragTexCoord + vec2( 1.0, -1.0) * t).rgb;
+        outC = (a + b + c + d) * 0.25;
     }
     finalColor = vec4(max(outC, vec3(0.0)), 1.0);
 })";
@@ -703,6 +724,55 @@ void main() {
     finalColor = vec4(mix(a, b, w.y * .25) * gain, 1.0);
 })";
 
+// Quarter-res 8-tap IGN-jittered golden-hour sun shafts rendered additively into bloomB (16x fewer pixels,
+// free bilinear tent upsample into bloomA, zero extra VRAM, and sky occlusion via aoTex.a on High).
+static const char* SUN_SHAFTS_FS = "#version 330\n" IGN_FN R"(
+in vec2 fragTexCoord;
+uniform sampler2D texture0;
+uniform sampler2D aoTex;
+uniform sampler2DMS depthTex;
+uniform vec4 sunScreen;   // uv.x, uv.y, shaftStrength, invBloomGain
+uniform vec3 shaftCol;
+uniform float hdrOn;
+uniform float inScale;
+uniform float aoOn;
+out vec4 finalColor;
+)" DECODE_IN_FN R"(
+void main() {
+    vec2 uv = fragTexCoord;
+    vec2 toSun = sunScreen.xy - uv;
+    float distS = length(toSun);
+    float radMask = exp(-distS * 2.1);
+    if (radMask <= 0.01) { finalColor = vec4(0.0); return; }
+    vec2 stepV = toSun * (min(distS, 0.72) / max(distS, 1e-4)) * (1.0 / 8.0);
+    float jit = ign(gl_FragCoord.xy);
+    float shaftAcc = 0.0;
+    float decay = 1.0;
+    ivec2 sz = aoOn > 0.5 ? textureSize(aoTex, 0) : textureSize(depthTex);
+    for (int i = 0; i < 8; i++) {
+        vec2 suv = uv + stepV * (float(i) + jit);
+        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
+        float openFrac;
+        if (aoOn > 0.5) {
+            ivec2 hp = clamp(ivec2(floor(suv * vec2(sz))), ivec2(0), sz - 1);
+            int mask = int(texelFetch(aoTex, hp, 0).a * 255.0 + 0.5);
+            openFrac = float(((mask & 1) != 0 ? 1 : 0) + ((mask & 2) != 0 ? 1 : 0) +
+                             ((mask & 4) != 0 ? 1 : 0) + ((mask & 8) != 0 ? 1 : 0)) * 0.25;
+        } else {
+            ivec2 dp = clamp(ivec2(floor(suv * vec2(sz))), ivec2(0), sz - 1);
+            openFrac = texelFetch(depthTex, dp, 0).r > 0.9999 ? 1.0 : 0.0;
+        }
+        if (openFrac > 0.0) {
+            vec3 sc = decodeIn(texture(texture0, suv).rgb);
+            float lum = dot(sc, vec3(0.2126, 0.7152, 0.0722));
+            shaftAcc += smoothstep(0.55, 1.25, lum) * openFrac * decay;
+        }
+        decay *= 0.86;
+    }
+    vec3 shaft = shaftCol * (shaftAcc * (1.0 / 8.0) * radMask * sunScreen.z * sunScreen.w);
+    finalColor = vec4(max(shaft, vec3(0.0)), 0.0);
+})";
+
 static const char* POST_FS = "#version 330\n" NEAR_SPLIT_GLSL IGN_FN R"(
 in vec2 fragTexCoord;
 uniform sampler2D texture0;
@@ -718,8 +788,6 @@ uniform sampler2DMS depthTex; // full size multisampled depth of the near pass (
 uniform vec4 aoInfo;          // on, near, far, -
 uniform vec2 aoTexel;
 uniform vec2 sceneTexel;
-uniform vec4 sunScreen;       // uv.x, uv.y, shaftStrength, -
-uniform vec3 shaftCol;
 uniform float hdrOn;
 uniform float roll;           // golden hour highlight roll
 uniform float inScale;        // undoes the 8-bit scene's outScale
@@ -727,29 +795,34 @@ out vec4 finalColor;
 )" DECODE_IN_FN R"(
 float linz(float d) { float z = (d * (1.0 / NEAR_SPLIT)) * 2.0 - 1.0; return 2.0 * aoInfo.y * aoInfo.z / (aoInfo.z + aoInfo.y - z * (aoInfo.z - aoInfo.y)); }
 
-// AO + SSCS up to full size: the four nearest half-size values, weighted toward those at this pixel's depth
+// AO + SSCS up to full size: aoTex.b carries a 3x3 depth-discontinuity flag computed at half-res in AOBLUR_FS,
+// so ~92% of full-res pixels (smooth surfaces + 100% of sky) finish in ONE hardware bilinear aoTex fetch.
 vec2 aoAt(vec2 uv) {
+    vec3 aoS = texture(aoTex, uv).rgb;
+    if (aoS.b < 0.002) return aoS.rg;
     ivec2 dsz = textureSize(depthTex);
     ivec2 dp = clamp(ivec2(floor(uv * vec2(dsz))), ivec2(0), dsz - 1);
     float d = texelFetch(depthTex, dp, 0).r;
     if (d >= NEAR_SPLIT - 1e-5) return vec2(1.0);
     float z = linz(d);
-    if (z >= 190.0) return vec2(1.0);
+    if (z >= 130.0) return vec2(1.0);
     vec2 b = uv / aoTexel - 0.5, f = fract(b);
     vec2 b0 = (floor(b) + 0.5) * aoTexel;
-    float sAO = 0.0, sCS = 0.0, ws = 0.0;
-    float falloff = -1.0 / (0.02 * z + 0.05);
-    for (int i = 0; i < 4; i++) {
-        vec2 o = vec2(float(i & 1), float(i >> 1));
-        vec2 suv = b0 + o * aoTexel;
-        vec2 a = texture(aoTex, suv).rg;
-        float az = texture(aoDepthTex, suv).r;
-        float w = (o.x > 0.5 ? f.x : 1.0 - f.x) * (o.y > 0.5 ? f.y : 1.0 - f.y) * exp(abs(az - z) * falloff) + 1e-4;
-        sAO += a.r * w;
-        sCS += a.g * w;
-        ws += w;
-    }
-    return vec2(sAO / ws, sCS / ws);
+    vec2 uv00 = b0;
+    vec2 uv10 = b0 + vec2(aoTexel.x, 0.0);
+    vec2 uv01 = b0 + vec2(0.0, aoTexel.y);
+    vec2 uv11 = b0 + aoTexel;
+    vec4 az = vec4(texture(aoDepthTex, uv00).r, texture(aoDepthTex, uv10).r,
+                   texture(aoDepthTex, uv01).r, texture(aoDepthTex, uv11).r);
+    vec2 a00 = texture(aoTex, uv00).rg;
+    vec2 a10 = texture(aoTex, uv10).rg;
+    vec2 a01 = texture(aoTex, uv01).rg;
+    vec2 a11 = texture(aoTex, uv11).rg;
+    vec4 bw = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    float falloff2 = -1.44269504 / (0.02 * z + 0.05);
+    vec4 w = bw * exp2(abs(az - z) * falloff2) + 1e-4;
+    float ws = w.x + w.y + w.z + w.w;
+    return (a00 * w.x + a10 * w.y + a01 * w.z + a11 * w.w) / ws;
 }
 
 // Jimenez multi-bounce colored AO approximation: keeps corners deeply grounded without looking dirty/sooty
@@ -798,15 +871,15 @@ void main() {
         c = sharp * sharp;
     }
 
-    // IGN-jittered 7-tap radial speed blur (eliminates ring banding at high speed)
+    // IGN-jittered 5-tap radial speed blur (eliminates ring banding at high speed)
     if (k > 0.0005) {
         vec3 blurred = decodeIn(c0.rgb);
         float jit = ign(gl_FragCoord.xy);
-        for (int i = 1; i < 7; i++) {
-            vec2 suv = uv - d * k * (float(i) + jit - 0.5);
+        for (int i = 1; i < 5; i++) {
+            vec2 suv = uv - d * (k * 1.35) * (float(i) + jit - 0.5);
             blurred += decodeIn(texture(texture0, suv).rgb);
         }
-        c = mix(c, blurred / 7.0, smoothstep(0.0005, 0.0015, k));
+        c = mix(c, blurred * 0.2, smoothstep(0.0005, 0.0015, k));
     }
 
     // Multi-bounce colored AO + short-range contact shadows (SSCS) in linear space
@@ -820,44 +893,9 @@ void main() {
         c *= mix(vec3(1.0), aoRGB * aocs.y, aoWeight);
     }
 
-    // 4-level Karis/Tent linear HDR bloom (bloomB folded into bloomA during upsample -> 1 full-res fetch)
+    // 4-level Karis/Tent linear HDR bloom + half-res sun shafts folded into bloomA (1 full-res bilinear fetch)
     if (params.z > 0.001) {
         c += texture(bloomTex, uv).rgb * (0.52 * params.z);
-    }
-
-    // 8-tap IGN-jittered golden-hour sun shafts gated by BOTH near-pass msDepthTex AND scene.texture luminance
-    // (ensures far-pass mountains, Marin Headlands, and Golden Gate towers properly block sun shafts)
-    if (sunScreen.z > 0.005) {
-        vec2 toSun = sunScreen.xy - uv;
-        float distS = length(toSun);
-        float radMask = exp(-distS * 2.1);
-        if (radMask > 0.01) {
-            vec2 stepV = toSun * (min(distS, 0.72) / max(distS, 1e-4)) * (1.0 / 8.0);
-            float jit = ign(gl_FragCoord.xy);
-            ivec2 dsz = textureSize(depthTex);
-            float shaftAcc = 0.0;
-            float decay = 1.0;
-            for (int i = 0; i < 8; i++) {
-                vec2 suv = uv + stepV * (float(i) + jit);
-                if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
-                ivec2 dp = clamp(ivec2(floor(suv * vec2(dsz))), ivec2(0), dsz - 1);
-                // Medium has no AO. Odd sizes leave one row or column
-                // outside the packed region, so read those pixels directly.
-                bool openRay;
-                if (aoInfo.x > .5 && all(lessThan(dp / 2, dsz / 2))) {
-                    int mask = int(texelFetch(aoTex, dp / 2, 0).a * 255.0 + 0.5);
-                    openRay = (mask & (1 << ((dp.x & 1) + 2 * (dp.y & 1)))) != 0;
-                } else openRay = texelFetch(depthTex, dp, 0).r > .9999;
-                if (openRay) {
-                    vec3 sc = decodeIn(texture(texture0, suv).rgb);
-                    float lum = dot(sc, vec3(0.2126, 0.7152, 0.0722));
-                    float farOpen = smoothstep(0.55, 1.25, lum);
-                    shaftAcc += farOpen * decay;
-                }
-                decay *= 0.86;
-            }
-            c += shaftCol * (shaftAcc * (1.0 / 8.0) * radMask * sunScreen.z);
-        }
     }
 
     // Linear white balance & filmic HDR tone mapping

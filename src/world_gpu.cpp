@@ -65,21 +65,26 @@ static void endStatic(const DrawState& st) {
     rlDisableShader();
 }
 
-void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly) {
+void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly, bool airborne) {
     Matrix mvp{};
-    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, !coverOnly);
+    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, !coverOnly && !slim);
     ViewFrustum fr = ViewFrustum::fromMVP(cam, mvp);
     auto& vis = drawScratch->vis;
     vis.clear();
+    const float detStaticMax = airborne ? 95.f : 155.f;
+    const float detNoShadMax = airborne ? 60.f : 115.f;
 
     auto consider = [&](const Chunk& ch) {
         if (coverOnly && ch.layer != LAYER_MAIN) return;
         if (slim && (ch.layer == LAYER_DETAIL_STATIC || ch.layer == LAYER_DETAIL_NOSHADOW || ch.layer == LAYER_INTERIOR)) return;
+        if (airborne && ch.layer == LAYER_INTERIOR) return;
         float nearest = fr.testBox(ch.mn, ch.mx, nearD, farD);
         if (nearest < 0) return;
         if (ch.layer != LAYER_MAIN) {
             float dc = boxDist2D(ch.c0, ch.c1, cam.position.x, cam.position.z);
-            if ((ch.layer == LAYER_DETAIL || ch.layer == LAYER_DETAIL_STATIC || ch.layer == LAYER_DETAIL_NOSHADOW) && dc >= DETAIL_DIST) return;
+            if (ch.layer == LAYER_DETAIL && dc >= DETAIL_DIST) return;
+            if (ch.layer == LAYER_DETAIL_STATIC && dc >= detStaticMax) return;
+            if (ch.layer == LAYER_DETAIL_NOSHADOW && dc >= detNoShadMax) return;
             if (ch.layer == LAYER_INTERIOR && nearest > INTERIOR_DIST) return;
         }
         float cx = 0.5f * (ch.mn.x + ch.mx.x) - cam.position.x;
@@ -119,14 +124,16 @@ void World::drawPass(const Camera3D& cam, float nearD, float farD, const Shader&
         std::sort(visFol.begin(), visFol.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         for (const auto& it : visFol) drawChunk(st, *it.second, slim);
 
-        Vector3 e = cam.position;
-        for (const auto& kv : interiorMesh) {
-            const House& h = houses[interiorSrc[kv.first].houseIdx];
-            bool inside = e.x > h.x0 && e.x < h.x1 && e.z > h.z0 && e.z < h.z1;
-            float front = h.facing == 0 ? h.z0 - e.z : h.facing == 1 ? e.z - h.z1 : h.facing == 2 ? h.x0 - e.x : e.x - h.x1;
-            if (inside || front > -0.05f) {
-                float nearest = fr.testBox(kv.second.mn, kv.second.mx, nearD, farD);
-                if (nearest >= 0 && nearest <= INTERIOR_DIST) drawChunk(st, kv.second, slim);
+        if (!airborne) {
+            Vector3 e = cam.position;
+            for (const auto& kv : interiorMesh) {
+                const House& h = houses[interiorSrc[kv.first].houseIdx];
+                bool inside = e.x > h.x0 && e.x < h.x1 && e.z > h.z0 && e.z < h.z1;
+                float front = h.facing == 0 ? h.z0 - e.z : h.facing == 1 ? e.z - h.z1 : h.facing == 2 ? h.x0 - e.x : e.x - h.x1;
+                if (inside || front > -0.05f) {
+                    float nearest = fr.testBox(kv.second.mn, kv.second.mx, nearD, farD);
+                    if (nearest >= 0 && nearest <= INTERIOR_DIST) drawChunk(st, kv.second, slim);
+                }
             }
         }
     }
@@ -141,13 +148,13 @@ int World::drawCasters(Matrix lightView, float half, float zFar, const Shader& s
     vis.clear();
     auto cast = [&](const Chunk& ch) {
         if (ch.mx.y < -10.f) return;
+        if (far && (ch.mx.y - ch.mn.y) < 1.8f) return;
         if (!inLightBox(lightView, half, zFar, ch.mn, ch.mx)) return;
         vis.push_back({0.f, (int)ch.vaoFar, 0.f, &ch});
     };
     auto consider = [&](const Chunk& ch) {
         if (ch.layer == LAYER_INTERIOR || ch.layer == LAYER_DETAIL_NOSHADOW) return;
-        if (coarse && ch.layer == LAYER_DETAIL) return;
-        if (far && ch.layer == LAYER_DETAIL_STATIC) return;
+        if (coarse && (ch.layer == LAYER_DETAIL || ch.layer == LAYER_DETAIL_STATIC)) return;
         cast(ch);
     };
     for (const auto& ch : chunks) consider(ch);
@@ -183,7 +190,7 @@ bool World::hasNearWater(Vector3 cam, float rad) const {
 void World::drawWater(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim) {
     if (waterChunks.empty()) return;
     Matrix mvp{};
-    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, true);
+    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, !slim);
     ViewFrustum fr = ViewFrustum::fromMVP(cam, mvp);
     for (const Chunk& ch : waterChunks) {
         Vector3 mn = {ch.mn.x, ch.mn.y - 0.5f, ch.mn.z};
@@ -197,7 +204,7 @@ void World::drawWater(const Camera3D& cam, float nearD, float farD, const Shader
 void World::drawWater(const Shader& sh, bool slim) {
     if (waterChunks.empty()) return;
     Matrix mvp{};
-    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, true);
+    DrawState st = beginStatic(sh, drawScratch->orgCache, mvp, !slim);
     for (const Chunk& ch : waterChunks) drawChunk(st, ch, slim);
     endStatic(st);
 }

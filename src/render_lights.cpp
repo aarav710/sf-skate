@@ -38,7 +38,7 @@ void Renderer::setLamps(const Vector4* l, int n) {
             mark(2, l[i].z - bMin.z, i);
         }
     }
-    const std::pair<const Shader*, const CityLocs*> nearPasses[2] = {{&city, &locCity}, {&citySign, &locSign}};
+    const std::pair<const Shader*, const CityLocs*> nearPasses[3] = {{&city, &locCity}, {&cityNight, &locCityNight}, {&citySign, &locSign}};
     for (const auto& [s, C] : nearPasses) {
         if (n > 0) SetShaderValueV(*s, C->lamps, l, SHADER_UNIFORM_VEC4, n);
         if (n > 0 && C->lampBins >= 0) {
@@ -90,7 +90,7 @@ void Renderer::setCarLights(const Vector4* headPos, const Vector4* headDir, cons
             for (int k = z0; k <= z1; k++) cbins[k][1] |= (1u << i);
         }
     }
-    const std::pair<const Shader*, const CityLocs*> nearPasses[2] = {{&city, &locCity}, {&citySign, &locSign}};
+    const std::pair<const Shader*, const CityLocs*> nearPasses[3] = {{&city, &locCity}, {&cityNight, &locCityNight}, {&citySign, &locSign}};
     for (const auto& [s, C] : nearPasses) {
         if (n > 0) {
             SetShaderValueV(*s, C->carHeadPos, headPos, SHADER_UNIFORM_VEC4, n);
@@ -201,7 +201,7 @@ void Renderer::uploadNightLights(const Camera3D& cam, Vector3 camFwd, float nigh
     auto& scratch = nightLightScratch;
     {
         scratch.clear();
-        const float endIn = 160.f, end2 = endIn * endIn;
+        const float endIn = 125.f, end2 = endIn * endIn;
         if (lampGridW > 0 && lampGridH > 0) {
             int cx0 = (int)floorf((cam.position.x - lampGridX0) / LAMP_GRID_CELL);
             int cz0 = (int)floorf((cam.position.z - lampGridZ0) / LAMP_GRID_CELL);
@@ -220,7 +220,7 @@ void Renderer::uploadNightLights(const Camera3D& cam, Vector3 camFwd, float nigh
             }
         }
         float full, end;
-        int m = trimNearest(scratch, MAXLAMPS, 120.f, endIn, full, end);
+        int m = trimNearest(scratch, MAXLAMPS, 85.f, endIn, full, end);
         Vector4 lamps[MAXLAMPS];
         for (int i = 0; i < m; i++) {
             const Vector3& l = world.lamps[scratch[i].second];
@@ -230,7 +230,7 @@ void Renderer::uploadNightLights(const Camera3D& cam, Vector3 camFwd, float nigh
     }
     {
         scratch.clear();
-        const float endIn = 105.f, end2 = endIn * endIn;
+        const float endIn = 85.f, end2 = endIn * endIn;
         traffic.forEachCarNear(cam.position, 3, [&](int i) {
             const Car& c = traffic.cars[i];
             if (!c.placed || c.type == CT_PEDALBUS) return;
@@ -239,7 +239,7 @@ void Renderer::uploadNightLights(const Camera3D& cam, Vector3 camFwd, float nigh
                 scratch.push_back({d2, i});
         });
         float full, end;
-        int nc = trimNearest(scratch, MAXCARLIGHTS, 70.f, endIn, full, end);
+        int nc = trimNearest(scratch, MAXCARLIGHTS, 55.f, endIn, full, end);
         Vector4 hPos[MAXCARLIGHTS], hDir[MAXCARLIGHTS], tPos[MAXCARLIGHTS];
         for (int i = 0; i < nc; i++) {
             const Car& c = traffic.cars[scratch[i].second];

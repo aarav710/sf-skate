@@ -10,7 +10,7 @@ static void drawTramTrack(World& w, Vector2 a, Vector2 b) {
     for (float lane : {-2.4f, 2.4f})
         for (float off : {-0.72f, 0.72f}) {
             Vector2 o = Vector2Scale(r, lane + off);
-            roadStrip(w, Vector2Add(a, o), Vector2Add(b, o), 0.06f, 0.06f, 0, 0.105f, steel, 6.f);
+            roadStrip(w, Vector2Add(a, o), Vector2Add(b, o), 0.06f, 0.06f, 0, 0.105f, steel, 6.f, true);
         }
     // overhead wire poles
     for (float s = 9; s < L - 5; s += 35)

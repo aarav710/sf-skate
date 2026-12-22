@@ -68,7 +68,7 @@ struct FrontInfo {
 };
 
 // A house body with a doorway cut through its street wall (the other three sides and the roof as a plain box).
-static void shellMesh(MeshBuilder& m, float x0, float z0, float x1, float z1, float base, float top, int facing,
+static void shellMesh(MeshBuilder& m, MeshBuilder& mNoSh, float x0, float z0, float x1, float z1, float base, float top, int facing,
                       float cDoor, float floorY, Color side, Color roof, float ao, Color trim, Color floorC) {
     signed char was = m.smooth;
     if (m.smooth == SMOOTH_CRISP) m.smooth = SMOOTH_FLAT;
@@ -90,12 +90,15 @@ static void shellMesh(MeshBuilder& m, float x0, float z0, float x1, float z1, fl
     m.quadC(F.P(fu0, base, 0), F.P(d0, base, 0), F.P(d0, top, 0), F.P(fu0, top, 0), sb, sb, side, side);
     m.quadC(F.P(d1, base, 0), F.P(fu1, base, 0), F.P(fu1, top, 0), F.P(d1, top, 0), sb, sb, side, side);
     m.quad(F.P(d0, dTop, 0), F.P(d1, dTop, 0), F.P(d1, top, 0), F.P(d0, top, 0), side);
-    // reveals, header underside and sill
-    m.quad(F.P(d0, floorY, 0), F.P(d0, floorY, -WALL_T), F.P(d0, dTop, -WALL_T), F.P(d0, dTop, 0), trim);
-    m.quad(F.P(d1, floorY, 0), F.P(d1, floorY, -WALL_T), F.P(d1, dTop, -WALL_T), F.P(d1, dTop, 0), trim);
-    m.quad(F.P(d0, dTop, 0), F.P(d1, dTop, 0), F.P(d1, dTop, -WALL_T), F.P(d0, dTop, -WALL_T), trim);
-    m.quad(F.P(d0, floorY + 0.01f, 0), F.P(d1, floorY + 0.01f, 0), F.P(d1, floorY + 0.01f, -WALL_T), F.P(d0, floorY + 0.01f, -WALL_T), floorC);
     m.smooth = was;
+    // Doorway reveals, header underside and sill (near-only detail, hidden past 200 m)
+    signed char wasN = mNoSh.smooth;
+    if (mNoSh.smooth == SMOOTH_CRISP) mNoSh.smooth = SMOOTH_FLAT;
+    mNoSh.quad(F.P(d0, floorY, 0), F.P(d0, floorY, -WALL_T), F.P(d0, dTop, -WALL_T), F.P(d0, dTop, 0), trim);
+    mNoSh.quad(F.P(d1, floorY, 0), F.P(d1, floorY, -WALL_T), F.P(d1, dTop, -WALL_T), F.P(d1, dTop, 0), trim);
+    mNoSh.quad(F.P(d0, dTop, 0), F.P(d1, dTop, 0), F.P(d1, dTop, -WALL_T), F.P(d0, dTop, -WALL_T), trim);
+    mNoSh.quad(F.P(d0, floorY + 0.01f, 0), F.P(d1, floorY + 0.01f, 0), F.P(d1, floorY + 0.01f, -WALL_T), F.P(d0, floorY + 0.01f, -WALL_T), floorC);
+    mNoSh.smooth = wasN;
 }
 
 // Victorian / Edwardian / Queen Anne street front: Pass 1 (layout, RNG draws, FrontInfo, zero mesh vertices).
@@ -238,16 +241,21 @@ static void projectingTrim(const Facade& f, float a, float b, float y, float dep
 }
 
 // Victorian / Edwardian / Queen Anne street front: Pass 2 (pure mesh emission, thread-safe per MeshBuilder).
-static void victorianFrontEmit(const World& w, MeshBuilder& m, const VicPlan& vp) {
+// Main silhouettes (plinth, bay, turret, cornice, gable, chimney) go to `m` (LAYER_MAIN).
+// Close-range 3D features (stoops, stairs, handrails) go to `mDet` (LAYER_DETAIL_STATIC).
+// Flush facade trims (door panels, mail slots, projecting sills, brackets, corner boards) go to `mNoSh` (LAYER_DETAIL_NOSHADOW).
+static void victorianFrontEmit(const World& w, MeshBuilder& m, MeshBuilder& mDet, MeshBuilder& mNoSh, const VicPlan& vp) {
     Facade F{m, vp.x0, vp.z0, vp.x1, vp.z1, vp.facing};
+    Facade FD{mDet, vp.x0, vp.z0, vp.x1, vp.z1, vp.facing};
+    Facade FN{mNoSh, vp.x0, vp.z0, vp.x1, vp.z1, vp.facing};
     float fu0 = vp.facing < 2 ? vp.x0 : vp.z0, fu1 = vp.facing < 2 ? vp.x1 : vp.z1, fw = fu1 - fu0;
     float depth = vp.facing < 2 ? vp.z1 - vp.z0 : vp.x1 - vp.x0;
     auto ground = [&](float u) { Vector3 p = F.P(u, 0, 0); return w.terrain(p.x, p.z); };
     Color glassC = col(50, 66, 84);
     float top2 = vp.L0 - 0.12f;
 
-    // plinth (raised basement) with a garage on Sunset houses
-    if (!vp.sunset) F.panel(fu0, fu1, vp.gLow - 0.4f, top2, 0.05f, vp.plinth);
+    // plinth (raised basement, 5 cm flush panel) -> near-only detail
+    if (!vp.sunset) FN.panel(fu0, fu1, vp.gLow - 0.4f, top2, 0.05f, vp.plinth);
 
     // bay window or turret
     if (vp.turret) {
@@ -262,7 +270,7 @@ static void victorianFrontEmit(const World& w, MeshBuilder& m, const VicPlan& vp
         // Keep the relief to the first two street-facing rows of the bay.
         float floor = vp.L0 + (vp.sunset ? STOREY : 0.f);
         for (int row = 0; row < 2 && floor + STOREY * 0.83f <= vp.by1; ++row, floor += STOREY)
-            projectingTrim(F, vp.cBay - vp.fhw, vp.cBay + vp.fhw, floor + STOREY * 0.27f - 0.115f, vp.D, vp.trim);
+            projectingTrim(FN, vp.cBay - vp.fhw, vp.cBay + vp.fhw, floor + STOREY * 0.27f - 0.115f, vp.D, vp.trim);
     }
 
     Color conc = col(188, 184, 176), concSide = col(158, 154, 146), rail = col(40, 44, 48, M_METAL);
@@ -270,103 +278,103 @@ static void victorianFrontEmit(const World& w, MeshBuilder& m, const VicPlan& vp
         float rise = vp.L0 - vp.yStart, run = vp.uL - vp.uA;
         int ns = std::clamp((int)ceilf(rise / 0.19f), 2, 40);
         float yBase = vp.gLow - 1.5f;
-        signed char was = m.smooth;
-        if (m.smooth == SMOOTH_CRISP) m.smooth = SMOOTH_FLAT;
-        Vector3 hub = F.P(vp.uL, yBase, 1.4f);
+        signed char was = mDet.smooth;
+        if (mDet.smooth == SMOOTH_CRISP) mDet.smooth = SMOOTH_FLAT;
+        Vector3 hub = FD.P(vp.uL, yBase, 1.4f);
         for (int i = 0; i < ns; i++) {
             float ua = vp.uA + run * i / ns, ub = vp.uA + run * (i + 1) / ns;
             float yTop = vp.yStart + rise * i / ns;
             float yPrev = i == 0 ? yBase : vp.yStart + rise * (i - 1) / ns;
             // tread (top) and riser (exposed step face)
-            m.quad(F.P(ua, yTop, 0), F.P(ub, yTop, 0), F.P(ub, yTop, 1.4f), F.P(ua, yTop, 1.4f), conc);
-            m.quad(F.P(ua, yPrev, 0), F.P(ua, yPrev, 1.4f), F.P(ua, yTop, 1.4f), F.P(ua, yTop, 0), concSide);
+            mDet.quad(FD.P(ua, yTop, 0), FD.P(ub, yTop, 0), FD.P(ub, yTop, 1.4f), FD.P(ua, yTop, 1.4f), conc);
+            mDet.quad(FD.P(ua, yPrev, 0), FD.P(ua, yPrev, 1.4f), FD.P(ua, yTop, 1.4f), FD.P(ua, yTop, 0), concSide);
             // outer stringer face at o=1.4 as star-shaped fan from bottom-high corner (zero buried internal faces)
-            Vector3 pT0 = F.P(ua, yTop, 1.4f), pT1 = F.P(ub, yTop, 1.4f), pB = F.P(ua, yPrev, 1.4f);
-            m.tri(hub, pT1, pT0, concSide);
-            m.tri(hub, pT0, pB, concSide);
+            Vector3 pT0 = FD.P(ua, yTop, 1.4f), pT1 = FD.P(ub, yTop, 1.4f), pB = FD.P(ua, yPrev, 1.4f);
+            mDet.tri(hub, pT1, pT0, concSide);
+            mDet.tri(hub, pT0, pB, concSide);
         }
-        F.frontBox(vp.lu0, vp.lu1, yBase, vp.L0, 0, 1.4f, concSide, false);
-        m.quad(F.P(vp.lu0, vp.L0, 0), F.P(vp.lu1, vp.L0, 0), F.P(vp.lu1, vp.L0, 1.4f), F.P(vp.lu0, vp.L0, 1.4f), conc);
-        m.smooth = was;
-        m.beam(F.P(vp.uA, vp.yStart + 0.95f, 1.3f), F.P(vp.uL, vp.L0 + 0.95f, 1.3f), 0.06f, 0.06f, rail);
-        m.beam(F.P(vp.uL, vp.L0 + 0.95f, 1.3f), F.P(vp.uL > vp.cDoor ? vp.lu1 : vp.lu0, vp.L0 + 0.95f, 1.3f), 0.06f, 0.06f, rail);
+        FD.frontBox(vp.lu0, vp.lu1, yBase, vp.L0, 0, 1.4f, concSide, false);
+        mDet.quad(FD.P(vp.lu0, vp.L0, 0), FD.P(vp.lu1, vp.L0, 0), FD.P(vp.lu1, vp.L0, 1.4f), FD.P(vp.lu0, vp.L0, 1.4f), conc);
+        mDet.smooth = was;
+        mDet.beam(FD.P(vp.uA, vp.yStart + 0.95f, 1.3f), FD.P(vp.uL, vp.L0 + 0.95f, 1.3f), 0.06f, 0.06f, rail);
+        mDet.beam(FD.P(vp.uL, vp.L0 + 0.95f, 1.3f), FD.P(vp.uL > vp.cDoor ? vp.lu1 : vp.lu0, vp.L0 + 0.95f, 1.3f), 0.06f, 0.06f, rail);
         for (int k = 0; k <= 5; k++) {
             float u = lerpf(vp.uA, vp.uL, k / 5.f), yy = lerpf(vp.yStart, vp.L0, k / 5.f);
-            m.beam(F.P(u, yy, 1.3f), F.P(u, yy + 0.95f, 1.3f), 0.06f, 0.06f, rail, false);
+            mDet.beam(FD.P(u, yy, 1.3f), FD.P(u, yy + 0.95f, 1.3f), 0.06f, 0.06f, rail, false);
         }
     } else if (vp.H > 0.1f) {
         Color stC = col(176, 172, 164);
         float u0 = vp.cDoor - 0.9f, u1 = vp.cDoor + 0.9f, yBase = vp.gd - 0.4f;
-        signed char was = m.smooth;
-        if (m.smooth == SMOOTH_CRISP) m.smooth = SMOOTH_FLAT;
-        Vector3 hubL = F.P(u0, yBase, 0), hubR = F.P(u1, yBase, 0);
+        signed char was = mDet.smooth;
+        if (mDet.smooth == SMOOTH_CRISP) mDet.smooth = SMOOTH_FLAT;
+        Vector3 hubL = FD.P(u0, yBase, 0), hubR = FD.P(u1, yBase, 0);
         for (int i = 1; i <= vp.ns; i++) {
             float yTop = vp.gd + vp.H * i / vp.ns;
             float yPrev = i == 1 ? yBase : vp.gd + vp.H * (i - 1) / vp.ns;
             float oFront = vp.tread * (vp.ns - i + 1);
             float oBack = vp.tread * (vp.ns - i);
             // tread and riser only (no buried overlap)
-            m.quad(F.P(u0, yTop, oBack), F.P(u1, yTop, oBack), F.P(u1, yTop, oFront), F.P(u0, yTop, oFront), stC);
-            m.quad(F.P(u0, yPrev, oFront), F.P(u1, yPrev, oFront), F.P(u1, yTop, oFront), F.P(u0, yTop, oFront), stC);
+            mDet.quad(FD.P(u0, yTop, oBack), FD.P(u1, yTop, oBack), FD.P(u1, yTop, oFront), FD.P(u0, yTop, oFront), stC);
+            mDet.quad(FD.P(u0, yPrev, oFront), FD.P(u1, yPrev, oFront), FD.P(u1, yTop, oFront), FD.P(u0, yTop, oFront), stC);
             // left and right side stringers as star-shaped fans from bottom-back corner (eliminates stacked z-fighting)
-            m.tri(hubL, F.P(u0, yTop, oBack), F.P(u0, yTop, oFront), stC);
-            m.tri(hubL, F.P(u0, yTop, oFront), F.P(u0, yPrev, oFront), stC);
-            m.tri(hubR, F.P(u1, yTop, oBack), F.P(u1, yTop, oFront), stC);
-            m.tri(hubR, F.P(u1, yTop, oFront), F.P(u1, yPrev, oFront), stC);
+            mDet.tri(hubL, FD.P(u0, yTop, oBack), FD.P(u0, yTop, oFront), stC);
+            mDet.tri(hubL, FD.P(u0, yTop, oFront), FD.P(u0, yPrev, oFront), stC);
+            mDet.tri(hubR, FD.P(u1, yTop, oBack), FD.P(u1, yTop, oFront), stC);
+            mDet.tri(hubR, FD.P(u1, yTop, oFront), FD.P(u1, yPrev, oFront), stC);
         }
-        m.smooth = was;
+        mDet.smooth = was;
     }
     if (vp.enter) {
-        F.panel(vp.cDoor - DOOR_HW - 0.18f, vp.cDoor - DOOR_HW, vp.L0, vp.L0 + OPEN_H + 0.35f, 0.07f, vp.trim);
-        F.panel(vp.cDoor + DOOR_HW, vp.cDoor + DOOR_HW + 0.18f, vp.L0, vp.L0 + OPEN_H + 0.35f, 0.07f, vp.trim);
-        F.panel(vp.cDoor - DOOR_HW - 0.18f, vp.cDoor + DOOR_HW + 0.18f, vp.L0 + OPEN_H, vp.L0 + OPEN_H + 0.35f, 0.07f, vp.trim);
-        F.panel(vp.cDoor - DOOR_HW - 0.1f, vp.cDoor + DOOR_HW + 0.1f, vp.L0 + OPEN_H + 0.05f, vp.L0 + OPEN_H + 0.3f, 0.09f, glassC);
-        projectingTrim(F, vp.cDoor - DOOR_HW - 0.22f, vp.cDoor + DOOR_HW + 0.22f,
+        FN.panel(vp.cDoor - DOOR_HW - 0.18f, vp.cDoor - DOOR_HW, vp.L0, vp.L0 + OPEN_H + 0.35f, 0.07f, vp.trim);
+        FN.panel(vp.cDoor + DOOR_HW, vp.cDoor + DOOR_HW + 0.18f, vp.L0, vp.L0 + OPEN_H + 0.35f, 0.07f, vp.trim);
+        FN.panel(vp.cDoor - DOOR_HW - 0.18f, vp.cDoor + DOOR_HW + 0.18f, vp.L0 + OPEN_H, vp.L0 + OPEN_H + 0.35f, 0.07f, vp.trim);
+        FN.panel(vp.cDoor - DOOR_HW - 0.1f, vp.cDoor + DOOR_HW + 0.1f, vp.L0 + OPEN_H + 0.05f, vp.L0 + OPEN_H + 0.3f, 0.09f, glassC);
+        projectingTrim(FN, vp.cDoor - DOOR_HW - 0.22f, vp.cDoor + DOOR_HW + 0.22f,
                        vp.L0 + OPEN_H + 0.35f, 0.f, vp.accent);
     } else {
         float dh = vp.doorY < vp.L0 ? std::clamp(vp.L0 - 0.6f - vp.doorY, 2.1f, 2.5f) : 2.5f;
-        F.panel(vp.cDoor - 0.62f, vp.cDoor + 0.62f, vp.doorY, vp.doorY + dh + 0.45f, 0.07f, vp.trim);
-        F.panel(vp.cDoor - 0.46f, vp.cDoor + 0.46f, vp.doorY, vp.doorY + dh, 0.1f, vp.doorC);
-        F.panel(vp.cDoor - 0.46f, vp.cDoor + 0.46f, vp.doorY + dh + 0.08f, vp.doorY + dh + 0.35f, 0.1f, glassC);
+        FN.panel(vp.cDoor - 0.62f, vp.cDoor + 0.62f, vp.doorY, vp.doorY + dh + 0.45f, 0.07f, vp.trim);
+        FN.panel(vp.cDoor - 0.46f, vp.cDoor + 0.46f, vp.doorY, vp.doorY + dh, 0.1f, vp.doorC);
+        FN.panel(vp.cDoor - 0.46f, vp.cDoor + 0.46f, vp.doorY + dh + 0.08f, vp.doorY + dh + 0.35f, 0.1f, glassC);
         // Paired raised door panels and a brass mail slot below the transom.
         for (float u : {vp.cDoor - 0.19f, vp.cDoor + 0.19f}) {
-            F.panel(u - 0.15f, u + 0.15f, vp.doorY + 0.18f, vp.doorY + 0.85f, 0.12f, scaleC(vp.doorC, 0.66f));
-            F.panel(u - 0.15f, u + 0.15f, vp.doorY + 1.2f, vp.doorY + dh - 0.14f, 0.12f, scaleC(vp.doorC, 1.32f));
+            FN.panel(u - 0.15f, u + 0.15f, vp.doorY + 0.18f, vp.doorY + 0.85f, 0.12f, scaleC(vp.doorC, 0.66f));
+            FN.panel(u - 0.15f, u + 0.15f, vp.doorY + 1.2f, vp.doorY + dh - 0.14f, 0.12f, scaleC(vp.doorC, 1.32f));
         }
-        F.panel(vp.cDoor - 0.16f, vp.cDoor + 0.16f, vp.doorY + 0.99f, vp.doorY + 1.065f, 0.13f, col(184, 141, 72, M_METAL));
+        FN.panel(vp.cDoor - 0.16f, vp.cDoor + 0.16f, vp.doorY + 0.99f, vp.doorY + 1.065f, 0.13f, col(184, 141, 72, M_METAL));
     }
 
     if (vp.sunset) {
         float gc = vp.nc ? (vp.cDoor == vp.cs[0] ? vp.cs[vp.nc - 1] : vp.cs[0]) : fu0 + fw * 0.3f;
         float gw = std::min(1.25f, std::min(gc - fu0 - 0.05f, fu1 - 0.05f - gc));
         float gg = std::min(ground(gc - gw), ground(gc + gw)) - 0.3f;
-        F.panel(gc - gw, gc + gw, gg, vp.L0 + 2.4f, 0.08f, vp.gdoor);
-        F.panel(gc - gw, gc + gw, vp.L0 + 2.4f, vp.L0 + 3.05f, 0.08f, withMat(scaleC(vp.sideC, 1.0f), M_PLAIN));
+        FN.panel(gc - gw, gc + gw, gg, vp.L0 + 2.4f, 0.08f, vp.gdoor);
+        FN.panel(gc - gw, gc + gw, vp.L0 + 2.4f, vp.L0 + 3.05f, 0.08f, withMat(scaleC(vp.sideC, 1.0f), M_PLAIN));
         for (int k = 1; k <= 2; k++) {
             float yy = gg + (vp.L0 + 2.4f - gg) * k / 3.f;
-            F.panel(gc - gw, gc + gw, yy - 0.03f, yy + 0.03f, 0.1f, scaleC(vp.gdoor, 0.6f));
+            FN.panel(gc - gw, gc + gw, yy - 0.03f, yy + 0.03f, 0.1f, scaleC(vp.gdoor, 0.6f));
         }
     }
 
     // corner boards between neighbours
-    F.panel(fu0, fu0 + 0.2f, vp.gLow - 0.4f, vp.top, 0.05f, vp.trim);
-    F.panel(fu1 - 0.2f, fu1, vp.gLow - 0.4f, vp.top, 0.05f, vp.trim);
+    FN.panel(fu0, fu0 + 0.2f, vp.gLow - 0.4f, vp.top, 0.05f, vp.trim);
+    FN.panel(fu1 - 0.2f, fu1, vp.gLow - 0.4f, vp.top, 0.05f, vp.trim);
 
-    // cornice with paired brackets between the windows
+    // cornice with paired brackets between the windows (thin projecting trim -> near-only detail)
     if (vp.sunset) {
-        F.frontBox(fu0, fu1, vp.top - 0.35f, vp.top + 0.25f, 0, 0.3f, vp.trim);
+        FD.frontBox(fu0, fu1, vp.top - 0.35f, vp.top + 0.25f, 0, 0.3f, vp.trim);
     } else {
-        F.frontBox(fu0, fu1, vp.top - 0.4f, vp.top + 0.2f, 0, 0.55f, vp.trim);
-        signed char was = m.smooth;
-        if (m.smooth == SMOOTH_CRISP) m.smooth = SMOOTH_FLAT;
+        FD.frontBox(fu0, fu1, vp.top - 0.4f, vp.top + 0.2f, 0, 0.55f, vp.trim);
+        signed char was = mNoSh.smooth;
+        if (mNoSh.smooth == SMOOTH_CRISP) mNoSh.smooth = SMOOTH_FLAT;
         for (int i = 0; i < vp.nc; i++)
             for (int s = -1; s <= 1; s += 2) {
                 float bu = vp.cs[i] + s * 0.85f;
                 if (bu < fu0 + 0.3f || bu > fu1 - 0.3f) continue;
-                F.m.quad(F.P(bu - 0.13f, vp.top - 0.4f, 0.1f), F.P(bu + 0.13f, vp.top - 0.4f, 0.1f),
-                         F.P(bu + 0.05f, vp.top - 1.0f, 0.1f), F.P(bu - 0.05f, vp.top - 1.0f, 0.1f), vp.trim);
+                mNoSh.quad(FN.P(bu - 0.13f, vp.top - 0.4f, 0.1f), FN.P(bu + 0.13f, vp.top - 0.4f, 0.1f),
+                           FN.P(bu + 0.05f, vp.top - 1.0f, 0.1f), FN.P(bu - 0.05f, vp.top - 1.0f, 0.1f), vp.trim);
             }
-        m.smooth = was;
+        mNoSh.smooth = was;
     }
 
     // roofline: front gable (Queen Anne / Stick) with bargeboards and attic window, or a pediment
@@ -377,36 +385,41 @@ static void victorianFrontEmit(const World& w, MeshBuilder& m, const VicPlan& vp
         signed char was = m.smooth;
         if (m.smooth == SMOOTH_CRISP) m.smooth = SMOOTH_FLAT;
         m.gable(vp.x0, vp.x1, vp.z0, vp.z1, vp.top, rise, vp.facing < 2 ? 1 : 0, vp.roofC, wall);
+        m.smooth = was;
+        signed char wasN = mNoSh.smooth;
+        if (mNoSh.smooth == SMOOTH_CRISP) mNoSh.smooth = SMOOTH_FLAT;
         for (int s = -1; s <= 1; s += 2) {
             float ue = s < 0 ? fu0 : fu1;
-            F.m.quad(F.P(ue, vp.top + 0.1f, 0.04f), F.P(um, vp.top + rise, 0.04f), F.P(um, vp.top + rise - 0.45f, 0.04f),
-                     F.P(ue, vp.top - 0.35f, 0.04f), vp.trim);
+            mNoSh.quad(FN.P(ue, vp.top + 0.1f, 0.04f), FN.P(um, vp.top + rise, 0.04f), FN.P(um, vp.top + rise - 0.45f, 0.04f),
+                       FN.P(ue, vp.top - 0.35f, 0.04f), vp.trim);
         }
-        m.smooth = was;
+        mNoSh.smooth = wasN;
         float ay0 = vp.top + rise * 0.2f, ay1 = vp.top + rise * 0.62f;
-        F.panel(um - 0.5f, um + 0.5f, ay0 - 0.1f, ay1 + 0.1f, 0.04f, vp.trim);
-        F.panel(um - 0.38f, um + 0.38f, ay0, ay1, 0.06f, glassC);
+        FN.panel(um - 0.5f, um + 0.5f, ay0 - 0.1f, ay1 + 0.1f, 0.04f, vp.trim);
+        FN.panel(um - 0.38f, um + 0.38f, ay0, ay1, 0.06f, glassC);
     } else if (vp.hasPediment) {
-        F.tri(um - 1.4f, vp.top + 0.2f, um + 1.4f, vp.top + 0.2f, um, vp.top + 1.15f, 0.06f, vp.trim);
-        F.tri(um - 0.85f, vp.top + 0.3f, um + 0.85f, vp.top + 0.3f, um, vp.top + 0.85f, 0.08f, scaleC(vp.sideC, 0.9f));
+        FN.tri(um - 1.4f, vp.top + 0.2f, um + 1.4f, vp.top + 0.2f, um, vp.top + 1.15f, 0.06f, vp.trim);
+        FN.tri(um - 0.85f, vp.top + 0.3f, um + 0.85f, vp.top + 0.3f, um, vp.top + 0.85f, 0.08f, scaleC(vp.sideC, 0.9f));
     } else if (vp.hasChimney) {
         F.box(vp.chimneyU - 0.45f, vp.chimneyU + 0.45f, vp.top - 0.2f, vp.top + 1.9f, -depth * 0.45f - 0.45f, -depth * 0.45f + 0.45f, col(146, 84, 68));
     }
 }
 
-void emitBuildingMesh(World& w, MeshBuilder& m, const BuildingJob& j,
-                             std::vector<Platform>* deferPlats, std::vector<Seat>* deferSeats) {
-    if (j.victorian) victorianFrontEmit(w, m, j.vic);
+void emitBuildingMesh(World& w, MeshBuilder& m, MeshBuilder* mDetPtr, MeshBuilder* mNoShPtr, const BuildingJob& j,
+                      std::vector<Platform>* deferPlats, std::vector<Seat>* deferSeats) {
+    MeshBuilder& mDet = mDetPtr ? *mDetPtr : m;
+    MeshBuilder& mNoSh = mNoShPtr ? *mNoShPtr : m;
+    if (j.victorian) victorianFrontEmit(w, m, mDet, mNoSh, j.vic);
     if (j.enter) {
         Color floorCol = j.shopKind != SHOP_NONE ? col(218, 206, 186, M_INTERIOR) : col(150, 108, 70, M_INTERIOR);
-        shellMesh(m, j.x0, j.z0, j.x1, j.z1, j.base, j.top, j.facing, j.cDoor, j.L0, j.side, j.roof, 0.72f, j.trim, floorCol);
-        Facade F{m, j.x0, j.z0, j.x1, j.z1, j.facing};
-        Vector3 la = F.P(j.cDoor - DOOR_HW + 0.03f, j.L0, -WALL_T - 0.02f), lb = F.P(j.cDoor - DOOR_HW + 0.03f, j.L0 + 2.5f, -WALL_T - 1.3f);
-        signed char was = m.smooth;
-        if (m.smooth == SMOOTH_CRISP) m.smooth = SMOOTH_FLAT;
-        m.quad(la, F.P(j.cDoor - DOOR_HW + 0.03f, j.L0, -WALL_T - 1.3f), lb, F.P(j.cDoor - DOOR_HW + 0.03f, j.L0 + 2.5f, -WALL_T - 0.02f),
-               withMat(j.doorC, M_INTERIOR));
-        m.smooth = was;
+        shellMesh(m, mNoSh, j.x0, j.z0, j.x1, j.z1, j.base, j.top, j.facing, j.cDoor, j.L0, j.side, j.roof, 0.72f, j.trim, floorCol);
+        Facade FD{mDet, j.x0, j.z0, j.x1, j.z1, j.facing};
+        Vector3 la = FD.P(j.cDoor - DOOR_HW + 0.03f, j.L0, -WALL_T - 0.02f), lb = FD.P(j.cDoor - DOOR_HW + 0.03f, j.L0 + 2.5f, -WALL_T - 1.3f);
+        signed char was = mDet.smooth;
+        if (mDet.smooth == SMOOTH_CRISP) mDet.smooth = SMOOTH_FLAT;
+        mDet.quad(la, FD.P(j.cDoor - DOOR_HW + 0.03f, j.L0, -WALL_T - 1.3f), lb, FD.P(j.cDoor - DOOR_HW + 0.03f, j.L0 + 2.5f, -WALL_T - 0.02f),
+                  withMat(j.doorC, M_INTERIOR));
+        mDet.smooth = was;
     } else {
         m.box({j.x0, j.base, j.z0}, {j.x1, j.top, j.z1}, j.side, j.roof, 0.72f);
     }
@@ -421,6 +434,7 @@ void emitBuildingMesh(World& w, MeshBuilder& m, const BuildingJob& j,
         sp.openDoorU = j.cDoor; sp.openDoorY = j.L0;
         sp.openShopKind = j.shopKind;
         sp.deferPlats = deferPlats; sp.deferSeats = deferSeats;
+        sp.detailM = &mDet; sp.noShadowM = &mNoSh;
         addShopfront(w, m, sp);
         if (!j.rowhouse) {
             Facade F{m, j.x0, j.z0, j.x1, j.z1, j.facing};
@@ -463,13 +477,13 @@ void emitBuildingMesh(World& w, MeshBuilder& m, const BuildingJob& j,
         float y = j.top + ((unit & 1) ? 1.8f : 1.15f);
         Color casing = (unit & 2) ? col(158, 160, 158, M_METAL) : col(165, 151, 131, M_METAL);
         Color vent = col(52, 60, 65, M_METAL);
-        m.box({x - 2, j.top, z - 1.5f}, {x + 2, y, z + 1.5f}, casing);
+        mDet.box({x - 2, j.top, z - 1.5f}, {x + 2, y, z + 1.5f}, casing);
         for (float cx : {x - 0.95f, x + 0.95f}) {
-            m.prism({cx, y, z}, 10, 0.81f, 0.76f, 0.14f, casing, vent);
-            m.prism({cx, y + 0.14f, z}, 6, 0.18f, 0.18f, 0.05f, vent, casing);
+            mDet.prism({cx, y, z}, 10, 0.81f, 0.76f, 0.14f, casing, vent);
+            mDet.prism({cx, y + 0.14f, z}, 6, 0.18f, 0.18f, 0.05f, vent, casing);
         }
         for (int side : {-1, 1}) {
-            Facade grille{m, x - 2, z - 1.5f, x + 2, z + 1.5f, side < 0 ? 0 : 1};
+            Facade grille{mNoSh, x - 2, z - 1.5f, x + 2, z + 1.5f, side < 0 ? 0 : 1};
             for (int row = 0; row < ((unit & 1) ? 5 : 3); ++row) {
                 float h = y - .50f - row * .23f;
                 grille.panel(x - 1.72f, x + 1.72f, h, h + 0.14f, 0.025f, vent);
@@ -752,7 +766,7 @@ void World::addBuilding(float x0, float z0, float x1, float z1, float height, Co
     size_t estimate = victorian ? 200 : (hasShop ? 220 : 30);
     if (roofKind == 2) estimate += 116;
     if (!cityBatchBuilding(*this, (x0 + x1) / 2, (z0 + z1) / 2, bj, estimate)) {
-        emitBuildingMesh(*this, mb((x0 + x1) / 2, (z0 + z1) / 2), bj, nullptr, nullptr);
+        emitBuildingMesh(*this, mb((x0 + x1) / 2, (z0 + z1) / 2), nullptr, nullptr, bj, nullptr, nullptr);
     }
 }
 

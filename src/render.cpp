@@ -17,8 +17,8 @@ const char* Renderer::QUALITY_NAMES[3] = {"Low", "Medium", "High"};
 #include "shaders_city.h"
 #include "shaders_post.h"
 
-static Shader cityShader(bool far, bool sign = false, const char* body = CITY_FS_MAIN) {
-    const auto head = cityShaderPrefix(far, sign);
+static Shader cityShader(bool far, bool sign = false, const char* body = CITY_FS_MAIN, bool noShadow = false, bool dayOnly = false) {
+    const auto head = cityShaderPrefix(far, sign, body == SEA_FS_MAIN, noShadow, dayOnly);
     std::string fs = head + CITY_FS_COMMON + CITY_FS_MATERIALS + body;
     return LoadShaderFromMemory((head + CITY_VS).c_str(), fs.c_str());
 }
@@ -64,11 +64,16 @@ static float cloudCover(float rain) { return lerpf(0.51f, 0.255f, rain); }
 
 void Renderer::init(const World& world) {
     city = cityShader(false, false);
+    cityDay = cityShader(false, false, CITY_FS_MAIN, false, true);
+    cityNight = cityShader(false, false, CITY_FS_MAIN, true, false);
     // Use the same street centres and lane spacing as the generated city.
     auto gridInfo = [](const Grid& g) { return Vector4{g.x0, g.z0, g.sp, g.roadHalf}; };
     Vector4 grids[] = {gridInfo(world.sf), gridInfo(world.oak), gridInfo(world.mp)};
-    SetShaderValueV(city, GetShaderLocation(city, "streetGrid[0]"), grids, SHADER_UNIFORM_VEC4, 3);
+    for (const Shader* s : {&city, &cityDay, &cityNight})
+        SetShaderValueV(*s, GetShaderLocation(*s, "streetGrid[0]"), grids, SHADER_UNIFORM_VEC4, 3);
     cityFar = cityShader(true, false);
+    cityFarDay = cityShader(true, false, CITY_FS_MAIN, false, true);
+    cityFarNight = cityShader(true, false, CITY_FS_MAIN, true, false);
     sea = cityShader(false, false, SEA_FS_MAIN);
     seaFar = cityShader(true, false, SEA_FS_MAIN);
     citySign = cityShader(false, true);
@@ -79,10 +84,12 @@ void Renderer::init(const World& world) {
     extract = LoadShaderFromMemory(nullptr, EXTRACT_FS);
     bloomDown = LoadShaderFromMemory(nullptr, BLOOM_DOWN_FS);
     bloomUp = LoadShaderFromMemory(nullptr, BLOOM_UP_FS);
+    sunShaftsSh = LoadShaderFromMemory(nullptr, SUN_SHAFTS_FS);
     post = LoadShaderFromMemory(nullptr, POST_FS);
     upscale = LoadShaderFromMemory(UPSCALE_VS, UPSCALE_FS);
     locUpscaleTex = GetShaderLocation(upscale, "tex");
-    sky = LoadShaderFromMemory(SKY_VS, SKY_FS);
+    sky = LoadShaderFromMemory(SKY_VS, (std::string("#version 330\n#define USE_CLOUD_TEX 0\n") + SKY_FS).c_str());
+    skyFast = LoadShaderFromMemory(SKY_VS, (std::string("#version 330\n#define USE_CLOUD_TEX 1\n") + SKY_FS).c_str());
     cloud = LoadShaderFromMemory(SKY_VS, CLOUD_FS);
     depthLin = LoadShaderFromMemory(SKY_VS, DEPTH_LIN_FS);
     ssao = LoadShaderFromMemory(nullptr, SSAO_FS);
@@ -91,6 +98,7 @@ void Renderer::init(const World& world) {
     skyLattice = buildSkyLattice();
     int skyUnit = TEX_SKY_LATTICE;
     SetShaderValue(sky, GetShaderLocation(sky, "skyLattice"), &skyUnit, SHADER_UNIFORM_INT);
+    SetShaderValue(skyFast, GetShaderLocation(skyFast, "skyLattice"), &skyUnit, SHADER_UNIFORM_INT);
     SetShaderValue(cloud, GetShaderLocation(cloud, "skyLattice"), &skyUnit, SHADER_UNIFORM_INT);
     int zeroTex = TEX_DIFFUSE;
     SetShaderValue(upscale, locUpscaleTex, &zeroTex, SHADER_UNIFORM_INT);
@@ -138,7 +146,11 @@ void Renderer::init(const World& world) {
         L.lightVP[2] = GetShaderLocation(s, "lightVP2");
     };
     cacheCity(city, locCity);
+    cacheCity(cityDay, locCityDay);
+    cacheCity(cityNight, locCityNight);
     cacheCity(cityFar, locFar);
+    cacheCity(cityFarDay, locFarDay);
+    cacheCity(cityFarNight, locFarNight);
     cacheCity(sea, locSea);
     cacheCity(seaFar, locSeaFar);
     cacheCity(citySign, locSign);
@@ -166,14 +178,18 @@ void Renderer::init(const World& world) {
         L.outScale = GetShaderLocation(s, "outScale");
         L.qual = GetShaderLocation(s, "qual");
         L.useCloudTex = GetShaderLocation(s, "useCloudTex");
+        L.cloudUVScale = GetShaderLocation(s, "cloudUVScale");
         L.cloudRgbTex = GetShaderLocation(s, "cloudRgbTex");
         L.cloudAlphaTex = GetShaderLocation(s, "cloudAlphaTex");
     };
     cacheSky(sky, locSky);
+    cacheSky(skyFast, locSkyFast);
     cacheSky(cloud, locCloud);
     int uCloudRgb = TEX_CLOUD_RGB, uCloudAlpha = TEX_CLOUD_ALPHA;
     if (locSky.cloudRgbTex >= 0) SetShaderValue(sky, locSky.cloudRgbTex, &uCloudRgb, SHADER_UNIFORM_INT);
     if (locSky.cloudAlphaTex >= 0) SetShaderValue(sky, locSky.cloudAlphaTex, &uCloudAlpha, SHADER_UNIFORM_INT);
+    if (locSkyFast.cloudRgbTex >= 0) SetShaderValue(skyFast, locSkyFast.cloudRgbTex, &uCloudRgb, SHADER_UNIFORM_INT);
+    if (locSkyFast.cloudAlphaTex >= 0) SetShaderValue(skyFast, locSkyFast.cloudAlphaTex, &uCloudAlpha, SHADER_UNIFORM_INT);
 
     cacheLook(fx, locFx);
     locFxMode = GetShaderLocation(fx, "fxMode");
@@ -216,17 +232,22 @@ void Renderer::init(const World& world) {
     locPost.aoInfo = GetShaderLocation(post, "aoInfo");
     locPost.aoTexel = GetShaderLocation(post, "aoTexel");
     locPost.sceneTexel = GetShaderLocation(post, "sceneTexel");
-    locPost.sunScreen = GetShaderLocation(post, "sunScreen");
-    locPost.shaftCol = GetShaderLocation(post, "shaftCol");
     locPost.hdrOn = GetShaderLocation(post, "hdrOn");
     locPost.roll = GetShaderLocation(post, "roll");
     locPost.inScale = GetShaderLocation(post, "inScale");
     locPost.aoTex = GetShaderLocation(post, "aoTex");
     locPost.aoDepthTex = GetShaderLocation(post, "aoDepthTex");
     locPost.depthTex = GetShaderLocation(post, "depthTex");
+    locShaft.sunScreen = GetShaderLocation(sunShaftsSh, "sunScreen");
+    locShaft.shaftCol = GetShaderLocation(sunShaftsSh, "shaftCol");
+    locShaft.hdrOn = GetShaderLocation(sunShaftsSh, "hdrOn");
+    locShaft.inScale = GetShaderLocation(sunShaftsSh, "inScale");
+    locShaft.aoOn = GetShaderLocation(sunShaftsSh, "aoOn");
+    locShaft.aoTex = GetShaderLocation(sunShaftsSh, "aoTex");
+    locShaft.depthTex = GetShaderLocation(sunShaftsSh, "depthTex");
 
     int uHBuf = TEX_HEIGHT_BUF, uAoDepth = TEX_AO_DEPTH, uAtlas = TEX_SIGN_ATLAS, uDepth = TEX_MS_DEPTH, uSign = TEX_SIGN_CHARS, zero = 0;
-    for (const Shader* s : {&city, &cityFar, &sea, &seaFar}) {
+    for (const Shader* s : {&city, &cityDay, &cityNight, &cityFar, &cityFarDay, &cityFarNight, &sea, &seaFar}) {
         int loc = GetShaderLocation(*s, "hBuf");
         if (loc >= 0) SetShaderValue(*s, loc, &uHBuf, SHADER_UNIFORM_INT);
     }
@@ -235,6 +256,7 @@ void Renderer::init(const World& world) {
     SetShaderValue(aoBlur, locAoBlurDepth, &uAoDepth, SHADER_UNIFORM_INT);
     SetShaderValue(post, locPost.aoDepthTex, &uAoDepth, SHADER_UNIFORM_INT);
     SetShaderValue(post, locPost.depthTex, &uDepth, SHADER_UNIFORM_INT);
+    SetShaderValue(sunShaftsSh, locShaft.depthTex, &uDepth, SHADER_UNIFORM_INT);
     SetShaderValue(citySign, locSignChars, &uSign, SHADER_UNIFORM_INT);
     SetShaderValue(citySignFar, locSignCharsFar, &uSign, SHADER_UNIFORM_INT);
     SetShaderValue(citySign, locSignAtlas, &uAtlas, SHADER_UNIFORM_INT);
@@ -245,11 +267,13 @@ void Renderer::init(const World& world) {
     for (int k = 0; k < MAXC; k++) {
         int u = TEX_SHADOW_0 + k;
         SetShaderValue(city, locCity.shadowMap[k], &u, SHADER_UNIFORM_INT);
+        SetShaderValue(cityDay, locCityDay.shadowMap[k], &u, SHADER_UNIFORM_INT);
         SetShaderValue(citySign, locSign.shadowMap[k], &u, SHADER_UNIFORM_INT);
         SetShaderValue(sea, locSea.shadowMap[k], &u, SHADER_UNIFORM_INT);
     }
     int u2 = TEX_SHADOW_2;
     SetShaderValue(cityFar, locFar.shadowMap[2], &u2, SHADER_UNIFORM_INT);
+    SetShaderValue(cityFarDay, locFarDay.shadowMap[2], &u2, SHADER_UNIFORM_INT);
     SetShaderValue(seaFar, locSeaFar.shadowMap[2], &u2, SHADER_UNIFORM_INT);
     SetShaderValue(citySignFar, locSignFar.shadowMap[2], &u2, SHADER_UNIFORM_INT);
     buildLampGrid(world);
@@ -268,7 +292,7 @@ void Renderer::shutdown() {
     if (signCharBuf) { glDeleteBuffers(1, &signCharBuf); signCharBuf = 0; }
     if (signAtlasTex) { glDeleteTextures(1, &signAtlasTex); signAtlasTex = 0; }
     signCells.clear();
-    for (Shader* s : {&city, &cityFar, &sea, &seaFar, &citySign, &citySignFar, &depth, &fx, &rainSh, &extract, &bloomDown, &bloomUp, &post, &upscale, &sky, &cloud, &depthLin, &ssao, &aoBlur}) {
+    for (Shader* s : {&city, &cityDay, &cityNight, &cityFar, &cityFarDay, &cityFarNight, &sea, &seaFar, &citySign, &citySignFar, &depth, &fx, &rainSh, &extract, &bloomDown, &bloomUp, &sunShaftsSh, &post, &upscale, &sky, &skyFast, &cloud, &depthLin, &ssao, &aoBlur}) {
         if (s->id) UnloadShader(*s);
         *s = {};
     }
@@ -283,12 +307,17 @@ void Renderer::setQuality(int q) {
     hdr = wantHdr;
     postOutValid = false;
     SetShaderValue(city, locCity.qual, &quality, SHADER_UNIFORM_INT);
+    SetShaderValue(cityDay, locCityDay.qual, &quality, SHADER_UNIFORM_INT);
+    SetShaderValue(cityNight, locCityNight.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(cityFar, locFar.qual, &quality, SHADER_UNIFORM_INT);
+    SetShaderValue(cityFarDay, locFarDay.qual, &quality, SHADER_UNIFORM_INT);
+    SetShaderValue(cityFarNight, locFarNight.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(sea, locSea.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(seaFar, locSeaFar.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(citySign, locSign.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(citySignFar, locSignFar.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(sky, locSky.qual, &quality, SHADER_UNIFORM_INT);
+    SetShaderValue(skyFast, locSkyFast.qual, &quality, SHADER_UNIFORM_INT);
     SetShaderValue(cloud, locCloud.qual, &quality, SHADER_UNIFORM_INT);
     if (quality == 0) freeShadows();
     else if (shadowsActive) ensureShadows();
@@ -297,6 +326,7 @@ void Renderer::setQuality(int q) {
 
 void Renderer::setLook(const Look& L) {
     lastNight = L.night;
+    lastWet = L.wet;
     float golden = goldenFactor(L.sunDir.y, L.night);
     float misc[4] = {1.f / shSize, L.fogH, golden, L.marine};
     // High writes linear HDR directly into R11F_G11F_B10F (outScale = 1). Medium & Low write sqrt(col * outScale)
@@ -328,7 +358,11 @@ void Renderer::setLook(const Look& L) {
         SetShaderValue(s, C.skyTop, &skyTopL, SHADER_UNIFORM_VEC3);
     };
     uploadCity(city, locCity);
+    uploadCity(cityDay, locCityDay);
+    uploadCity(cityNight, locCityNight);
     uploadCity(cityFar, locFar);
+    uploadCity(cityFarDay, locFarDay);
+    uploadCity(cityFarNight, locFarNight);
     uploadCity(sea, locSea);
     uploadCity(seaFar, locSeaFar);
     uploadCity(citySign, locSign);
@@ -341,7 +375,11 @@ void Renderer::staticNormals(bool on) {
     rlDrawRenderBatchActive();
     int v = on ? 1 : 0;
     SetShaderValue(cityFar, locFar.useVN, &v, SHADER_UNIFORM_INT);
+    SetShaderValue(cityFarDay, locFarDay.useVN, &v, SHADER_UNIFORM_INT);
+    SetShaderValue(cityFarNight, locFarNight.useVN, &v, SHADER_UNIFORM_INT);
     SetShaderValue(city, locCity.useVN, &v, SHADER_UNIFORM_INT);
+    SetShaderValue(cityDay, locCityDay.useVN, &v, SHADER_UNIFORM_INT);
+    SetShaderValue(cityNight, locCityNight.useVN, &v, SHADER_UNIFORM_INT);
 }
 
 void Renderer::beginScene(Color clear) {
@@ -420,7 +458,7 @@ void Renderer::prepareClouds(const SkyLook& k) {
     GLboolean wasBlend = glIsEnabled(GL_BLEND);
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
-    int cw = bloomA.texture.width, ch = bloomA.texture.height;
+    int cw = std::max(1, bloomA.texture.width / 2), ch = std::max(1, bloomA.texture.height / 2);
     uploadSkyUniforms(cloud, locCloud, k, cw, ch);
     glBindFramebuffer(GL_FRAMEBUFFER, cloudFbo);
     glViewport(0, 0, cw, ch);
@@ -446,17 +484,22 @@ void Renderer::drawSky(const SkyLook& k) {
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_FALSE);
     int useC = (cloudsPrecomputed && quality == 2 && bloomA.texture.id && aoA.texture.id) ? 1 : 0;
-    uploadSkyUniforms(sky, locSky, k, w, h);
-    SetShaderValue(sky, locSky.outScale, &outScale, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(sky, locSky.useCloudTex, &useC, SHADER_UNIFORM_INT);
-    glUseProgram(sky.id);
+    const Shader& sh = useC ? skyFast : sky;
+    const SkyLocs& ls = useC ? locSkyFast : locSky;
+    uploadSkyUniforms(sh, ls, k, w, h);
+    SetShaderValue(sh, ls.outScale, &outScale, SHADER_UNIFORM_FLOAT);
+    if (useC && ls.cloudUVScale >= 0) {
+        int bw = std::max(1, bloomA.texture.width), bh = std::max(1, bloomA.texture.height);
+        int cw = std::max(1, bw / 2), ch = std::max(1, bh / 2);
+        float cScale[4] = {(float)cw / bw, (float)ch / bh, 0.5f / bw, 0.5f / bh};
+        SetShaderValue(sh, ls.cloudUVScale, cScale, SHADER_UNIFORM_VEC4);
+    }
+    glUseProgram(sh.id);
     if (useC) {
         glActiveTexture(GL_TEXTURE0 + TEX_CLOUD_RGB);
         glBindTexture(GL_TEXTURE_2D, bloomA.texture.id);
         glActiveTexture(GL_TEXTURE0 + TEX_CLOUD_ALPHA);
         glBindTexture(GL_TEXTURE_2D, aoA.texture.id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     }
     glActiveTexture(GL_TEXTURE0 + TEX_SKY_LATTICE);
     glBindTexture(GL_TEXTURE_2D, skyLattice);
@@ -466,8 +509,6 @@ void Renderer::drawSky(const SkyLook& k) {
     glBindTexture(GL_TEXTURE_2D, 0);
     if (useC) {
         glActiveTexture(GL_TEXTURE0 + TEX_CLOUD_ALPHA);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0 + TEX_CLOUD_RGB);
         glBindTexture(GL_TEXTURE_2D, 0);

@@ -91,11 +91,11 @@ struct AtmosphereEval {
         g.bloom = sky.bloom * (1.f + .08f * immersion);
         g.vignette = 0.22f;
         float fz = Vector3DotProduct(sky.sunDir, sl.fwd);
-        if (fz > 0.12f && sky.sunDir.y > 0.02f) {
+        float gK = goldenFactor(sky.sunDir.y, sky.night);
+        if (fz > 0.12f && sky.sunDir.y > 0.02f && gK > 0.02f) {
             float sx = Vector3DotProduct(sky.sunDir, sl.right) / (fz * sl.tanHalf * sl.aspect);
             float sy = Vector3DotProduct(sky.sunDir, sl.up) / (fz * sl.tanHalf);
             float onScr = 1.f - smooth01(1.05f, 2.15f, std::max(fabsf(sx), fabsf(sy)));
-            float gK = goldenFactor(sky.sunDir.y, sky.night);
             float clearS = (1.f - rainK) * (1.f - 0.65f * sl.fogK);
             float dayVis = 1.f - smooth01(0.55f, 0.85f, sky.night);
             float shaftStr = smooth01(0.12f, 0.45f, fz) * onScr * (0.30f * gK + 0.045f) * clearS * dayVis;

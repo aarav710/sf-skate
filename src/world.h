@@ -169,7 +169,7 @@ constexpr Basin SALT_PONDS[] = {
 // only in the near pass (and tiny florets cast no shadow); house interiors only near the camera.
 enum : int { LAYER_MAIN, LAYER_DETAIL, LAYER_INTERIOR, LAYER_DETAIL_STATIC, LAYER_DETAIL_NOSHADOW };
 constexpr int LAYER_STRIDE = 10000000;
-constexpr float DETAIL_DIST = 200.f, INTERIOR_DIST = 75.f;
+constexpr float DETAIL_DIST = 200.f, DETAIL_STATIC_DIST = 200.f, INTERIOR_DIST = 75.f;
 // tree leaves are meshed per piece of a cell once the camera (or the skater) comes within FOLIAGE_LOAD of the cell,
 // and freed past FOLIAGE_DROP; until all of a cell's pieces are in, the cell keeps its low-poly canopies
 constexpr float FOLIAGE_LOAD = 230.f, FOLIAGE_DROP = 280.f;
@@ -319,7 +319,7 @@ struct World {
     void compactHeightfields();
     bool hasPendingBake() const;
     // slim: position and color only (the far pass)
-    void drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly = false);
+    void drawPass(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim, bool coverOnly = false, bool airborne = false);
     void drawWater(const Camera3D& cam, float nearD, float farD, const Shader& sh, bool slim);
     void drawWater(const Shader& sh, bool slim);
     bool hasNearWater(Vector3 cam, float rad) const;
